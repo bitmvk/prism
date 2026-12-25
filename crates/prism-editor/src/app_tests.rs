@@ -217,6 +217,12 @@ pub(super) fn frame_and_let_jobs_land(rt: &mut Runtime<State>, dt: f64) {
     wait_for_a_job_unless_the_clock_is_due(rt, &wakes, rung, dt);
 }
 
+pub(super) fn png_of(img: &image::RgbImage) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
 fn photo_png() -> Vec<u8> {
     let img = image::RgbImage::from_fn(320, 200, |x, y| {
         let w = ((x as f32 * 0.3).sin() * 0.5 + 0.5) * 60.0;
@@ -232,12 +238,9 @@ fn photo_png() -> Vec<u8> {
 }
 
 pub(super) fn photo_png2() -> Vec<u8> {
-    let img = image::RgbImage::from_fn(240, 160, |x, y| {
+    png_of(&image::RgbImage::from_fn(240, 160, |x, y| {
         image::Rgb([(x * 255 / 239) as u8, (y * 255 / 159) as u8, 60])
-    });
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
+    }))
 }
 
 fn runtime() -> Runtime<State> {
@@ -260,6 +263,22 @@ pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&S
 
 pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     settle_frames(rt, what, 1.0 / 60.0, done, |_, _| {});
+}
+
+fn open_landed(rt: &mut Runtime<State>, source: prism_core::Source, rec: EditRecord, name: &str) {
+    rt.update(|s, _| {
+        s.land_an_open(Opened {
+            source,
+            rec,
+            name: name.into(),
+            session_id: s.session.id(),
+            use_binned_stage: false,
+            key: SourceId("test-key".into()),
+            source_exif: None,
+            contexts_not_followed: Vec::new(),
+        })
+    });
+    settle(rt, "the opened photo", |s| s.has_preview && idle(s));
 }
 
 pub(super) fn idle(s: &State) -> bool {
@@ -299,12 +318,49 @@ pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<
     out
 }
 
+fn element_if_shown(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
+    (rt.elements().into_iter()).find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+pub(super) fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    element_if_shown(rt, key).unwrap_or_else(|| panic!("no element `{key}`"))
+}
+
+pub(super) fn has(rt: &Runtime<State>, key: &str) -> bool {
+    element_if_shown(rt, key).is_some()
+}
+
 pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element `{key}`"))
-        .rect
+    element(rt, key).rect
+}
+
+pub(super) fn text_of(rt: &Runtime<State>, key: &str) -> String {
+    (element(rt, key).text).unwrap_or_else(|| panic!("no text `{key}`"))
+}
+
+pub(super) fn undo_steps(rt: &Runtime<State>) -> usize {
+    rt.state
+        .session
+        .doc
+        .history()
+        .len(crate::history::Dir::Undo)
+}
+
+pub(super) fn escape(rt: &mut Runtime<State>) {
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    rt.frame(1.0 / 60.0);
+}
+
+pub(super) fn long_press(rt: &mut Runtime<State>, key: &str) {
+    rt.frame(0.0);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for i in 1..=45 {
+        rt.touch(1, rune::TouchPhase::Moved, x, y, i as f64 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    rt.frame(1.0 / 60.0);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -695,6 +751,44 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
     )
 }
 
+pub(crate) fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
+    let img = eng
+        .export_image(
+            rec,
+            prism_core::ExportDepth::Eight,
+            prism_core::ExportSize::Original,
+            None,
+        )
+        .expect("full-res export");
+    prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
+}
+
+pub(crate) fn record_of_tools<const N: usize>(
+    eng: &Engine,
+    tools: [&str; N],
+) -> (EditRecord, [InstanceId; N]) {
+    let mut rec = EditRecord::new(SourceRef {
+        id: SourceId("tools-test".into()),
+        content_hash: 0,
+    });
+    let ids = rec.edit(eng.registry(), |rec| push_tools(eng, rec, tools));
+    (rec, ids)
+}
+
+pub(crate) fn push_tools<const N: usize>(
+    eng: &Engine,
+    rec: &mut RecordEdit<'_>,
+    tools: [&str; N],
+) -> [InstanceId; N] {
+    tools.map(|tool| {
+        let def = eng.registry().tool(&ToolId::new(tool)).expect("a tool");
+        let inst = rec.instance(def);
+        let id = inst.id();
+        rec.push(Place::Stack, StackEntry::Tool(inst));
+        id
+    })
+}
+
 const A_POINTER_HELD_BY_THE_TEST: &str = "a pointer held down by the test";
 
 pub(crate) fn hold_a_pointer_down(s: &mut State) {
@@ -761,49 +855,9 @@ pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
 }
 
 pub(crate) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
-    let le16 = |v: u16| {
-        let mut b = [0u8; 4];
-        b[..2].copy_from_slice(&v.to_le_bytes());
-        b
-    };
-    let mut tags: Vec<(u16, u16, u32, [u8; 4])> = vec![
-        (256, 4, 1, w.to_le_bytes()),
-        (257, 4, 1, h.to_le_bytes()),
-        (258, 3, 1, le16(16)),
-        (259, 3, 1, le16(1)),
-        (262, 3, 1, le16(32803)),
-        (273, 4, 1, [0; 4]),
-        (277, 3, 1, le16(1)),
-        (278, 4, 1, h.to_le_bytes()),
-        (279, 4, 1, (w * h * 2).to_le_bytes()),
-        (284, 3, 1, le16(1)),
-        (33421, 3, 2, [2, 0, 2, 0]),
-        (33422, 1, 4, [0, 1, 1, 2]),
-        (50706, 1, 4, [1, 4, 0, 0]),
-        (50714, 3, 1, le16(64)),
-        (50717, 4, 1, 65535u32.to_le_bytes()),
-    ];
-    let data_at = 8 + 2 + tags.len() * 12 + 4;
-    tags[5].3 = (data_at as u32).to_le_bytes();
-    let mut out = Vec::with_capacity(data_at + (w * h * 2) as usize);
-    out.extend_from_slice(b"II");
-    out.extend_from_slice(&42u16.to_le_bytes());
-    out.extend_from_slice(&8u32.to_le_bytes());
-    out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
-    for (tag, ty, count, value) in &tags {
-        out.extend_from_slice(&tag.to_le_bytes());
-        out.extend_from_slice(&ty.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(value);
-    }
-    out.extend_from_slice(&0u32.to_le_bytes());
-    for y in 0..h {
-        for x in 0..w {
-            let v = (((x * 40 + y * 20) % 50000) + 5000) as u16;
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    out
+    prism_core::testing::synthetic_dng(prism_core::Size::new(w, h), 1, None, vec![], |x, y| {
+        (((x * 40 + y * 20) % 50000) + 5000) as u16
+    })
 }
 
 fn preview_width(s: &State) -> u32 {

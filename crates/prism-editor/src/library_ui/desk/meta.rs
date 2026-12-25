@@ -56,8 +56,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("prism-desk-meta-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("desk-meta");
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
         path

@@ -154,6 +154,35 @@ fn every_kind_tool() -> ToolDef {
     def
 }
 
+fn panel_of_the_first_tool(s: &State, cx: &mut Cx<State>) -> El {
+    let k = Kit::neutral(true);
+    let eng = s.engine.get().unwrap();
+    let id = s.session.doc.rec().expect("an open record").stack()[0].id();
+    tool_panel(s, eng, id, &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
+}
+
+fn runtime_showing(
+    view: fn(&State, &mut Cx<State>) -> El,
+    size: (f32, f32),
+    eng: prism_core::engine::KeyedEngine,
+    rec: EditRecord,
+) -> Runtime<State> {
+    let spec = AppSpec {
+        init: State::new::<PhoneTest>,
+        view,
+        setup: None,
+        poll: None,
+        ..phone_app()
+    };
+    let mut rt = crate::app_hooks(spec).headless_runtime(size, Env::new(true, 1.0));
+    rt.update(|s, _| {
+        s.engine.put(eng);
+        s.session.doc.open(rec);
+    });
+    rt.frame(0.0);
+    rt
+}
+
 fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     let def = every_kind_tool();
@@ -258,21 +287,16 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     };
     let rec = EditRecord::assembled_for_test(source, None, stack);
 
-    let spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: canvas_switch_view,
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
-    let eng = keyed_engine_with(vec![
-        canvas_tool("test.canvas_a", &["p1", "p2"]),
-        canvas_tool("test.canvas_b", &["p1"]),
-    ]);
+    let mut rt = runtime_showing(
+        canvas_switch_view,
+        (390.0, 400.0),
+        keyed_engine_with(vec![
+            canvas_tool("test.canvas_a", &["p1", "p2"]),
+            canvas_tool("test.canvas_b", &["p1"]),
+        ]),
+        rec,
+    );
     rt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
         s.open_the_committed_tool(a);
     });
     rt.frame(0.0);
@@ -349,19 +373,12 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let point = Pt::new(25.0, 75.0);
     let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
     let rec = record_of_every_kind(id, point, rect);
-    let spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: every_kind_view,
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = keyed_engine_with(vec![every_kind_tool()]);
-    rt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
+    let mut rt = runtime_showing(
+        every_kind_view,
+        (390.0, 3000.0),
+        keyed_engine_with(vec![every_kind_tool()]),
+        rec,
+    );
 
     let resets_at = |rt: &mut Runtime<State>,
                      element: &str,
@@ -386,13 +403,6 @@ fn double_tap_defaults_come_from_each_param_kind() {
             Some(&want),
             "{element} resets to the schema default"
         );
-    };
-    let elem_rect = |rt: &Runtime<State>, key: &str| -> [f32; 4] {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("no element `{key}`"))
-            .rect
     };
     let at = |path: &Field| param_key(id, path);
 
@@ -438,7 +448,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         ),
     ] {
         let k = at(&path);
-        let r = elem_rect(&rt, &k);
+        let r = element_rect(&rt, &k);
         let t = ((cur - lo) / (hi - lo)).clamp(0.0, 1.0);
         let thumb_x = r[0] + t * r[2];
         let cy = r[1] + r[3] * 0.5;
@@ -446,7 +456,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     }
     let path = Field::from(param_path!("range"));
     let bar_k = crate::widgets::keys::bar(&at(&path));
-    let bar_r = elem_rect(&rt, &bar_k);
+    let bar_r = element_rect(&rt, &bar_k);
     let lo_x = bar_r[0] + 16.0 + 0.4 * (bar_r[2] - 32.0);
     resets_at(
         &mut rt,
@@ -458,7 +468,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     );
     let path = Field::from(param_path!("wheel"));
     let disc_k = crate::widgets::keys::disc(&at(&path));
-    let disc_r = elem_rect(&rt, &disc_k);
+    let disc_r = element_rect(&rt, &disc_k);
     let radius = disc_r[2].min(disc_r[3]) * 0.5;
     let angle = 10.0f32.to_radians();
     let puck_x = disc_r[0] + disc_r[2] * 0.5 + angle.cos() * 0.9 * radius;
@@ -523,7 +533,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
 }
 
 #[test]
-fn wheel_and_curve_math_maps_values() {
+fn wheel_and_curve_values_map_to_their_places_and_back() {
     let center = [50.0, 50.0];
     let radius = 40.0;
     let (hue, sat) = widgets::wheel_from_point(90.0, 50.0, center, radius);
@@ -899,11 +909,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     let opacity = |rt: &mut Runtime<State>| {
         rt.frame(1.0 / 60.0);
         let key = param_key(id, &hue);
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
-            .unwrap()
-            .opacity
+        element(rt, &key).opacity
     };
     assert!((opacity(&mut rt) - 1.0).abs() < 1e-3);
     rt.update(|s, _| {
@@ -997,7 +1003,7 @@ fn the_range_track_draws_the_feather_outside_the_band_where_the_shader_ramps() {
 }
 
 #[test]
-fn range_and_on_canvas_math_maps_values() {
+fn range_and_on_canvas_values_map_to_their_places_and_back() {
     let track = widgets::RangeTrack::of(200.0, 1.0);
     let (left, right) = (track.x_of(0.0), track.x_of(1.0));
     assert_eq!(track.value_at(left), 0.0);
@@ -1230,12 +1236,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         "the disabled toggle explains why: {texts:?}"
     );
 
-    let switch = |rt: &Runtime<State>| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()))
-            .expect("Constrain switch element")
-    };
+    let switch = |rt: &Runtime<State>| element(rt, &key);
     assert!(
         !switch(&rt).focusable,
         "the disabled switch is not focusable, so it cannot be toggled"
@@ -1305,20 +1306,12 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
             )
         });
     });
-    let spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: every_kind_view,
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = keyed_engine_with(vec![every_kind_tool()]);
-    rt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    rt.frame(0.0);
+    let mut rt = runtime_showing(
+        every_kind_view,
+        (390.0, 3000.0),
+        keyed_engine_with(vec![every_kind_tool()]),
+        rec,
+    );
     let key = crate::widgets::keys::bar(&param_key(id, &path));
     let (cx, cy) = rt.find(&key).expect("range bar");
     let hi_x = cx + 91.0 + 20.0;
@@ -1359,20 +1352,12 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
             )
         });
     });
-    let spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: every_kind_view,
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = keyed_engine_with(vec![every_kind_tool()]);
-    rt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    rt.frame(0.0);
+    let mut rt = runtime_showing(
+        every_kind_view,
+        (390.0, 3000.0),
+        keyed_engine_with(vec![every_kind_tool()]),
+        rec,
+    );
     let key = crate::widgets::keys::bar(&param_key(id, &path));
     let (cx, cy) = rt.find(&key).expect("range bar");
     let before = current_value(&rt.state, id, &path).cloned();
@@ -1460,12 +1445,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     assert_ne!(after, before, "Tone's exposure changed the preview");
 
     let exp_key = crate::param_key(id, param_path!("tone.exposure"));
-    let exp_rect = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(exp_key.as_str()))
-        .unwrap()
-        .rect;
+    let exp_rect = element(&rt, &exp_key).rect;
     let thumb_x = exp_rect[0] + ((1.2 - (-5.0)) / 10.0) * exp_rect[2];
     let thumb_y = exp_rect[1] + exp_rect[3] * 0.5;
     rt.frame(1.0);
@@ -1568,28 +1548,15 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
                 )
         });
     });
-    let spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: every_kind_view,
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    rt.update(|s, _| {
-        s.engine
-            .put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
-        s.session.doc.open(rec);
-    });
+    let mut rt = runtime_showing(
+        every_kind_view,
+        (390.0, 3000.0),
+        keyed_engine_with(vec![every_kind_tool()]),
+        rec,
+    );
     let eng = rt.state.engine.cloned().unwrap();
-    rt.frame(0.0);
     let fk = param_key(id, &fp);
-    let fr = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(fk.as_str()))
-        .unwrap()
-        .rect;
+    let fr = element(&rt, &fk).rect;
     let cy = fr[1] + fr[3] * 0.5;
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
@@ -1711,33 +1678,17 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
                 )
         });
     });
-    let spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: every_kind_view,
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    rt.update(|s, _| {
-        s.engine
-            .put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
-        s.session.doc.open(rec);
-    });
+    let mut rt = runtime_showing(
+        every_kind_view,
+        (390.0, 3000.0),
+        keyed_engine_with(vec![every_kind_tool()]),
+        rec,
+    );
     let eng = rt.state.engine.cloned().unwrap();
-    rt.frame(0.0);
-
-    let elem_rect = |rt: &Runtime<State>, k: &str| -> [f32; 4] {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(k))
-            .unwrap()
-            .rect
-    };
 
     let fp = param_path!("float").clone();
     let fk = param_key(id, &fp);
-    let fr = elem_rect(&rt, &fk);
+    let fr = element_rect(&rt, &fk);
     let fcy = fr[1] + fr[3] * 0.5;
     let travel = fr[2] - widgets::SLIDER_KNOB_D;
     let old_thumb = fr[0] + 0.7 * travel + widgets::SLIDER_KNOB_D * 0.5;
@@ -1789,7 +1740,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
 
     let rp = param_path!("range").clone();
     let rk = crate::widgets::keys::bar(&param_key(id, &rp));
-    let rr = elem_rect(&rt, &rk);
+    let rr = element_rect(&rt, &rk);
     let rcy = rr[1] + rr[3] * 0.5;
     let span = rr[2] - 32.0;
     let off_rx = rr[0] + 16.0 + 0.05 * span;
@@ -1822,7 +1773,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
 
     let wp = param_path!("wheel").clone();
     let wk = crate::widgets::keys::disc(&param_key(id, &wp));
-    let wr = elem_rect(&rt, &wk);
+    let wr = element_rect(&rt, &wk);
     let radius = wr[2].min(wr[3]) * 0.5;
     let cx = wr[0] + wr[2] * 0.5;
     let cy = wr[1] + wr[3] * 0.5;
@@ -1877,12 +1828,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     settle(&mut rt, "master interior point", idle);
     let gk = crate::widgets::keys::graph(&param_key(id, &master_path));
     scroll_into_every_scroller_around(&mut rt, &gk);
-    let gr = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(gk.as_str()))
-        .unwrap()
-        .rect;
+    let gr = element(&rt, &gk).rect;
     let mid_x = gr[0] + 0.5 * gr[2];
     let mid_y = gr[1] + 0.5 * gr[3];
     rt.frame(1.0);
@@ -1973,12 +1919,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     });
     settle(&mut rt, "periodic hue_hue points", idle);
     let hgk = crate::widgets::keys::graph(&param_key(id, &hh_path));
-    let hgr = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(hgk.as_str()))
-        .unwrap()
-        .rect;
+    let hgr = element(&rt, &hgk).rect;
     let pad = 14.0;
     let inner_w = hgr[2] - pad * 2.0;
     let px_start = hgr[0] + pad + 0.85 * inner_w;
@@ -2262,24 +2203,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(9);
     let rec = record_with(cid, "test.custom_curves");
-    let app_spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: |s: &State, cx: &mut Cx<State>| {
-            let k = Kit::neutral(true);
-            let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale)
-                .map_or_else(col, |p| p.whole())
-        },
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut crt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
-    crt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    crt.frame(0.0);
+    let crt = runtime_showing(panel_of_the_first_tool, (390.0, 600.0), eng, rec);
     for i in 0..3 {
         assert!(crt.find(&widgets::curve_tab_key(cid, None, i)).is_some());
     }
@@ -2431,24 +2355,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(10);
     let rec = record_with(cid, "test.custom_bands");
-    let app_spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: |s: &State, cx: &mut Cx<State>| {
-            let k = Kit::neutral(true);
-            let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale)
-                .map_or_else(col, |p| p.whole())
-        },
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut brt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
-    brt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    brt.frame(0.0);
+    let brt = runtime_showing(panel_of_the_first_tool, (390.0, 600.0), eng, rec);
     let bp = param_path!("tones").clone();
     for i in 0..3 {
         assert!(brt.find(&widgets::band_swatch_key(cid, &bp, i)).is_some());
@@ -2488,31 +2395,8 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
                 .with("short", ParamValue::Curve(Curve::identity()))
         });
     });
-    let app_spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: |s: &State, cx: &mut Cx<State>| {
-            let k = Kit::neutral(true);
-            let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale)
-                .map_or_else(col, |p| p.whole())
-        },
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut crt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
-    crt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    crt.frame(0.0);
-    let rect_of = |k: String| {
-        crt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(k.as_str()))
-            .unwrap_or_else(|| panic!("no element {k}"))
-            .rect
-    };
+    let crt = runtime_showing(panel_of_the_first_tool, (390.0, 600.0), eng, rec);
+    let rect_of = |k: String| element(&crt, &k).rect;
     let tab = rect_of(widgets::curve_tab_key(cid, None, 0));
     let dot = rect_of(widgets::curve_modified_key(cid, None, 0));
     assert!(tab[2] > 48.5, "wide label must grow the tab: {tab:?}");
@@ -2581,24 +2465,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         });
     });
 
-    let app_spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: |s: &State, cx: &mut Cx<State>| {
-            let k = Kit::neutral(true);
-            let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale)
-                .map_or_else(col, |p| p.whole())
-        },
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut crt = crate::app_hooks(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
-    crt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    crt.frame(0.0);
+    let crt = runtime_showing(panel_of_the_first_tool, (390.0, 900.0), eng, rec);
 
     assert!(
         crt.find(&widgets::band_swatch_key(cid, param_path!("items"), 0))
@@ -3033,11 +2900,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let mut rects = Vec::new();
     for (idx, name) in expected_labels.iter().enumerate() {
         let key = format!("{aspect_base}-{idx}");
-        let el = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()))
-            .unwrap_or_else(|| panic!("missing aspect cell {key}"));
+        let el = element(&rt, &key);
         assert!(
             el.rect[0] >= 0.0 && el.rect[0] + el.rect[2] <= 320.5,
             "aspect cell {name} overflows 320 dp: {:?}",
@@ -3082,11 +2945,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
 
     for (idx, name) in ["Auto", "Landscape", "Portrait"].iter().enumerate() {
         let key = format!("{orient_base}-{idx}");
-        let el = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()))
-            .unwrap_or_else(|| panic!("missing orient button {key}"));
+        let el = element(&rt, &key);
         assert!(
             el.rect[0] >= 0.0 && el.rect[0] + el.rect[2] <= 320.5,
             "orientation {name} overflows 320 dp: {:?}",
@@ -3190,24 +3049,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(11);
     let rec = record_with(cid, "test.hidden_ui");
-    let app_spec = AppSpec {
-        init: State::new::<PhoneTest>,
-        view: |s: &State, cx: &mut Cx<State>| {
-            let k = Kit::neutral(true);
-            let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale)
-                .map_or_else(col, |p| p.whole())
-        },
-        setup: None,
-        poll: None,
-        ..phone_app()
-    };
-    let mut rt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
-    rt.update(|s, _| {
-        s.engine.put(eng);
-        s.session.doc.open(rec);
-    });
-    rt.frame(0.0);
+    let rt = runtime_showing(panel_of_the_first_tool, (390.0, 600.0), eng, rec);
 
     assert!(
         rt.find(&param_key(cid, param_path!("visible_top")))

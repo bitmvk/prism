@@ -2155,19 +2155,7 @@ pub(crate) mod tests {
     use super::*;
     use prism_core::edit::SourceRef;
     use prism_core::io::CatalogStore;
-
-    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-library-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use prism_core::testing::temp_dir;
 
     pub(crate) fn pair(uri: &str) -> (String, String) {
         (uri.to_string(), format!("{uri}.jpg"))

@@ -44,9 +44,11 @@ fn press(rt: &mut Rt, key: Key) {
 }
 
 fn places(rt: &Rt, photos: &[PhotoId]) -> HashMap<PhotoId, [f32; 4]> {
-    (photos.iter().copied())
-        .filter(|id| has(rt, &tile(*id)))
-        .map(|id| (id, rect_of(rt, &tile(id))))
+    let photo_of_tile: HashMap<String, PhotoId> =
+        (photos.iter()).map(|id| (tile(*id), *id)).collect();
+    (rt.elements().into_iter())
+        .filter(|e| !e.exiting)
+        .filter_map(|e| Some((*photo_of_tile.get(e.key.as_deref()?)?, e.rect)))
         .collect()
 }
 
@@ -135,7 +137,7 @@ fn a_removed_photo_shrinks_and_fades_where_it_was_in_a_scrolled_grid() {
     let removed = ids[PHOTOS / 2];
     scroll_to_the_middle(&mut rt, removed);
     ask_to_remove(&mut rt, removed);
-    let place = rect_of(&rt, &tile(removed));
+    let place = element_rect(&rt, &tile(removed));
     confirm(&mut rt);
     shrinks_and_fades_from(&mut rt, removed, place);
 }
@@ -146,7 +148,7 @@ fn removing_every_photo_fades_them_out_over_the_empty_library() {
     press_command(&mut rt, 'a');
     press(&mut rt, Key::Delete);
     rt.frame(1.0);
-    let place = rect_of(&rt, &tile(ids[0]));
+    let place = element_rect(&rt, &tile(ids[0]));
     confirm(&mut rt);
     assert!(desk_shown_ids(&rt.state).is_empty());
     shrinks_and_fades_from(&mut rt, ids[0], place);
@@ -164,8 +166,7 @@ fn tag_from_the_keyboard(rt: &mut Rt, id: PhotoId, name: &str) {
     rt.frame(1.0);
 }
 
-#[test]
-fn a_photo_tagged_in_the_untagged_view_fades_and_the_others_glide_to_their_places() {
+fn about_to_tag_a_photo_in_the_untagged_view() -> (Rt, Vec<PhotoId>) {
     use crate::library_ui::desk::tagging::keys;
     let (mut rt, ids) = desk_with_a_full_grid();
     tag_from_the_keyboard(&mut rt, ids[0], "Goa");
@@ -175,16 +176,30 @@ fn a_photo_tagged_in_the_untagged_view_fades_and_the_others_glide_to_their_place
     press(&mut rt, Key::Text("t".into()));
     rt.frame(1.0);
     press(&mut rt, Key::Down);
-    let before = places(&rt, &ids);
+    (rt, ids[1..].to_vec())
+}
+
+#[test]
+fn a_photo_tagged_in_the_untagged_view_leaves_and_the_others_glide_to_their_places() {
+    let (mut rt, untagged) = about_to_tag_a_photo_in_the_untagged_view();
+    let before = places(&rt, &untagged);
     press(&mut rt, Key::Enter);
-    assert_eq!(desk_shown_ids(&rt.state), &ids[2..]);
-    assert!(drawn(&rt, ids[1]).is_some());
-    glides_straight_to_its_place(&mut rt, &before, &ids[2..]);
-    assert_eq!(drawn(&rt, ids[1]), None);
+    assert_eq!(desk_shown_ids(&rt.state), &untagged[1..]);
+    assert!(drawn(&rt, untagged[0]).is_some());
+    glides_straight_to_its_place(&mut rt, &before, &untagged[1..]);
+    assert_eq!(drawn(&rt, untagged[0]), None);
+}
+
+#[test]
+fn a_photo_tagged_in_the_untagged_view_shrinks_and_fades_where_it_was() {
+    let (mut rt, untagged) = about_to_tag_a_photo_in_the_untagged_view();
+    let place = element_rect(&rt, &tile(untagged[0]));
+    press(&mut rt, Key::Enter);
+    shrinks_and_fades_from(&mut rt, untagged[0], place);
 }
 
 fn scroll_to_the_middle(rt: &mut Rt, id: PhotoId) {
-    let [x, y, w, h] = rect_of(rt, "desk-lib-grid-scroll");
+    let [x, y, w, h] = element_rect(rt, "desk-lib-grid-scroll");
     let in_the_middle =
         |rt: &Rt| has(rt, &tile(id)) && (y + h * 0.25..y + h * 0.6).contains(&top_of(rt, id));
     for _ in 0..PHOTOS {
@@ -204,7 +219,7 @@ fn resizing_the_tiles_grows_and_shrinks_them_gradually() {
         let before = places(&rt, &ids);
         press_command(&mut rt, size_key);
         glides_straight_to_its_place(&mut rt, &before, &ids);
-        assert_ne!(rect_of(&rt, &tile(ids[0]))[3], before[&ids[0]][3]);
+        assert_ne!(element_rect(&rt, &tile(ids[0]))[3], before[&ids[0]][3]);
     }
 }
 
@@ -214,11 +229,11 @@ fn resize_and_land(rt: &mut Rt, size_key: char) {
 }
 
 fn top_of(rt: &Rt, id: PhotoId) -> f32 {
-    rect_of(rt, &tile(id))[1]
+    element_rect(rt, &tile(id))[1]
 }
 
 fn height_of(rt: &Rt, id: PhotoId) -> f32 {
-    rect_of(rt, &tile(id))[3]
+    element_rect(rt, &tile(id))[3]
 }
 
 #[test]
@@ -271,7 +286,7 @@ fn return_to_the_library(rt: &mut Rt) {
 }
 
 fn is_centred(rt: &Rt, id: PhotoId) {
-    let [_, y, _, h] = rect_of(rt, "desk-lib-grid-scroll");
+    let [_, y, _, h] = element_rect(rt, "desk-lib-grid-scroll");
     let off_centre = top_of(rt, id) + height_of(rt, id) / 2.0 - (y + h / 2.0);
     assert!(off_centre.abs() < 4.0, "{id} is {off_centre} off centre");
 }
@@ -287,10 +302,10 @@ fn is_centred_and_stays(rt: &mut Rt, id: PhotoId) {
 #[test]
 fn the_rows_fill_the_grid_exactly() {
     let (rt, ids) = desk_with_a_full_grid();
-    let [x, _, w, _] = rect_of(&rt, "desk-lib-grid-scroll");
+    let [x, _, w, _] = element_rect(&rt, "desk-lib-grid-scroll");
     let first_row = (places(&rt, &ids).into_values()).filter(|r| r[1] == top_of(&rt, ids[0]));
     let right = first_row.map(|r| r[0] + r[2]).fold(0.0, f32::max);
-    let pad = rect_of(&rt, &tile(ids[0]))[0] - x;
+    let pad = element_rect(&rt, &tile(ids[0]))[0] - x;
     assert!((x + w - right - pad).abs() < 0.5, "even margins");
 }
 

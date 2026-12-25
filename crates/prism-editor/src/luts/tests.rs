@@ -1,9 +1,9 @@
 use super::*;
 use crate::app_tests::{idle, opened_then_switched_to, settle, settle_until, tap, texts};
-use crate::library::tests::temp_dir;
 use crate::shelf_ui;
 use crate::strip::keys as strip_keys;
 use crate::{Layout, PanelView, luts_ui, panel_view};
+use prism_core::testing::temp_dir;
 use rune::Runtime;
 
 const SWAPS_RED_AND_BLUE: &str =

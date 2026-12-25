@@ -273,8 +273,8 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::super::OncePlaced;
-    use super::super::tests::temp_dir;
     use super::*;
+    use prism_core::testing::temp_dir;
 
     fn name(typed: &str) -> TagName {
         TagName::typed(typed).expect("a name")

@@ -1,17 +1,11 @@
 use super::*;
 use crate::app_tests::toast_text;
 use crate::jobs::AppWake;
-
-fn app_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("prism-library-ui-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use prism_core::testing::temp_dir;
 
 #[test]
 fn exit_waits_for_the_cleanup_that_deletes_the_record_of_a_removed_photo() {
-    let dir = app_dir("exit-cleanup");
+    let dir = temp_dir("exit-cleanup");
     let mut s = State::with_data_in(&dir);
     let id = s.lib.library.import(
         &[("fake:a".to_string(), "a.png".to_string())],
@@ -53,7 +47,7 @@ fn exit_waits_for_the_cleanup_that_deletes_the_record_of_a_removed_photo() {
 
 #[test]
 fn putting_on_disk_writes_the_aspects_read_but_not_yet_placed_or_saved() {
-    let dir = app_dir("aspects");
+    let dir = temp_dir("aspects");
     let mut s = State::with_data_in(&dir);
     let found = [
         ("fake:a".to_string(), "a.png".to_string()),
@@ -91,7 +85,7 @@ fn putting_on_disk_writes_the_aspects_read_but_not_yet_placed_or_saved() {
 #[test]
 fn a_record_removal_that_failed_on_disk_is_held_reported_and_lands_on_a_retry() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = app_dir("unremovable-record");
+    let dir = temp_dir("unremovable-record");
     let mut s = State::with_data_in(&dir);
     let id = s.lib.library.import(
         &[("fake:a".to_string(), "a.png".to_string())],
@@ -172,7 +166,7 @@ struct ResetWithALibraryThatCannotBeSaved {
 
 impl ResetWithALibraryThatCannotBeSaved {
     fn new(name: &str) -> Self {
-        let dir = app_dir(name);
+        let dir = temp_dir(name);
         let mut s = State::with_data_in(&dir);
         let ids = s.lib.library.import(
             &[
@@ -346,7 +340,7 @@ fn timing_removing_500_of_10_000_photos() {
     let mut best = Duration::MAX;
     let mut saves = 0;
     for _ in 0..TIMED_RUNS {
-        let dir = app_dir("timing-remove");
+        let dir = temp_dir("timing-remove");
         write_a_large_library(&dir);
         let mut s = State::with_data_in(&dir);
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -379,7 +373,7 @@ fn timing_removing_500_of_10_000_photos() {
 
 #[test]
 fn a_picker_thumbnail_kept_too_small_for_what_is_asked_is_made_again() {
-    let dir = app_dir("picks-too-small");
+    let dir = temp_dir("picks-too-small");
     let photo = dir.join("a.png");
     image::RgbImage::new(600, 400).save(&photo).unwrap();
     let uri = photo.to_string_lossy().into_owned();
@@ -408,7 +402,7 @@ fn a_picker_thumbnail_kept_too_small_for_what_is_asked_is_made_again() {
 #[cfg(not(target_os = "android"))]
 #[test]
 fn a_raw_thumbnail_is_made_once_at_the_size_its_tile_wants() {
-    let dir = app_dir("raw-thumb");
+    let dir = temp_dir("raw-thumb");
     let raw = dir.join("a.dng");
     std::fs::write(&raw, crate::media::test_files::dng(1)).unwrap();
     let mut library = Library::load(Some(&dir), &AppWake::default());

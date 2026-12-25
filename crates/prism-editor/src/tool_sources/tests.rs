@@ -1,7 +1,10 @@
 use super::*;
-use crate::app_tests::{assert_clear_of, element_rect, opened, settle, tap, texts, toggle_stack};
-use crate::masks::tests::{Rt, temp_app_dir};
+use crate::app_tests::{
+    assert_clear_of, element_rect, has, opened, settle, tap, text_of, texts, toggle_stack,
+};
+use crate::masks::tests::Rt;
 use prism_core::edit::{Instance, StackEntry};
+use prism_core::testing::temp_dir;
 use prism_core::tool::ToolId;
 use prism_tools::installed::{Files, pack};
 use std::collections::HashMap;
@@ -63,7 +66,7 @@ fn fake(web: HashMap<String, Vec<u8>>) -> Fetch {
 }
 
 fn with_sources(rt: &mut Rt, name: &str, web: HashMap<String, Vec<u8>>) -> std::path::PathBuf {
-    let dir = temp_app_dir(&format!("sources-{name}"));
+    let dir = temp_dir(&format!("sources-{name}"));
     let mut sources = ToolSources::new(Some(&dir), &rt.state.wake);
     sources.fetch = fake(web);
     rt.state.sources = sources;
@@ -76,12 +79,6 @@ fn app() -> Rt {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     rt
-}
-
-fn has(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .into_iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
 fn no_check_install_or_reload_running(s: &State) -> bool {
@@ -201,14 +198,6 @@ fn a_bad_download_is_refused_and_shown_on_its_row() {
 
 fn source_name(rt: &Rt) -> String {
     rt.state.sources.sources[0].name()
-}
-
-fn text_of(rt: &Rt, key: &str) -> String {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .and_then(|e| e.text)
-        .unwrap_or_else(|| panic!("no text `{key}`"))
 }
 
 #[test]
@@ -773,7 +762,7 @@ fn a_pending_tool_dropped_because_its_place_is_gone_is_dropped_without_a_toast()
 
 #[test]
 fn an_app_that_updates_from_the_old_tool_source_starts_on_prism_tools_alone() {
-    let dir = temp_app_dir("sources-moved");
+    let dir = temp_dir("sources-moved");
     let saved = |address: &str, namespace: &str, on: bool| {
         let index = Index {
             format: prism_tools::sources::INDEX_FORMAT,

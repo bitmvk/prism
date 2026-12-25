@@ -1,10 +1,14 @@
 use super::*;
-use crate::app_tests::{idle, settle, settle_still, tap, toast_text};
+use crate::app_tests::{
+    element, element_rect, escape, has, idle, long_press, png_of, settle, settle_still, tap,
+    text_of, toast_text,
+};
 use crate::library::{PhotoId, THUMB_BUCKETS, ThumbPicture};
 use crate::library_batch::line::Stage;
 use crate::library_ui::desk::screen::folder_row_key;
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
+use prism_core::testing::temp_dir;
 use rune::{Env, Runtime};
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -243,12 +247,9 @@ fn heic(png: &[u8]) -> Vec<u8> {
 }
 
 fn png(w: u32, h: u32, tint: u8) -> Vec<u8> {
-    let img = image::RgbImage::from_fn(w, h, |x, y| {
+    png_of(&image::RgbImage::from_fn(w, h, |x, y| {
         image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, tint])
-    });
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
+    }))
 }
 
 fn item(uri: &str, name: &str, album: &str, date: i64) -> MediaItem {
@@ -264,10 +265,7 @@ fn item(uri: &str, name: &str, album: &str, date: i64) -> MediaItem {
 }
 
 fn phone() -> Arc<FakeMedia> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     FakeMedia::with(vec![
         (item("fake:a", "a.png", "Camera", now), png(160, 100, 40)),
         (item("fake:b", "b.dng", "Raw", now - 10), png(120, 90, 90)),
@@ -280,19 +278,6 @@ fn phone() -> Arc<FakeMedia> {
             png(100, 100, 200),
         ),
     ])
-}
-
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "prism-libui-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
@@ -326,25 +311,6 @@ fn app_sized(
 fn choose(rt: &mut Rt, row: &str, choice: &str) {
     tap(rt, row);
     tap(rt, &format!("{row}-{choice}"));
-}
-
-fn text_of(rt: &Rt, key: &str) -> String {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .and_then(|e| e.text)
-        .unwrap_or_else(|| panic!("no text `{key}`"))
-}
-
-fn has(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .into_iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
-
-fn escape(rt: &mut Rt) {
-    rt.key(KeyEvent::from(Key::Escape));
-    rt.frame(1.0 / 60.0);
 }
 
 fn open_picker(rt: &mut Rt) {
@@ -894,7 +860,7 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
 }
 
 #[test]
-fn settings_change_and_are_kept() {
+fn settings_changed_on_each_page_are_kept_on_disk() {
     let dir = temp_dir("settings");
     let mut rt = app_on(phone(), Some(&dir));
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
@@ -1960,33 +1926,10 @@ fn aspect(rt: &Rt, id: PhotoId) -> Option<f32> {
     rt.state.lib.library.get(id)?.aspect
 }
 
-fn rect_of(rt: &Rt, key: &str) -> [f32; 4] {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element `{key}`"))
-        .rect
-}
-
-fn long_press(rt: &mut Rt, key: &str) {
-    rt.frame(0.0);
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
-    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
-    for i in 1..=45 {
-        rt.touch(1, rune::TouchPhase::Moved, x, y, i as f64 / 60.0);
-        rt.frame(1.0 / 60.0);
-    }
-    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
-    rt.frame(1.0 / 60.0);
-}
-
 #[test]
 fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
     use crate::media::test_files::{dng, dng_rgb_first, jpeg};
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     let mut items = Vec::new();
     for o in [1u16, 3, 6, 8] {
         items.push((
@@ -2042,7 +1985,7 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
         assert_eq!(a < 1.0, portrait(name), "library {name}: aspect {a}");
         let key = ThumbKey::Library(*id).cell_key();
         wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
-        let r = rect_of(&rt, &key);
+        let r = element_rect(&rt, &key);
         assert!(
             ((r[2] / r[3]) / a - 1.0).abs() < 0.01,
             "{name}: tile {r:?}, aspect {a}"
@@ -2067,7 +2010,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
         ids.iter().all(|id| aspect(rt, *id).is_some())
     });
     rt.frame(1.0 / 60.0);
-    let width = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[2];
+    let width = element_rect(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[2];
     let want = [
         ("fake:a", 1.6),
         ("fake:b", 120.0 / 90.0),
@@ -2077,7 +2020,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
     let mut rects = Vec::new();
     for (uri, a) in want {
         let key = ThumbKey::Library(photo_id(&rt.state, uri)).cell_key();
-        let r = rect_of(&rt, &key);
+        let r = element_rect(&rt, &key);
         assert!(((r[2] / r[3]) / a - 1.0).abs() < 0.01, "{uri}: {r:?}");
         rects.push(r);
     }
@@ -2574,10 +2517,10 @@ fn a_phone_settings_page_shows_breadcrumbs_whose_root_leads_back_to_the_list() {
         !has(&rt, keys::SETTINGS_CRUMBS),
         "the list itself has no trail"
     );
-    let viewport_y_at_root = rect_of(&rt, keys::SETTINGS_VIEWPORT)[1];
+    let viewport_y_at_root = element_rect(&rt, keys::SETTINGS_VIEWPORT)[1];
     tap(&mut rt, "settings-cat-raw");
     assert_eq!(
-        rect_of(&rt, keys::SETTINGS_VIEWPORT)[1],
+        element_rect(&rt, keys::SETTINGS_VIEWPORT)[1],
         viewport_y_at_root,
         "reserving the breadcrumb bar keeps the page from shifting down"
     );
@@ -2761,7 +2704,7 @@ fn desktop_settings_float_over_the_library_which_stays_underneath() {
         has(&rt, crate::library_ui::keys::LIBRARY_SETTINGS),
         "the library is still drawn underneath"
     );
-    let [x, y, w, h] = rect_of(&rt, keys::SETTINGS_OVERLAY);
+    let [x, y, w, h] = element_rect(&rt, keys::SETTINGS_OVERLAY);
     assert_eq!(
         (w, h),
         (860.0, 620.0),
@@ -2786,7 +2729,7 @@ fn desktop_settings_fit_inside_a_small_window() {
     rt.set_viewport(window, 1.0);
     rt.frame(0.0);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
-    let [x, y, w, h] = rect_of(&rt, keys::SETTINGS_OVERLAY);
+    let [x, y, w, h] = element_rect(&rt, keys::SETTINGS_OVERLAY);
     assert!(
         x >= 15.5 && y >= 7.5 && x + w <= window.0 - 15.5 && y + h <= window.1 - 7.5,
         "the card keeps a margin inside the window: {:?}",
@@ -2799,7 +2742,7 @@ fn desktop_settings_fit_inside_a_small_window() {
 fn a_click_outside_desktop_settings_closes_them() {
     let mut rt = desk_on(phone());
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
-    let [x, _, _, _] = rect_of(&rt, crate::settings_ui::keys::SETTINGS_OVERLAY);
+    let [x, _, _, _] = element_rect(&rt, crate::settings_ui::keys::SETTINGS_OVERLAY);
     click_at(&mut rt, x / 2.0, 450.0);
     assert!(!settings_float(&rt));
     assert_eq!(rt.state.lib.screen(), Screen::Library);
@@ -2873,7 +2816,7 @@ fn a_click_outside_a_desktop_settings_dropdown_closes_only_the_dropdown() {
     tap(&mut rt, "settings-cat-export");
     tap(&mut rt, keys::SETTING_EXPORT_QUALITY);
     assert!(has(&rt, "settings-dialog"));
-    let [x, _, _, _] = rect_of(&rt, keys::SETTINGS_OVERLAY);
+    let [x, _, _, _] = element_rect(&rt, keys::SETTINGS_OVERLAY);
     click_at(&mut rt, x / 2.0, 450.0);
     assert!(!has(&rt, "settings-dialog"));
     assert!(settings_float(&rt), "Settings stay open under the dropdown");
@@ -2988,8 +2931,8 @@ fn on_the_phone_a_settings_choice_drops_down_as_wide_as_its_row_and_picks_one() 
     };
     assert_eq!(checked(&rt), [true, false, false]);
     rt.frame(1.0);
-    let row = rect_of(&rt, crate::settings_ui::keys::SETTING_GUIDES);
-    let list = rect_of(&rt, "settings-dialog");
+    let row = element_rect(&rt, crate::settings_ui::keys::SETTING_GUIDES);
+    let list = element_rect(&rt, "settings-dialog");
     let edges = |r: [f32; 4]| [r[0].round(), (r[0] + r[2]).round()];
     assert_eq!(edges(list), edges(row), "the list spans its row");
     assert!(!has(&rt, "settings-dialog-scrim"), "nothing dims the page");
@@ -3770,10 +3713,7 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
 }
 
 fn orf_item(uri: &str, o: u16) -> (MediaItem, Vec<u8>) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     (
         item(uri, &format!("P{o}.ORF"), "Camera", now - 5),
         crate::media::test_files::orf(o),
@@ -3956,7 +3896,7 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
 }
 
 fn tile_bucket(rt: &Rt, id: PhotoId, aspect: f32, scale: f32) -> u32 {
-    let [_, _, w, h] = rect_of(rt, &ThumbKey::Library(id).cell_key());
+    let [_, _, w, h] = element_rect(rt, &ThumbKey::Library(id).cell_key());
     let px = w.max(h * aspect).max(h.max(w / aspect)) * scale;
     crate::library::thumb_bucket(px)
 }
@@ -3978,10 +3918,7 @@ fn tiles_are_sharp(system: Option<u32>) {
         phone.system_thumbs.store(true, Ordering::SeqCst);
         phone.system_cap.store(cap, Ordering::SeqCst);
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     phone.items.lock().unwrap().push((
         item("fake:big", "big.png", "Camera", now + 5),
         png(2400, 1600, 70),
@@ -4004,7 +3941,7 @@ fn tiles_are_sharp(system: Option<u32>) {
         w == bucket && h.abs_diff(bucket * 2 / 3) <= 1,
         "the image shown from the start, sharpened: {w}×{h}"
     );
-    let [_, _, tw, th] = rect_of(&rt, &ThumbKey::Library(id).cell_key());
+    let [_, _, tw, th] = element_rect(&rt, &ThumbKey::Library(id).cell_key());
     let on_screen = tw.max(th * 1.5).max(th.max(tw / 1.5)) * 4.0;
     assert!(
         w as f32 >= on_screen * crate::library::THUMB_MIN_FRACTION_OF_TILE_PX,
@@ -4018,13 +3955,6 @@ fn tiles_are_sharp(system: Option<u32>) {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element `{key}`"))
 }
 
 fn press_still(rt: &mut Rt, key: &str) {
@@ -4049,7 +3979,7 @@ fn assert_near(a: [f32; 4], b: [f32; 4], what: &str) {
 }
 
 fn stage_fit_rect(rt: &Rt, aspect: crate::geometry::Aspect) -> [f32; 4] {
-    let [x, y, w, h] = rect_of(rt, crate::stage::keys::PREVIEW);
+    let [x, y, w, h] = element_rect(rt, crate::stage::keys::PREVIEW);
     let target = rt.state.session.stage.target;
     let stage = target.stage().expect("the stage's target, once laid out");
     assert_near(
@@ -4069,10 +3999,7 @@ fn stage_fit_rect(rt: &Rt, aspect: crate::geometry::Aspect) -> [f32; 4] {
 fn flight_library(name: &str) -> (Rt, std::path::PathBuf) {
     let dir = temp_dir(name);
     let phone = phone();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     let mut uris = Vec::new();
     for i in 0..24 {
         let uri = format!("fake:f{i}");
@@ -4097,7 +4024,7 @@ fn shown_tile(rt: &mut Rt, id: PhotoId) -> [f32; 4] {
         has(rt, &tile_key) && thumb_size(rt, &ThumbKey::Library(id)).is_some()
     });
     frames(rt, 60);
-    rect_of(rt, &tile_key)
+    element_rect(rt, &tile_key)
 }
 
 fn opened_at_fit(rt: &mut Rt) -> [f32; 4] {
@@ -4194,10 +4121,7 @@ fn a_photo_deep_in_the_grid_flies_back_to_its_tile_at_the_restored_scroll() {
 fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
     let dir = temp_dir("heic");
     let phone = phone();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     phone.items.lock().unwrap().push((
         item("fake:h", "h.heic", "Camera", now + 5),
         heic(&png(90, 60, 30)),
@@ -4228,32 +4152,17 @@ fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
 
 #[test]
 fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let samples = std::path::Path::new(&home).join(".cache/prism-samples/dng-r6");
-    let files = ["samsung-g973f.dng", "oneplus-a6003.dng"];
-    let Ok(bytes) = files
-        .iter()
-        .map(|f| std::fs::read(samples.join(f)))
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        eprintln!("no sample DNGs in {}: skipped", samples.display());
-        return;
-    };
+    let files = ["landscape.dng", "portrait.dng"];
+    let bytes = [(640, 480), (480, 640)].map(|(w, h)| crate::app_tests::synthetic_dng(w, h));
     let dir = temp_dir("dng-develop");
     let phone = phone();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
     let uris: Vec<String> = files.iter().map(|f| format!("fake:{f}")).collect();
     for ((f, uri), b) in files.iter().zip(&uris).zip(bytes) {
         phone
             .items
             .lock()
             .unwrap()
-            .push((item(uri, f, "Raw", now + 5), b));
+            .push((item(uri, f, "Raw", now_secs() + 5), b));
     }
     let mut rt = app_on(phone, Some(&dir));
     let develops = Arc::new(AtomicU64::new(0));
@@ -4274,7 +4183,6 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     escape(&mut rt);
     let mut all: Vec<&str> = uris.iter().map(String::as_str).collect();
     all.push("fake:a");
-    let started = std::time::Instant::now();
     import(&mut rt, &all);
     settle(&mut rt, "imported", idle);
     let ids: Vec<PhotoId> = uris.iter().map(|u| photo_id(&rt.state, u)).collect();
@@ -4293,7 +4201,6 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
         let (lo, hi) = (lum.iter().min().unwrap(), lum.iter().max().unwrap());
         assert!(hi - lo > 100, "photo {id} shows a picture, not a flat tile");
     }
-    eprintln!("library thumbnails developed in {:?}", started.elapsed());
     assert_eq!(
         develops.load(Ordering::SeqCst),
         ids.len() as u64,
@@ -4370,98 +4277,72 @@ fn a_raw_nothing_can_read_shows_the_system_thumbnail() {
     assert_eq!(thumb_size(&rt, &key), Some((80, 60)));
 }
 
-#[test]
-fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
+struct HeldDevelops {
+    may_go_on: std::sync::mpsc::Sender<()>,
+    started: Arc<AtomicU64>,
+}
+
+fn four_raws_with_one_developing(and_import: &[&str]) -> (Rt, HeldDevelops) {
     let phone = phone();
-    for i in 0..4 {
+    let raws = [0, 1, 2, 3].map(|i| format!("fake:x{i}"));
+    for (i, raw) in raws.iter().enumerate() {
         phone.items.lock().unwrap().push((
-            item(
-                &format!("fake:x{i}"),
-                &format!("x{i}.dng"),
-                "Raw",
-                now_secs() + 5 + i,
-            ),
+            item(raw, &format!("x{i}.dng"), "Raw", now_secs() + 5 + i as i64),
             unreadable_raw(),
         ));
     }
     let mut rt = app_on(phone, None);
-    let (started, first) = std::sync::mpsc::channel::<()>();
-    let (go, wait) = std::sync::mpsc::channel::<()>();
-    let wait = Mutex::new(wait);
-    let started = Mutex::new(started);
-    let develops = Arc::new(AtomicU64::new(0));
-    let counted = develops.clone();
-    crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-        let _ = started.lock().unwrap().send(());
-        let _ = wait
-            .lock()
-            .unwrap()
-            .recv_timeout(std::time::Duration::from_secs(20));
+    let (may_go_on, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let started = Arc::new(AtomicU64::new(0));
+    crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, {
+        let started = started.clone();
+        move || {
+            started.fetch_add(1, Ordering::SeqCst);
+            let _until_let_go = held.lock().unwrap().recv();
+        }
     });
-    import(
-        &mut rt,
-        &["fake:x0", "fake:x1", "fake:x2", "fake:x3", "fake:a"],
-    );
-    wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
+    let raws = raws.each_ref().map(String::as_str);
+    import(&mut rt, &[&raws, and_import].concat());
+    wait_for(&mut rt, "a develop under way", |_| {
+        started.load(Ordering::SeqCst) > 0
+    });
+    (rt, HeldDevelops { may_go_on, started })
+}
+
+impl HeldDevelops {
+    fn only_the_one_under_way_ran(self, rt: &mut Rt) {
+        drop(self.may_go_on);
+        settle(rt, "open", |s| s.has_preview && idle(s));
+        assert_eq!(
+            self.started.load(Ordering::SeqCst),
+            1,
+            "only the develop under way ran"
+        );
+    }
+}
+
+#[test]
+fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
+    let (mut rt, develops) = four_raws_with_one_developing(&["fake:a"]);
     let id = photo_id(&rt.state, "fake:a");
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
     assert_eq!(rt.state.lib.screen(), Screen::Editor);
-    go.send(()).unwrap();
-    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    develops.only_the_one_under_way_ran(&mut rt);
     assert_eq!(rt.state.lib.editing, Some(id));
-    assert_eq!(
-        develops.load(Ordering::SeqCst),
-        1,
-        "only the develop under way ran"
-    );
 }
 
 #[test]
 fn a_photo_opened_through_the_editor_develops_no_raw_while_it_is_open() {
-    let phone = phone();
-    for i in 0..4 {
-        phone.items.lock().unwrap().push((
-            item(
-                &format!("fake:x{i}"),
-                &format!("x{i}.dng"),
-                "Raw",
-                now_secs() + 5 + i,
-            ),
-            unreadable_raw(),
-        ));
-    }
-    let mut rt = app_on(phone, None);
-    let (started, first) = std::sync::mpsc::channel::<()>();
-    let (go, wait) = std::sync::mpsc::channel::<()>();
-    let wait = Mutex::new(wait);
-    let started = Mutex::new(started);
-    let develops = Arc::new(AtomicU64::new(0));
-    let counted = develops.clone();
-    crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-        let _ = started.lock().unwrap().send(());
-        let _ = wait
-            .lock()
-            .unwrap()
-            .recv_timeout(std::time::Duration::from_secs(20));
-    });
-    import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3"]);
-    wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
+    let (mut rt, develops) = four_raws_with_one_developing(&[]);
     rt.update(|s, _| {
         crate::editor::open_photo(s, FileHandle::from_bytes("a.png", png(64, 48, 90)))
     });
     assert_eq!(rt.state.lib.screen(), Screen::Editor);
-    go.send(()).unwrap();
-    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    develops.only_the_one_under_way_ran(&mut rt);
     assert!(
         !rt.state.lib.in_flight(),
         "the store owes nothing once the running develop lands"
-    );
-    assert_eq!(
-        develops.load(Ordering::SeqCst),
-        1,
-        "only the develop under way ran"
     );
 }
 
@@ -5243,13 +5124,13 @@ fn the_reading_line_on_the_phone_is_drawn_over_the_grid_and_moves_nothing() {
     import(&mut rt, &["fake:a", "fake:b"]);
     settle(&mut rt, "imported", idle);
     rt.frame(1.0 / 60.0);
-    let grid = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL);
+    let grid = element_rect(&rt, crate::library_ui::keys::LIBRARY_SCROLL);
     media.hold(&["fake:c"]);
     import(&mut rt, &["fake:c", "fake:d"]);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, crate::library_ui::keys::LIBRARY_READING));
     assert_eq!(
-        rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL),
+        element_rect(&rt, crate::library_ui::keys::LIBRARY_SCROLL),
         grid,
         "the grid keeps its viewport while photos are read"
     );
@@ -5257,7 +5138,10 @@ fn the_reading_line_on_the_phone_is_drawn_over_the_grid_and_moves_nothing() {
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, crate::library_ui::keys::LIBRARY_READING));
-    assert_eq!(rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL), grid);
+    assert_eq!(
+        element_rect(&rt, crate::library_ui::keys::LIBRARY_SCROLL),
+        grid
+    );
 }
 
 #[test]
@@ -5268,11 +5152,11 @@ fn photos_placed_while_the_phone_library_is_at_its_top_are_what_the_reader_sees(
     pick_and_import(&mut rt, older);
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
-    let top = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[1];
+    let top = element_rect(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[1];
     let last = tile_of(&rt, older.last().unwrap()).map(|r| r[1] + r[3]);
     assert!(
         last.is_none_or(
-            |bottom| bottom > rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[3] + top
+            |bottom| bottom > element_rect(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[3] + top
         ),
         "the grid scrolls"
     );
@@ -5821,11 +5705,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     );
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, crate::library_ui::keys::DESK_LIB_SELECTION_BAR));
-    let paste = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("desk-lib-sel-paste"))
-        .expect("the paste button");
+    let paste = element(&rt, "desk-lib-sel-paste");
     assert_eq!(
         paste.opacity,
         crate::UNAVAILABLE_OPACITY,
@@ -6676,10 +6556,7 @@ fn a_paste_onto_pictures_saves_every_edit_without_decoding_one() {
 #[test]
 fn each_raw_without_a_record_is_decoded_once_and_saved_before_its_thumbnail() {
     let dir = temp_dir("paste-raws");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = now_secs();
     let media = FakeMedia::with(vec![
         (item("fake:a", "a.png", "Camera", now), png(160, 100, 40)),
         (

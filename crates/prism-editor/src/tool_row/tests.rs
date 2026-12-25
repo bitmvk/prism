@@ -1,18 +1,13 @@
 use super::{DEFAULT_PINS, MASKS_CELL, Over, PRESETS_CELL, Source, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
 use crate::app_tests::{
-    close_panel, element_rect, idle, open_via, opened, photo_png2, pull_up, settle, tap,
-    toggle_stack,
+    close_panel, element, element_rect, has, idle, open_via, opened, photo_png2, pull_up, settle,
+    tap, toggle_stack,
 };
 use crate::masks::tests::{Rt, settled};
 use crate::{PanelView, State, panel_view};
+use prism_core::testing::temp_dir;
 use rune::Runtime;
-
-fn has(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
 
 fn row_keys(rt: &Runtime<State>) -> Vec<String> {
     let row = element_rect(rt, crate::tool_row::keys::TOOLS);
@@ -65,37 +60,16 @@ fn grid_keys(rt: &Rt) -> Vec<String> {
     cells.into_iter().map(|(_, k)| k).collect()
 }
 
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "prism-pins-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn the_row_shows_the_default_pins_then_all() {
     let rt = opened();
     assert_eq!(row_keys(&rt), default_row());
-    let all = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::tool_row::keys::ALL_TOOLS))
-        .unwrap();
+    let all = element(&rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(all.label.as_deref(), Some("All tools"));
 }
 
 fn selected_tab(rt: &Rt) -> String {
-    let line = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::tool_row::keys::TOOLS_TAB_LINE) && !e.exiting)
-        .expect("an underline");
+    let line = element(rt, crate::tool_row::keys::TOOLS_TAB_LINE);
     let tab = rt
         .elements()
         .into_iter()
@@ -137,11 +111,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
         "tools-tab-Masking",
     ] {
         assert!(has(&rt, tab), "{tab}");
-        let e = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(tab))
-            .unwrap();
+        let e = element(&rt, tab);
         assert_eq!(e.role, "tab", "{tab}");
     }
     assert!(!has(&rt, "tools-tab-Optics"), "no tab without tools");
@@ -201,11 +171,7 @@ fn the_selected_tabs_underline_slides_to_the_next_tab() {
     tap(&mut rt, "tools-tab-Effects");
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    let line = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::tool_row::keys::TOOLS_TAB_LINE) && !e.exiting)
-        .unwrap();
+    let line = element(&rt, crate::tool_row::keys::TOOLS_TAB_LINE);
     assert!(
         line.rect[0] > from[0] + 0.5 && line.rect[0] < line.target[0] - 0.5,
         "sliding: drawn at {:?}, from {from:?} to {:?}",
@@ -248,11 +214,7 @@ fn wiggles(rt: &mut Rt, key: &str) -> bool {
     let mut turned = false;
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
-        let e = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-            .unwrap_or_else(|| panic!("no element `{key}`"));
+        let e = element(rt, key);
         turned |= e.rect[2] > e.target[2] + 0.5;
     }
     turned
@@ -321,13 +283,6 @@ fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
         "{key} left its slot empty"
     );
     (x, y)
-}
-
-fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element `{key}`"))
 }
 
 fn glide(rt: &mut Rt, (x, y): (f32, f32), (x1, y1): (f32, f32), steps: usize) {

@@ -1,6 +1,7 @@
 use super::*;
-use crate::app_tests::{LinesUp, hangs_below, opened, settle, tap};
-use crate::history::Dir;
+use crate::app_tests::{
+    LinesUp, element, escape, hangs_below, has, opened, settle, tap, undo_steps,
+};
 use crate::masks::tests::{Rt, settled};
 use prism_core::host::ModelId;
 use prism_ml::{InstallError, Manifest, MlError, Target};
@@ -34,8 +35,7 @@ fn install(s: &mut State, id: &str, name: &str) {
 }
 
 fn with_store(rt: &mut Rt, name: &str, empty: bool) {
-    let dir = std::env::temp_dir().join(format!("prism-ai-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir(&format!("ai-{name}"));
     let ai = AiMasks::new(Some(&dir), &rt.state.wake);
     rt.state.ai = ai;
     if !empty {
@@ -84,10 +84,6 @@ fn baked(rt: &Rt) -> bool {
     )
 }
 
-fn steps(rt: &Rt) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
-}
-
 fn bakes_land(rt: &mut Rt) {
     settle(rt, "bakes", |s| s.bakes.running.is_empty());
     settled(rt);
@@ -116,7 +112,7 @@ fn overlay_peak(rt: &Rt) -> u8 {
 fn background_waits_for_make_mask_then_runs_its_model() {
     let mut rt = opened();
     with_store(&mut rt, "background", false);
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     let id = add_ai(&mut rt, "background");
     let l = mask_layer(&rt);
     assert!(l.invert, "Background is the inverted subject");
@@ -145,7 +141,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     let peak = overlay_peak(&rt);
     assert!(peak > 0, "then it selects the inverse of the subject");
     assert_eq!(
-        steps(&rt),
+        undo_steps(&rt),
         before + 2,
         "the new layer, then its mask as its own step"
     );
@@ -166,7 +162,11 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     let req = &rt.state.bakes.running[&id];
     assert!(req.expected_secs.is_some(), "the second run shows progress");
     bakes_land(&mut rt);
-    assert_eq!(steps(&rt), before + 2, "the same mask again is no new step");
+    assert_eq!(
+        undo_steps(&rt),
+        before + 2,
+        "the same mask again is no new step"
+    );
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn the_run_spinner_steps_only_while_a_stage_runs_on_the_gpu() {
 }
 
 #[test]
-fn cancel_stops_the_run() {
+fn cancelling_an_ai_mask_run_leaves_no_mask() {
     let mut rt = opened();
     with_store(&mut rt, "cancel-run", false);
     let id = add_ai(&mut rt, "subject");
@@ -240,7 +240,7 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
     install(&mut rt.state, OTHER_ID, "Other");
     set_default(&mut rt.state, &ModelId::new(OTHER_ID));
     crate::masks::tests::enter_mode(&mut rt);
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     tap(&mut rt, crate::masks::keys::MASK_NEW);
     settled(&mut rt);
     tap(&mut rt, "mask-type-subject");
@@ -255,7 +255,7 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
             .all(|e| e.role != "dialog" || e.exiting),
         "no dialog asks which model"
     );
-    assert_eq!(steps(&rt), before + 1, "the layer is made at once");
+    assert_eq!(undo_steps(&rt), before + 1, "the layer is made at once");
     assert_eq!(
         ai_mask::model_of(layer(&rt).params())
             .as_ref()
@@ -270,7 +270,7 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
             .map(ModelId::as_str),
         Some(OTHER_ID)
     );
-    assert_eq!(steps(&rt), before + 2);
+    assert_eq!(undo_steps(&rt), before + 2);
 
     crate::masks::add_layer(
         &mut rt.state,
@@ -301,7 +301,7 @@ fn without_a_model_the_layer_says_to_download_one() {
 }
 
 #[test]
-fn the_settings_dialog_changes_quality() {
+fn the_ai_settings_dialog_changes_the_refinement_and_the_layers_quality() {
     let mut rt = opened();
     with_store(&mut rt, "dialog", false);
     let id = add_ai(&mut rt, "subject");
@@ -359,11 +359,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
                 .as_array()
                 .is_some_and(|s| s.iter().any(|v| v == "checked"));
             assert_eq!(checked, r == chosen, "{key}");
-            let e = rt
-                .elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
-                .unwrap_or_else(|| panic!("no {key}"));
+            let e = element(rt, &key);
             assert_eq!(e.label.as_deref(), Some(label));
             let b = e.rect;
             assert!(b[1] >= bottom - 0.5, "{key} overlaps the row above: {b:?}");
@@ -598,7 +594,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     let mut rt = opened();
     with_store(&mut rt, "latest", false);
     let id = enter_mode_with_subject(&mut rt);
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     bake(&mut rt.state, id);
     bake(&mut rt.state, id);
     bakes_land(&mut rt);
@@ -608,7 +604,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
         rec.find(id).unwrap().params().at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     ));
-    assert_eq!(steps(&rt), before + 1);
+    assert_eq!(undo_steps(&rt), before + 1);
 }
 
 #[test]
@@ -1245,17 +1241,6 @@ fn desk_ai(name: &str) -> (Rt, InstanceId) {
     (rt, id)
 }
 
-fn shown_now(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
-
-fn escape(rt: &mut Rt) {
-    rt.key(KeyEvent::from(Key::Escape));
-    rt.frame(1.0 / 60.0);
-}
-
 #[test]
 fn on_the_desktop_the_model_picker_drops_down_under_its_button_without_dimming_the_editor() {
     let (mut rt, id) = desk_ai("desk-models");
@@ -1264,8 +1249,8 @@ fn on_the_desktop_the_model_picker_drops_down_under_its_button_without_dimming_t
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     rt.frame(1.0);
     hangs_below(&rt, "ai-models-menu", &dropdown, LinesUp::Start);
-    assert!(!shown_now(&rt, "ai-models-menu-scrim"), "no scrim");
-    assert!(!shown_now(&rt, "ai-models-menu-close"), "no close button");
+    assert!(!has(&rt, "ai-models-menu-scrim"), "no scrim");
+    assert!(!has(&rt, "ai-models-menu-close"), "no close button");
     let other = ModelId::new(OTHER_ID);
     assert_eq!(
         crate::app_tests::element_rect(&rt, &keys::ai_model_option(&other))[3],
@@ -1291,7 +1276,7 @@ fn on_the_desktop_more_and_infer_on_open_in_the_dropdown_and_step_back_to_the_mo
     assert_eq!(rt.state.ai.popup, Some(Popup::More(id, other.clone())));
     rt.frame(1.0);
     hangs_below(&rt, "ai-model-menu", &dropdown, LinesUp::Start);
-    assert!(!shown_now(&rt, "ai-model-menu-scrim"));
+    assert!(!has(&rt, "ai-model-menu-scrim"));
     tap(&mut rt, "ai-model-menu-back");
     assert_eq!(
         rt.state.ai.popup,
@@ -1304,8 +1289,8 @@ fn on_the_desktop_more_and_infer_on_open_in_the_dropdown_and_step_back_to_the_mo
     assert_eq!(rt.state.ai.popup, Some(Popup::InferOn(id, other.clone())));
     rt.frame(1.0);
     hangs_below(&rt, "ai-targets", &dropdown, LinesUp::EitherEdge);
-    assert!(shown_now(&rt, "ai-targets-list"));
-    assert!(shown_now(&rt, "ai-target-switch-cpu"));
+    assert!(has(&rt, "ai-targets-list"));
+    assert!(has(&rt, "ai-target-switch-cpu"));
     tap(&mut rt, "ai-targets-back");
     assert_eq!(rt.state.ai.popup, Some(Popup::More(id, other.clone())));
     tap(&mut rt, "ai-make-default");
@@ -1321,7 +1306,7 @@ fn on_the_desktop_mask_settings_open_under_the_gear_and_a_click_outside_closes_t
     assert_eq!(rt.state.ai.popup, Some(Popup::Settings(id)));
     rt.frame(1.0);
     hangs_below(&rt, "ai-dialog", &gear, LinesUp::End);
-    assert!(!shown_now(&rt, "ai-dialog-scrim"));
+    assert!(!has(&rt, "ai-dialog-scrim"));
     tap(&mut rt, "ai-refine-two-pass");
     assert_eq!(rt.state.settings.ai_refine, Refine::TwoPass);
     assert_eq!(

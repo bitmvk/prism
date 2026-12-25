@@ -1,9 +1,8 @@
 use super::*;
 use crate::app_tests::{
-    idle, opened_then_switched_to, settle, settle_until, tap, texts, toast_text,
+    idle, opened_then_switched_to, settle, settle_until, tap, texts, toast_text, undo_steps,
 };
 use crate::history::{self, Dir};
-use crate::library::tests::temp_dir;
 use crate::params::Field;
 use crate::settings::PresetTools;
 use crate::shelf::ShelfKind;
@@ -11,6 +10,7 @@ use crate::strip::keys as strip_keys;
 use crate::{Layout, PanelView, panel_view, presets_ui, shelf_ui};
 use prism_core::ParamPath;
 use prism_core::params::Params;
+use prism_core::testing::temp_dir;
 use prism_core::tool::ToolDef;
 use rune::Runtime;
 
@@ -93,10 +93,6 @@ fn save_as(rt: &mut Runtime<State>, name: &str) -> ShelfId {
 fn pick_and_wait(rt: &mut Runtime<State>, id: ShelfId) {
     rt.update(|s, _| pick(s, id));
     at_rest(rt);
-}
-
-fn undo_steps(rt: &Runtime<State>) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn stack(rt: &Runtime<State>) -> &[StackEntry] {

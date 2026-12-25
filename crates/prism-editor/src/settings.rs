@@ -599,10 +599,7 @@ mod tests {
 
     #[test]
     fn a_prefs_file_an_older_build_wrote_loads_and_is_written_back_byte_for_byte() {
-        let dir =
-            std::env::temp_dir().join(format!("prism-settings-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("settings-models");
         let old = serde_json::to_vec_pretty(&serde_json::json!({
             "settings.ai_matting": "modnet-512",
             "settings.ai_targets": {
@@ -677,9 +674,7 @@ mod tests {
 
     #[test]
     fn a_settings_file_written_with_the_retired_reeditable_export_key_still_loads() {
-        let dir =
-            std::env::temp_dir().join(format!("prism-settings-retired-key-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("settings-retired-key");
         let path = dir.join("prefs.json");
         std::fs::write(
             &path,

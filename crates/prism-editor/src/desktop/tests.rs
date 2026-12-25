@@ -1,5 +1,5 @@
 use super::*;
-use crate::app_tests::{opened_at, settle, tap};
+use crate::app_tests::{element, opened_at, settle, tap};
 use prism_core::param_path;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
@@ -38,12 +38,7 @@ fn stack_len(rt: &Rt) -> usize {
 }
 
 fn selected(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .expect("the element is shown")
-        .fill
-        == selected_fill()
+    element(rt, key).fill == selected_fill()
 }
 
 fn shown(rt: &Rt, key: &str) -> bool {

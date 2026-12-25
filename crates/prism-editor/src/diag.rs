@@ -286,13 +286,7 @@ pub(crate) fn snapshot(media: &dyn Media) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("prism-diag-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use prism_core::testing::temp_dir;
 
     #[test]
     fn what_the_platform_says_is_asked_on_the_log_writer_and_logged_in_order() {

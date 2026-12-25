@@ -334,15 +334,7 @@ mod tests {
     #[test]
     fn settings_survive_a_reload_and_default_when_missing() {
         use crate::settings::PhotoDrag;
-        let dir = std::env::temp_dir().join(format!(
-            "prism-appdata-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("appdata-settings");
         let wake = AppWake::default();
         let mut data = AppData::load(Some(&dir), &wake);
         assert_eq!(data.settings(), Settings::default());
@@ -365,10 +357,7 @@ mod tests {
 
     #[test]
     fn a_damaged_settings_file_is_set_aside_and_the_person_is_told() {
-        let dir =
-            std::env::temp_dir().join(format!("prism-appdata-damaged-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("appdata-damaged");
         std::fs::write(dir.join(SETTINGS_FILE), b"{\"photo_drag").unwrap();
         let load = || crate::State::with_media(Some(&dir), crate::media::for_tests());
         assert!(crate::app_tests::toast_text(&load()).starts_with("Your settings file"));
@@ -498,12 +487,7 @@ mod tests {
     fn a_value_whose_save_failed_is_not_written_later_once_the_user_changed_it_back() {
         let changes = a_change_to_each_kept_field();
         for (at, change) in changes.iter().enumerate() {
-            let dir = std::env::temp_dir().join(format!(
-                "prism-appdata-changed-back-{}-{at}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = prism_core::testing::temp_dir(&format!("appdata-changed-back-{at}"));
             let mut data = AppData::load(Some(&dir), &AppWake::default());
             let failing_disk = dir.join(SETTINGS_FILE);
             std::fs::create_dir_all(&failing_disk).unwrap();
@@ -545,10 +529,7 @@ mod tests {
 
     #[test]
     fn the_save_after_one_that_failed_on_an_unreadable_file_writes_both_changes() {
-        let dir =
-            std::env::temp_dir().join(format!("prism-appdata-unreadable-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("appdata-unreadable");
         let file = dir.join(SETTINGS_FILE);
         let mut data = AppData::load(Some(&dir), &AppWake::default());
         std::fs::create_dir_all(&file).unwrap();
@@ -573,10 +554,7 @@ mod tests {
 
     #[test]
     fn a_save_keeps_the_keys_this_build_does_not_know() {
-        let dir =
-            std::env::temp_dir().join(format!("prism-appdata-later-build-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("appdata-later-build");
         let file = dir.join(SETTINGS_FILE);
         std::fs::write(&file, br#"{"a.later.build": 7}"#).unwrap();
         let mut data = AppData::load(Some(&dir), &AppWake::default());
@@ -592,11 +570,7 @@ mod tests {
 
     #[test]
     fn the_revert_after_a_failed_save_onto_an_unreadable_file_undoes_every_field_it_tried() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-appdata-revert-every-field-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = prism_core::testing::temp_dir("appdata-revert-every-field");
         let file = dir.join(SETTINGS_FILE);
         std::fs::create_dir_all(&file).unwrap();
         let mut on_disk = SettingsOnDisk {
@@ -656,15 +630,7 @@ mod tests {
 
     #[test]
     fn remove_lens_profile_ignores_unlisted_and_traversal_names() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-appdata-rm-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = prism_core::testing::temp_dir("appdata-rm");
         let sentinel = dir.join("settings.json");
         std::fs::write(&sentinel, b"{}").unwrap();
         let mut data = AppData::load(Some(&dir), &AppWake::default());
@@ -680,14 +646,7 @@ mod tests {
 
     #[test]
     fn load_skips_non_regular_entries_and_caps_reads() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-appdata-load-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = prism_core::testing::temp_dir("appdata-load");
         let lens_dir = dir.join(LENS_DIR);
         std::fs::create_dir_all(lens_dir.join("subdir.xml")).unwrap();
         let regular = lens_dir.join("real.xml");

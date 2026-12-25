@@ -1,14 +1,10 @@
 use crate::State;
-use crate::app_tests::{element_rect, exported_files, exports_of, opened, settle, tap, toast_text};
+use crate::app_tests::{
+    element, element_rect, exported_files, exports_of, has, opened, settle, tap, toast_text,
+};
 use crate::export::{BitDepthChoice, FileFormat, SharpenChoice};
 use prism_core::{ExportSpace, SharpenAmount, SharpenMedium};
 use rune::{Runtime, TextEdit};
-
-fn shown(rt: &Runtime<State>, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
 
 fn press_export(rt: &mut Runtime<State>) -> crate::media::ExportedFile {
     let before = exported_files(rt).len();
@@ -43,7 +39,7 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.export_form.panel.is_none());
-    assert!(!shown(&rt, crate::export_ui::keys::EXPORT_PANEL));
+    assert!(!has(&rt, crate::export_ui::keys::EXPORT_PANEL));
 }
 
 #[test]
@@ -82,27 +78,24 @@ fn the_panels_choices_change_only_its_export() {
 fn options_a_format_cannot_use_say_why() {
     let mut rt = opened();
     tap(&mut rt, "export");
-    assert!(shown(&rt, "export-quality-high"));
-    assert!(shown(&rt, "export-depth-na") && !shown(&rt, "export-depth-high"));
-    assert!(
-        !shown(&rt, "export-quality-lossless"),
-        "JPEG has no lossless"
-    );
+    assert!(has(&rt, "export-quality-high"));
+    assert!(has(&rt, "export-depth-na") && !has(&rt, "export-depth-high"));
+    assert!(!has(&rt, "export-quality-lossless"), "JPEG has no lossless");
     tap(&mut rt, "export-format-png");
-    assert!(shown(&rt, "export-quality-na") && !shown(&rt, "export-quality-high"));
-    assert!(shown(&rt, "export-depth-high"));
+    assert!(has(&rt, "export-quality-na") && !has(&rt, "export-quality-high"));
+    assert!(has(&rt, "export-depth-high"));
     tap(&mut rt, "export-format-webp");
-    assert!(shown(&rt, "export-quality-lossless") && shown(&rt, "export-depth-na"));
+    assert!(has(&rt, "export-quality-lossless") && has(&rt, "export-depth-na"));
     tap(&mut rt, "export-format-jxl");
-    assert!(shown(&rt, "export-quality-lossless") && shown(&rt, "export-depth-high"));
+    assert!(has(&rt, "export-quality-lossless") && has(&rt, "export-depth-high"));
     tap(&mut rt, "export-format-avif");
-    assert!(!shown(&rt, "export-quality-lossless"));
+    assert!(!has(&rt, "export-quality-lossless"));
     tap(&mut rt, "export-depth-high");
     assert_eq!(
         rt.state.export_form.panel.as_ref().unwrap().choice.depth,
         BitDepthChoice::High
     );
-    assert!(!shown(&rt, "export-format-heic"));
+    assert!(!has(&rt, "export-format-heic"));
 }
 
 #[test]
@@ -113,7 +106,7 @@ fn heic_is_offered_where_the_phone_encodes_it_in_srgb() {
     tap(&mut rt, "export");
     tap(&mut rt, "export-space-p3");
     tap(&mut rt, "export-format-heic");
-    assert!(shown(&rt, "export-space-na"), "HEIC says it is sRGB");
+    assert!(has(&rt, "export-space-na"), "HEIC says it is sRGB");
     assert_eq!(
         rt.state
             .export_form
@@ -146,7 +139,7 @@ fn sizes_take_a_preset_or_a_typed_long_edge_and_never_enlarge() {
     tap(&mut rt, "export");
     tap(&mut rt, "export-format-png");
     tap(&mut rt, "export-size-custom");
-    assert!(shown(&rt, "export-size-field"));
+    assert!(has(&rt, "export-size-field"));
     rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("160")));
     let f = press_export(&mut rt);
     let img = image::load_from_memory(&f.bytes).unwrap();
@@ -157,7 +150,7 @@ fn sizes_take_a_preset_or_a_typed_long_edge_and_never_enlarge() {
 fn sharpening_picks_a_medium_then_an_amount() {
     let mut rt = opened();
     tap(&mut rt, "export");
-    assert!(!shown(&rt, "export-amount-high"), "Off shows no amounts");
+    assert!(!has(&rt, "export-amount-high"), "Off shows no amounts");
     tap(&mut rt, "export-sharpen-matte");
     let choice = |rt: &Runtime<State>| rt.state.export_form.panel.as_ref().unwrap().choice.sharpen;
     assert_eq!(
@@ -213,7 +206,7 @@ fn a_second_export_waits_for_the_first_and_says_so() {
     assert!(rt.state.export_running());
     tap(&mut rt, "export");
     assert!(
-        shown(&rt, "export-blocked"),
+        has(&rt, "export-blocked"),
         "the panel says an export is running"
     );
     assert!(
@@ -229,7 +222,7 @@ fn a_second_export_waits_for_the_first_and_says_so() {
     drop(held);
     settle(&mut rt, "the first lands", |s| !s.export_running());
     rt.frame(0.0);
-    assert!(!shown(&rt, "export-blocked"));
+    assert!(!has(&rt, "export-blocked"));
     let f = press_export(&mut rt);
     assert_eq!(exported_files(&rt).len(), 2, "{}", f.name);
 }
@@ -241,19 +234,19 @@ fn a_custom_size_that_isnt_one_says_why_and_blocks_export() {
     tap(&mut rt, "export-size-custom");
     rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("12a")));
     rt.frame(0.0);
-    assert!(shown(&rt, "export-size-error"));
-    assert!(shown(&rt, "export-blocked"));
+    assert!(has(&rt, "export-size-error"));
+    assert!(has(&rt, "export-blocked"));
     tap(&mut rt, "export-go");
     assert!(rt.state.export_form.panel.is_some(), "nothing exported");
     rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("")));
     rt.frame(0.0);
-    assert!(shown(&rt, "export-size-error"), "empty is no size either");
+    assert!(has(&rt, "export-size-error"), "empty is no size either");
     rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("9")));
     rt.frame(0.0);
-    assert!(shown(&rt, "export-size-error"), "below 16 px");
+    assert!(has(&rt, "export-size-error"), "below 16 px");
     rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("100")));
     rt.frame(0.0);
-    assert!(!shown(&rt, "export-size-error") && !shown(&rt, "export-blocked"));
+    assert!(!has(&rt, "export-size-error") && !has(&rt, "export-blocked"));
     let f = press_export(&mut rt);
     let img = image::load_from_memory(&f.bytes).unwrap();
     assert_eq!(img.width(), 100);
@@ -282,11 +275,7 @@ fn the_panel_fits_a_320_point_window() {
     tap(&mut rt, "export-sharpen-glossy");
     tap(&mut rt, "export-size-custom");
     rt.frame(0.0);
-    let panel = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::export_ui::keys::EXPORT_PANEL))
-        .unwrap();
+    let panel = element(&rt, crate::export_ui::keys::EXPORT_PANEL);
     assert!(
         panel.rect[0] >= 0.0 && panel.rect[0] + panel.rect[2] <= 320.0,
         "{:?}",

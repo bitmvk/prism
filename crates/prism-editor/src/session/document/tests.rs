@@ -1,27 +1,12 @@
 use super::*;
+use crate::app_tests::{push_tools, record_of_tools};
 use crate::{Change, Progress};
 use prism_core::ToolId;
-use prism_core::edit::{Place, SourceId, SourceRef, StackEntry};
+use prism_core::edit::Place;
 use prism_core::tool::Caller;
 
-fn opened_with(eng: &Engine, tools: &[&str]) -> (Document, Vec<InstanceId>) {
-    let mut rec = EditRecord::new(SourceRef {
-        id: SourceId("document".into()),
-        content_hash: 0,
-    });
-    let mut ids = Vec::new();
-    rec.edit(eng.registry(), |rec| {
-        for tool in tools {
-            let def = eng
-                .registry()
-                .tool(&ToolId::new(tool))
-                .expect("a built-in tool")
-                .clone();
-            let inst = rec.instance(&def);
-            ids.push(inst.id());
-            rec.push(Place::Stack, StackEntry::Tool(inst));
-        }
-    });
+fn opened_with<const N: usize>(eng: &Engine, tools: [&str; N]) -> (Document, [InstanceId; N]) {
+    let (rec, ids) = record_of_tools(eng, tools);
     let mut doc = Document::default();
     doc.open(rec);
     (doc, ids)
@@ -30,8 +15,7 @@ fn opened_with(eng: &Engine, tools: &[&str]) -> (Document, Vec<InstanceId>) {
 #[test]
 fn a_second_and_later_gesture_step_edits_the_record_without_copying_it() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut doc, ids) = opened_with(&eng, &["bitmvk.tone", "bitmvk.geometry"]);
-    let tone = ids[0];
+    let (mut doc, [tone, _]) = opened_with(&eng, ["bitmvk.tone", "bitmvk.geometry"]);
     let step = |doc: &mut Document, opacity: f32| {
         with_no_pending_tool_to_follow(doc.apply(
             &eng,
@@ -109,38 +93,17 @@ fn an_engine_whose_host_data_this_test_changes(
 
 #[test]
 fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_record_undo_left() {
-    use crate::app_tests::{idle, keyed_engine_with, open_via, opened, photo_png2, settle};
-    let mut rt = opened();
-    rt.state
-        .engine
-        .put(keyed_engine_with(vec![follower_of_the_host()]));
-    let was = rt.state.session.id();
-    open_via(&mut rt, "second.png", photo_png2());
-    settle(&mut rt, "the photo", |s| {
-        s.session.id() != was && s.session.doc.rec().is_some() && idle(s)
-    });
+    let mut rt = crate::app_tests::opened_with((390.0, 844.0), vec![follower_of_the_host()]);
     let prism_core::engine::KeyedEngine {
         engine: eng,
         host_data: key,
     } = an_engine_whose_host_data_this_test_changes(&rt);
-    let (tone_def, follower_def) = (
-        eng.registry()
-            .tool(&ToolId::new("bitmvk.tone"))
-            .unwrap()
-            .clone(),
-        eng.registry()
-            .tool(&ToolId::new(FOLLOWS_THE_HOST))
-            .unwrap()
-            .clone(),
-    );
-    let mut ids = (None, None);
-    rt.state.apply(Change::COMPLETED, |rec| {
-        let (t, f) = (rec.instance(&tone_def), rec.instance(&follower_def));
-        ids = (Some(t.id()), Some(f.id()));
-        rec.push(Place::Stack, StackEntry::Tool(t));
-        rec.push(Place::Stack, StackEntry::Tool(f));
-    });
-    let (tone, follower) = (ids.0.unwrap(), ids.1.unwrap());
+    let [tone, follower] = rt
+        .state
+        .apply(Change::COMPLETED, |rec| {
+            push_tools(&eng, rec, ["bitmvk.tone", FOLLOWS_THE_HOST])
+        })
+        .expect("an open photo");
     let doc = &mut rt.state.session.doc;
     let the_host_changes = |doc: &mut Document| {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
@@ -184,7 +147,6 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
 
 #[test]
 fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
-    use crate::app_tests::{idle, keyed_engine_with, open_via, opened, photo_png2, settle};
     use std::sync::atomic::{AtomicU32, Ordering};
     const STEPS: usize = 3;
     let follows = Arc::new(AtomicU32::new(0));
@@ -198,35 +160,17 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
                 ctx.host.generation() as f32,
             ))
         }));
-    let mut rt = opened();
-    rt.state.engine.put(keyed_engine_with(vec![def]));
-    let was = rt.state.session.id();
-    open_via(&mut rt, "second.png", photo_png2());
-    settle(&mut rt, "the photo", |s| {
-        s.session.id() != was && s.session.doc.rec().is_some() && idle(s)
-    });
+    let mut rt = crate::app_tests::opened_with((390.0, 844.0), vec![def]);
     let prism_core::engine::KeyedEngine {
         engine: eng,
         host_data: key,
     } = an_engine_whose_host_data_this_test_changes(&rt);
-    let (tone_def, follower_def) = (
-        eng.registry()
-            .tool(&ToolId::new("bitmvk.tone"))
-            .unwrap()
-            .clone(),
-        eng.registry()
-            .tool(&ToolId::new(FOLLOWS_THE_HOST))
-            .unwrap()
-            .clone(),
-    );
-    let mut ids = (None, None);
-    rt.state.apply(Change::COMPLETED, |rec| {
-        let (t, f) = (rec.instance(&tone_def), rec.instance(&follower_def));
-        ids = (Some(t.id()), Some(f.id()));
-        rec.push(Place::Stack, StackEntry::Tool(t));
-        rec.push(Place::Stack, StackEntry::Tool(f));
-    });
-    let (tone, follower) = (ids.0.unwrap(), ids.1.unwrap());
+    let [tone, follower] = rt
+        .state
+        .apply(Change::COMPLETED, |rec| {
+            push_tools(&eng, rec, ["bitmvk.tone", FOLLOWS_THE_HOST])
+        })
+        .expect("an open photo");
     let doc = &mut rt.state.session.doc;
     for step in 0..STEPS {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
@@ -286,7 +230,7 @@ fn a_reload_says_whether_the_pending_tool_lost_its_definition() {
     const GONE: &str = "t.removed_by_the_reload";
     let with_it =
         crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
-    let (mut doc, _) = opened_with(&with_it, &["bitmvk.tone"]);
+    let (mut doc, _) = opened_with(&with_it, ["bitmvk.tone"]);
     let def = with_it.registry().tool(&ToolId::new(GONE)).unwrap().clone();
     doc.mint_pending(&def, Place::Stack).expect("an open photo");
     let without_it = crate::app_tests::engine_with(Vec::new());
@@ -322,7 +266,7 @@ fn with_no_pending_tool_to_follow<T>(applied: Applied<T>) -> Option<T> {
 #[test]
 fn a_drawn_version_watch_sees_the_document_draw_anew_from_another_thread() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut doc, _) = opened_with(&eng, &["bitmvk.tone"]);
+    let (mut doc, _) = opened_with(&eng, ["bitmvk.tone"]);
     let asked = doc.drawn_version();
     let watch = doc.drawn_version_watch();
     let seen_on_a_worker = |watch: DrawnVersionWatch| {
@@ -344,7 +288,7 @@ fn a_drawn_version_watch_sees_the_document_draw_anew_from_another_thread() {
 #[test]
 fn a_step_drawn_by_an_overlay_advances_the_overlay_version_and_not_the_drawn_one() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut doc, ids) = opened_with(&eng, &["bitmvk.tone"]);
+    let (mut doc, ids) = opened_with(&eng, ["bitmvk.tone"]);
     let tone = ids[0];
     let step = |doc: &mut Document, progress: Progress, opacity: f32| {
         with_no_pending_tool_to_follow(doc.apply(&eng, Change::recorded(progress), |rec| {

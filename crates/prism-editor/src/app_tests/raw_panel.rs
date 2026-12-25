@@ -1,9 +1,10 @@
 use super::*;
+use prism_core::testing::{mosaic_texels_source, temp_dir, with_camera_white_balance};
 use prism_core::tool::Caller;
 
 #[test]
 fn raw_mosaic_offers_demosaic_choice() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::Cfa;
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
@@ -13,33 +14,12 @@ fn raw_mosaic_offers_demosaic_choice() {
         .map(|i| 0.2 + 0.1 * ((i % 7) as f32 / 7.0))
         .collect();
     let (source, rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("raw".into()),
-            7,
-            prism_core::Size::new(96, 64),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa,
-                data,
-                wb: [2.0, 1.0, 1.5],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source("raw", prism_core::Size::new(96, 64), cfa, data),
+            [2.0, 1.0, 1.5],
         ))
         .unwrap();
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "raw".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "raw");
     let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
     rt.update(|s, _| {
         assert!(crate::raw_panel::set_demosaic(s, &bilinear));
@@ -94,23 +74,19 @@ fn raw_mosaic_offers_demosaic_choice() {
 
 #[test]
 fn raw_panel_toggles_vignette_correction_and_names_its_source() {
-    use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::{Cfa, LensInfo};
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     let eng = rt.state.engine.cloned().unwrap();
-    let mut img = SourceImage::new(
-        SourceId("raw-lens".into()),
-        11,
-        prism_core::Size::new(96, 64),
-        prism_core::Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data: vec![0.2; 96 * 64],
-            wb: [2.0, 1.0, 1.5],
-            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+    let mut img = with_camera_white_balance(
+        mosaic_texels_source(
+            "raw-lens",
+            prism_core::Size::new(96, 64),
+            Cfa::bayer("RGGB"),
+            vec![0.2; 96 * 64],
+        ),
+        [2.0, 1.0, 1.5],
     );
     img.lens = Some(Arc::new(LensInfo {
         camera_make: "Sony".into(),
@@ -122,19 +98,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         crop_factor: None,
     }));
     let (source, rec) = eng.add_source(img).unwrap();
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "raw".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "raw");
     tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
     for _ in 0..60 {
@@ -177,39 +141,20 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
 
 #[test]
 fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::Cfa;
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("raw-flat".into()),
-            12,
+        .add_source(mosaic_texels_source(
+            "raw-flat",
             prism_core::Size::new(96, 64),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data: vec![0.2; 96 * 64],
-                wb: [1.0, 1.0, 1.0],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+            Cfa::bayer("RGGB"),
+            vec![0.2; 96 * 64],
         ))
         .unwrap();
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "raw".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "raw");
     tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -347,19 +292,15 @@ fn newly_opened_raws_denoise_the_mosaic_first_under_a_raw_panel_slider() {
 }
 
 fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, InstanceId) {
-    use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
-    let mut img = SourceImage::new(
-        SourceId("raw-warped".into()),
-        hash_bytes(b"raw-warped"),
-        prism_core::Size::new(96, 64),
-        prism_core::Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data: vec![0.2; 96 * 64],
-            wb: [2.0, 1.0, 1.5],
-            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+    use prism_core::io::{Cfa, LensWarp};
+    let mut img = with_camera_white_balance(
+        mosaic_texels_source(
+            "raw-warped",
+            prism_core::Size::new(96, 64),
+            Cfa::bayer("RGGB"),
+            vec![0.2; 96 * 64],
+        ),
+        [2.0, 1.0, 1.5],
     );
     let g = |r: f32| 1.0 + 0.08 * r * r;
     let table = |f: &dyn Fn(f32) -> f32| (0..33).map(|i| f(i as f32 / 32.0)).collect();
@@ -407,19 +348,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     let eng = rt.state.engine.cloned().unwrap();
     let (source, rec, manual, auto) = warped_raw(&eng);
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "warped".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "warped");
     tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -511,19 +440,15 @@ fn vignette_correction_of(rec: &EditRecord) -> &prism_core::edit::Instance {
 }
 
 fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
-    use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
-    let mut img = SourceImage::new(
-        SourceId(id.into()),
-        hash_bytes(id.as_bytes()),
-        prism_core::Size::new(96, 64),
-        prism_core::Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data: vec![0.2; 96 * 64],
-            wb: [2.0, 1.0, 1.5],
-            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+    use prism_core::io::{Cfa, LensInfo};
+    let mut img = with_camera_white_balance(
+        mosaic_texels_source(
+            id,
+            prism_core::Size::new(96, 64),
+            Cfa::bayer("RGGB"),
+            vec![0.2; 96 * 64],
+        ),
+        [2.0, 1.0, 1.5],
     );
     img.lens = Some(Arc::new(LensInfo {
         camera_make: "Testmaker".into(),
@@ -544,7 +469,7 @@ fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
 #[test]
 fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     use crate::app_data::AppData;
-    let dir = crate::masks::tests::temp_app_dir("app-data");
+    let dir = temp_dir("app-data");
     let wake = crate::jobs::AppWake::default();
     let mut data = AppData::load(Some(&dir), &wake);
     assert!(data.lens_profiles().is_empty());
@@ -618,26 +543,14 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
 #[test]
 fn raw_panel_imports_and_deletes_lens_profiles() {
     use crate::app_data::AppData;
-    let dir = crate::masks::tests::temp_app_dir("lens-profiles-ui");
+    let dir = temp_dir("lens-profiles-ui");
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     rt.update(|s, _| s.app_data = AppData::load(Some(&dir), &s.wake));
     let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = testmaker_raw(&eng, "raw-testmaker");
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "raw".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "render", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "raw");
     let steps = |rt: &Runtime<State>| rt.state.session.doc.history().len(history::Dir::Undo);
     tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
