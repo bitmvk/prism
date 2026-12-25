@@ -162,14 +162,13 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .tool(rec.find(id).unwrap().tool())
         .unwrap()
         .clone();
-    let expected = clamp_to_frame(
-        def.callbacks
-            .inverse(Caller::Gesture, &params_before, &ctx, out)
-            .defined()
-            .unwrap()
-            .unwrap(),
-        ctx.frame,
-    );
+    let expected = def
+        .callbacks
+        .inverse(Caller::Gesture, &params_before, &ctx, out)
+        .defined()
+        .unwrap()
+        .unwrap()
+        .clamped_to(ctx.frame);
     rt.frame(1.0);
     rt.pointer_down(a[0], a[1]);
     rt.pointer_move(target[0], target[1]);
@@ -823,14 +822,12 @@ fn input_under(rt: &Runtime<State>, id: InstanceId, at: [f32; 2]) -> Pt {
         .tool(rt.state.find_instance(id).unwrap().tool())
         .unwrap()
         .clone();
-    clamp_to_frame(
-        def.callbacks
-            .inverse(Caller::Gesture, &params, &ctx, out)
-            .defined()
-            .unwrap()
-            .unwrap(),
-        ctx.frame,
-    )
+    def.callbacks
+        .inverse(Caller::Gesture, &params, &ctx, out)
+        .defined()
+        .unwrap()
+        .unwrap()
+        .clamped_to(ctx.frame)
 }
 
 fn shown_guides(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {

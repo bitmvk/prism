@@ -567,13 +567,6 @@ pub(crate) fn screen_to_output(x: f32, y: f32, img: StageRect, out_frame: Rect) 
     ))
 }
 
-pub(crate) fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
-    Pt::new(
-        p.x.clamp(frame.min.x, frame.max.x),
-        p.y.clamp(frame.min.y, frame.max.y),
-    )
-}
-
 pub(crate) fn guide_canvas(
     s: &State,
     id: InstanceId,
@@ -719,7 +712,7 @@ pub(crate) fn guide_canvas(
                 .callbacks
                 .inverse(Caller::Gesture, params, &drag_ctx, out),
         )?;
-        Some(clamp_to_frame(at, drag_ctx.frame))
+        Some(at.clamped_to(drag_ctx.frame))
     };
     let forward_at = move |s: &State, params: &Params, at: Pt| {
         s.hook_value(

@@ -47,13 +47,13 @@ impl CanvasValue {
 impl Target {
     fn handles(&self, frame: Rect, img: StageRect) -> Vec<(usize, Pt)> {
         match (&self.kind, &self.value) {
-            (TargetKind::Point, ParamValue::Point(p)) => vec![(0, clamp_point(*p, frame))],
+            (TargetKind::Point, ParamValue::Point(p)) => vec![(0, p.clamped_to(frame))],
             (TargetKind::Rect, ParamValue::Rect(r)) => {
                 let corners = CropOutline::of_rect(clamp_rect(*r, frame)).corners;
                 corners.into_iter().enumerate().collect()
             }
             (TargetKind::Crop { corners }, _) => corners
-                .map(|c| clamp_point(c, frame))
+                .map(|c| c.clamped_to(frame))
                 .into_iter()
                 .enumerate()
                 .collect(),
@@ -450,13 +450,11 @@ fn drag_point(cd: &CanvasDrag, by: StagePt, frame: Rect, img: StageRect) -> Opti
     if img.size.is_empty() {
         return None;
     }
-    Some(clamp_point(
-        Pt::new(
-            cd.start_pt.x + by.x / img.size.width * frame.width(),
-            cd.start_pt.y + by.y / img.size.height * frame.height(),
-        ),
-        frame,
-    ))
+    let dragged_to = Pt::new(
+        cd.start_pt.x + by.x / img.size.width * frame.width(),
+        cd.start_pt.y + by.y / img.size.height * frame.height(),
+    );
+    Some(dragged_to.clamped_to(frame))
 }
 
 fn crop_dragged_to(
@@ -691,16 +689,9 @@ pub(crate) fn handle_el(key: String, at: StagePt, counter: &Live<f32>) -> El {
         .a11y_hidden()
 }
 
-fn clamp_point(p: Pt, frame: Rect) -> Pt {
-    Pt::new(
-        p.x.clamp(frame.min.x, frame.max.x),
-        p.y.clamp(frame.min.y, frame.max.y),
-    )
-}
-
 fn clamp_rect(r: Rect, frame: Rect) -> Rect {
-    let a = clamp_point(r.min, frame);
-    let b = clamp_point(r.max, frame);
+    let a = r.min.clamped_to(frame);
+    let b = r.max.clamped_to(frame);
     Rect::new(
         Pt::new(a.x.min(b.x), a.y.min(b.y)),
         Pt::new(a.x.max(b.x), a.y.max(b.y)),
