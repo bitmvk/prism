@@ -389,6 +389,7 @@ mod tests {
     use super::*;
     use crate::sources::Requires;
     use prism_core::package::PACKAGE_FORMAT;
+    use prism_core::testing::temp_dir;
     use prism_core::tool::Caller;
 
     fn verify(entry: &Entry, zip: &[u8]) -> Result<Files, InstallError> {
@@ -456,12 +457,6 @@ mod tests {
         (zip, e)
     }
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("prism-installed-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
-
     #[test]
     fn a_good_package_verifies() {
         let (zip, e) = packed(&grain("Grain", 1), 1);
@@ -471,7 +466,7 @@ mod tests {
 
     #[test]
     fn a_rev_installed_again_replaces_its_files_or_leaves_them_as_they_were() {
-        let dir = temp("same-rev");
+        let dir = temp_dir("same-rev");
         let (target, new) = (dir.join("1"), dir.join(".1.part"));
         for folder in [&target, &new] {
             std::fs::create_dir_all(folder).unwrap();
@@ -592,7 +587,7 @@ mod tests {
     fn a_package_with_luau_hooks_installs_and_runs_them() {
         let (zip, e) = packed(&grain_luau(STATUS), 1);
         assert!(e.runs_here());
-        let store = Store::new(temp("luau"));
+        let store = Store::new(temp_dir("luau"));
         store
             .install("bitmvk", &e, &zip, DeviceLimits::MOBILE)
             .unwrap();
@@ -621,7 +616,7 @@ mod tests {
         let mut newer = e.clone();
         newer.requires.package = Some(PACKAGE_FORMAT + 1);
         assert!(!newer.runs_here());
-        let store = Store::new(temp("format-next"));
+        let store = Store::new(temp_dir("format-next"));
         let needs_newer = Err(InstallError::ForOtherApp(PackageAge::NeedsNewerApp));
         assert_eq!(
             store.install("bitmvk", &newer, &zip, DeviceLimits::MOBILE),
@@ -735,7 +730,7 @@ mod tests {
     fn installing_one_tool_assembles_that_tools_shaders_only() {
         use prism_core::registry::shader_units_assembled_on_this_thread as assembled;
         crate::builtins();
-        let store = Store::new(temp("assembled"));
+        let store = Store::new(temp_dir("assembled"));
         let before = assembled();
         let (reg, errors) = registry(DeviceLimits::MOBILE, Vec::new());
         assert!(errors.is_empty(), "{errors:?}");
@@ -786,7 +781,7 @@ mod tests {
             max_workgroup_invocations: 1,
         };
         let (zip, e) = packed(&grain("Grain", 1), 1);
-        let store = Store::new(temp("limits"));
+        let store = Store::new(temp_dir("limits"));
         let refused = store.install("bitmvk", &e, &zip, tiny).unwrap_err();
         assert!(
             matches!(&refused, InstallError::Invalid(m) if m.contains("limit 1")),
@@ -800,7 +795,7 @@ mod tests {
 
     #[test]
     fn an_installed_package_remembers_the_release_that_shipped_it() {
-        let dir = temp("released");
+        let dir = temp_dir("released");
         let store = Store::new(&dir);
         let (zip, mut e) = packed(&grain("Grain", 1), 1);
         e.released = Some("0.10.200".into());
@@ -827,7 +822,7 @@ mod tests {
 
     #[test]
     fn install_keeps_the_previous_rev_for_revert() {
-        let dir = temp("revert");
+        let dir = temp_dir("revert");
         let store = Store::new(&dir);
         for rev in [3, 4, 5] {
             let (zip, e) = packed(&grain(&format!("Grain r{rev}"), 1), rev);

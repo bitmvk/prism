@@ -1825,32 +1825,9 @@ pub mod test_files {
 
 #[cfg(test)]
 mod tests {
-    const NEW_SUBFILE_TYPE: u16 = 254;
-    const IMAGE_WIDTH: u16 = 256;
-    const IMAGE_LENGTH: u16 = 257;
-    const BITS_PER_SAMPLE: u16 = 258;
-    const COMPRESSION: u16 = 259;
-    const PHOTOMETRIC_INTERPRETATION: u16 = 262;
-    const STRIP_OFFSETS: u16 = 273;
-    const ORIENTATION: u16 = 274;
-    const SAMPLES_PER_PIXEL: u16 = 277;
-    const ROWS_PER_STRIP: u16 = 278;
-    const STRIP_BYTE_COUNTS: u16 = 279;
-    const PLANAR_CONFIGURATION: u16 = 284;
-    const SUB_IFDS: u16 = 330;
-    const CFA_REPEAT_PATTERN_DIM: u16 = 33421;
-    const CFA_PATTERN: u16 = 33422;
-    const DNG_VERSION: u16 = 50706;
-    const BLACK_LEVEL: u16 = 50714;
-    const WHITE_LEVEL: u16 = 50717;
-    const FULL_RESOLUTION_IMAGE: u32 = 0;
-    const REDUCED_RESOLUTION_IMAGE: u32 = 1;
-    const UNCOMPRESSED: u16 = 1;
-    const JPEG_COMPRESSION: u16 = 7;
-    const PHOTOMETRIC_YCBCR: u16 = 6;
-    const PHOTOMETRIC_CFA: u16 = 32803;
-    const PATCHED_BELOW: u32 = 0;
     use super::*;
+    use crate::testing::dng::*;
+    use crate::tiff_reader::tag::{IMAGE_LENGTH, IMAGE_WIDTH, NEW_SUBFILE_TYPE, ORIENTATION};
     use rawler::tags::DngTag;
 
     #[test]
@@ -2361,113 +2338,10 @@ mod tests {
         h: u32,
         orientation: u16,
         preview: Option<(u32, u32, &[u8])>,
-        extra: Vec<(u16, u16, u32, Vec<u8>)>,
+        extra: Vec<TiffField>,
     ) -> Vec<u8> {
-        let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
-        let long = |v: u32| v.to_le_bytes().to_vec();
-        let raw_pixels = vec![30000u16; (w * h) as usize];
-
-        let mut root_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
-            (NEW_SUBFILE_TYPE, 4, 1, long(FULL_RESOLUTION_IMAGE)),
-            (IMAGE_WIDTH, 4, 1, long(w)),
-            (IMAGE_LENGTH, 4, 1, long(h)),
-            (BITS_PER_SAMPLE, 3, 1, short(&[16])),
-            (COMPRESSION, 3, 1, short(&[UNCOMPRESSED])),
-            (PHOTOMETRIC_INTERPRETATION, 3, 1, short(&[PHOTOMETRIC_CFA])),
-            (STRIP_OFFSETS, 4, 1, long(PATCHED_BELOW)),
-            (ORIENTATION, 3, 1, short(&[orientation])),
-            (SAMPLES_PER_PIXEL, 3, 1, short(&[1])),
-            (ROWS_PER_STRIP, 4, 1, long(h)),
-            (STRIP_BYTE_COUNTS, 4, 1, long(w * h * 2)),
-            (PLANAR_CONFIGURATION, 3, 1, short(&[1])),
-            (CFA_REPEAT_PATTERN_DIM, 3, 2, short(&[2, 2])),
-            (CFA_PATTERN, 1, 4, vec![0, 1, 1, 2]),
-            (DNG_VERSION, 1, 4, vec![1, 4, 0, 0]),
-            (BLACK_LEVEL, 3, 1, short(&[64])),
-            (WHITE_LEVEL, 4, 1, long(65535)),
-        ];
-        if preview.is_some() {
-            root_tags.push((SUB_IFDS, 4, 1, long(PATCHED_BELOW)));
-        }
-        root_tags.extend(extra);
-        root_tags.sort_by_key(|t| t.0);
-
-        let root_ifd_len = 2 + root_tags.len() * 12 + 4;
-        let root_extra_at = 8 + root_ifd_len;
-        let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
-        let raw_data_at = root_extra_at + root_extra_len;
-        let after_raw = raw_data_at + raw_pixels.len() * 2;
-        root_tags
-            .iter_mut()
-            .find(|t| t.0 == STRIP_OFFSETS)
-            .unwrap()
-            .3 = long(raw_data_at as u32);
-        if preview.is_some() {
-            root_tags.iter_mut().find(|t| t.0 == SUB_IFDS).unwrap().3 = long(after_raw as u32);
-        }
-
-        let mut out = Vec::new();
-        out.extend_from_slice(b"II");
-        out.extend_from_slice(&42u16.to_le_bytes());
-        out.extend_from_slice(&8u32.to_le_bytes());
-        let write_ifd =
-            |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
-                let mut extra = Vec::new();
-                out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
-                for (tag, ty, count, mut val) in tags {
-                    out.extend_from_slice(&tag.to_le_bytes());
-                    out.extend_from_slice(&ty.to_le_bytes());
-                    out.extend_from_slice(&count.to_le_bytes());
-                    if val.len() > 4 {
-                        out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
-                        extra.append(&mut val);
-                    } else {
-                        val.resize(4, 0);
-                        out.extend_from_slice(&val);
-                    }
-                }
-                out.extend_from_slice(&0u32.to_le_bytes());
-                out.append(&mut extra);
-            };
-        write_ifd(&mut out, root_tags, root_extra_at);
-        assert_eq!(out.len(), raw_data_at);
-        for p in raw_pixels {
-            out.extend_from_slice(&p.to_le_bytes());
-        }
-        if let Some((pw, ph, jpeg)) = preview {
-            let mut sub_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
-                (NEW_SUBFILE_TYPE, 4, 1, long(REDUCED_RESOLUTION_IMAGE)),
-                (IMAGE_WIDTH, 4, 1, long(pw)),
-                (IMAGE_LENGTH, 4, 1, long(ph)),
-                (BITS_PER_SAMPLE, 3, 3, short(&[8, 8, 8])),
-                (COMPRESSION, 3, 1, short(&[JPEG_COMPRESSION])),
-                (
-                    PHOTOMETRIC_INTERPRETATION,
-                    3,
-                    1,
-                    short(&[PHOTOMETRIC_YCBCR]),
-                ),
-                (STRIP_OFFSETS, 4, 1, long(PATCHED_BELOW)),
-                (SAMPLES_PER_PIXEL, 3, 1, short(&[3])),
-                (ROWS_PER_STRIP, 4, 1, long(ph)),
-                (STRIP_BYTE_COUNTS, 4, 1, long(jpeg.len() as u32)),
-                (PLANAR_CONFIGURATION, 3, 1, short(&[1])),
-            ];
-            sub_tags.sort_by_key(|t| t.0);
-            let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
-            let sub_extra_at = after_raw + sub_ifd_len;
-            let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
-            let jpeg_at = sub_extra_at + sub_extra_len;
-            sub_tags
-                .iter_mut()
-                .find(|t| t.0 == STRIP_OFFSETS)
-                .unwrap()
-                .3 = long(jpeg_at as u32);
-            write_ifd(&mut out, sub_tags, sub_extra_at);
-            assert_eq!(out.len(), jpeg_at);
-            out.extend_from_slice(jpeg);
-        }
-        out
+        let preview = preview.map(|(w, h, jpeg)| (Size::new(w, h), jpeg));
+        crate::testing::synthetic_dng(Size::new(w, h), orientation, preview, extra, |_, _| 30000)
     }
 
     fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Preview, IoError> {
@@ -2740,22 +2614,9 @@ mod tests {
     }
 
     #[test]
-    fn sample_dngs_decode_the_smallest_preview_big_enough() {
-        let Some(home) = std::env::var_os("HOME") else {
-            return;
-        };
-        let dir = std::path::Path::new(&home).join(".cache/prism-samples/dng-r6");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            eprintln!("no sample DNGs in {}: skipped", dir.display());
-            return;
-        };
-        let mut files: Vec<_> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "dng"))
-            .collect();
-        files.sort();
-        for path in files {
+    #[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
+    fn sample_raws_decode_the_smallest_preview_big_enough() {
+        for path in crate::testing::raw_samples() {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             let bytes = Arc::new(std::fs::read(&path).unwrap());
             let jpegs = embedded_jpegs(&bytes);
@@ -2844,19 +2705,20 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
 
-        if let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") {
-            let mut found = 0usize;
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                let bytes = Arc::new(std::fs::read(&path).unwrap());
-                if let Ok(Some((sz, px))) = embedded_preview(bytes) {
-                    assert!(sz.w > 0 && sz.h > 0 && px.len() == (sz.w * sz.h * 4) as usize);
-                    found += 1;
-                }
+    #[test]
+    #[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
+    fn sample_raws_hold_whole_embedded_previews() {
+        let mut found = 0usize;
+        for path in crate::testing::raw_samples() {
+            let bytes = Arc::new(std::fs::read(&path).unwrap());
+            if let Ok(Some((sz, px))) = embedded_preview(bytes) {
+                assert!(sz.w > 0 && sz.h > 0 && px.len() == (sz.w * sz.h * 4) as usize);
+                found += 1;
             }
-            assert!(found > 0, "expected at least one embedded preview in {dir}");
         }
+        assert!(found > 0, "at least one sample embeds a preview");
     }
 
     #[test]
@@ -3090,7 +2952,7 @@ mod tests {
     const ILLUMINANT_A: u16 = 17;
     const ILLUMINANT_D65: u16 = 21;
 
-    fn calibrated_dng(extra: Vec<(u16, u16, u32, Vec<u8>)>) -> Vec<u8> {
+    fn calibrated_dng(extra: Vec<TiffField>) -> Vec<u8> {
         const COLOR_MATRIX_1: u16 = 50721;
         const COLOR_MATRIX_2: u16 = 50722;
         const AS_SHOT_NEUTRAL: u16 = 50728;
