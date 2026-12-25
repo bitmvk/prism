@@ -50,8 +50,11 @@ PLATFORM_DIR="$(ls -1d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
 BUILD_TOOLS="$(ls -1d "$SDK"/build-tools/* | sort -V | tail -n 1)"
 ANDROID_JAR="$PLATFORM_DIR/android.jar"
 KOTLINC="$(command -v kotlinc || echo "$HOME/.local/share/kotlinc/bin/kotlinc")"
-KOTLIN_STDLIB="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib/kotlin-stdlib.jar"
-for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/lib/d8.jar" "$KOTLINC" "$KOTLIN_STDLIB"; do
+KOTLIN_LIB="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib"
+KOTLIN_STDLIB="$KOTLIN_LIB/kotlin-stdlib.jar"
+KOTLIN_COMPILER="$KOTLIN_LIB/kotlin-compiler.jar"
+R8="$BUILD_TOOLS/lib/d8.jar"
+for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$R8" "$KOTLINC" "$KOTLIN_STDLIB" "$KOTLIN_COMPILER"; do
   [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -95,20 +98,13 @@ RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1
 OUT="${CARGO_TARGET_DIR:-$ROOT/target}/android/$ABI"
 CACHE="${CARGO_TARGET_DIR:-$ROOT/target}/android/cache"
 rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI" "$CACHE"
+hash_of_these_and_this_script() {
+  { echo "$MIN_ANDROID_API"; sha256sum "$@" "$ROOT/scripts/build-apk.sh"; } | sha256sum | cut -c1-16
+}
 shopt -s globstar
 KT_FILES=("$RUNE_DIR"/android/src/main/java/dev/rune/**/*.kt "$ROOT"/crates/prism-android/android/app/prism/editor/**/*.kt)
-DEX_HASH="$(python3 -I - "$ANDROID_JAR" "$KOTLIN_STDLIB" "$BUILD_TOOLS" "$MIN_ANDROID_API" "$ROOT/crates/prism-android/android/r8-keep.pro" "${KT_FILES[@]}" <<'PY'
-import hashlib, sys
-h = hashlib.sha256()
-for meta in sys.argv[1:5]:
-    h.update(meta.encode()); h.update(b"\0")
-for path in sorted(sys.argv[5:]):
-    h.update(path.encode()); h.update(b"\0")
-    with open(path, "rb") as f:
-        h.update(f.read())
-print(h.hexdigest()[:16])
-PY
-)"
+R8_KEEP="$ROOT/crates/prism-android/android/r8-keep.pro"
+DEX_HASH="$(hash_of_these_and_this_script "$ANDROID_JAR" "$KOTLIN_STDLIB" "$KOTLIN_COMPILER" "$R8" "$R8_KEEP" "${KT_FILES[@]}")"
 CACHED_DEX="$CACHE/classes-$DEX_HASH.dex"
 if [ -f "$CACHED_DEX" ]; then
   echo "Using cached classes.dex ($DEX_HASH)..."
@@ -116,27 +112,13 @@ if [ -f "$CACHED_DEX" ]; then
 else
   echo "Compiling Rune's Kotlin host and Prism's activity..."
   "$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "${KT_FILES[@]}"
-  java -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" \
-    --pg-conf "$ROOT/crates/prism-android/android/r8-keep.pro" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
+  java -cp "$R8" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" \
+    --pg-conf "$R8_KEEP" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
   cp "$OUT/dex/classes.dex" "$CACHED_DEX"
 fi
 
-RES_HASH="$(python3 -I - "$ANDROID_JAR" "$BUILD_TOOLS" "$MANIFEST" "$ROOT/crates/prism-android/res" <<'PY'
-import hashlib, os, sys
-h = hashlib.sha256()
-for meta in sys.argv[1:3]:
-    h.update(meta.encode()); h.update(b"\0")
-with open(sys.argv[3], "rb") as f:
-    h.update(f.read())
-for base, _, files in sorted(os.walk(sys.argv[4])):
-    for name in sorted(files):
-        p = os.path.join(base, name)
-        h.update(os.path.relpath(p, sys.argv[4]).encode()); h.update(b"\0")
-        with open(p, "rb") as f:
-            h.update(f.read())
-print(h.hexdigest()[:16])
-PY
-)"
+mapfile -t RES_FILES < <(find "$ROOT/crates/prism-android/res" -type f | sort)
+RES_HASH="$(hash_of_these_and_this_script "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$MANIFEST" "${RES_FILES[@]}")"
 CACHED_BASE_APK="$CACHE/base-$RES_HASH.apk"
 if [ -f "$CACHED_BASE_APK" ]; then
   echo "Using cached resource APK ($RES_HASH)..."
