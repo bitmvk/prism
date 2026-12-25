@@ -1,5 +1,3 @@
-#![allow(unsafe_code)]
-
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, PoisonError};

@@ -1,5 +1,3 @@
-#![allow(unsafe_code)]
-
 use crate::encoder_output::EncoderOutput;
 use crate::kotlin_bridge::{
     self, ACCESS_FULL, ACCESS_NONE, ACCESS_SELECTED_PHOTOS, ERROR_PREFIX, FD_FAILED, FD_PHOTO_GONE,

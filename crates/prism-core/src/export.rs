@@ -502,7 +502,6 @@ fn webp(
     icc: Option<&[u8]>,
     exif: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    #![allow(unsafe_code)]
     const WEBP_MAX_SIDE: u32 = 16383;
     if w > WEBP_MAX_SIDE || h > WEBP_MAX_SIDE {
         return Err(ExportError::TooLarge {
