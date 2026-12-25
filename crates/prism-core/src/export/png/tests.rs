@@ -81,16 +81,19 @@ fn tiny_and_odd_sizes_give_the_image_crate_bytes() {
 
 #[test]
 fn images_compressed_in_several_bands_give_the_image_crate_bytes() {
-    for size in [
-        Size::new(1021, 763),
-        Size::new(1600, 1067),
-        Size::new(3, 200_001),
-        Size::new(400_001, 7),
-    ] {
-        for (_, picture) in PICTURES {
-            assert_same_files_at_both_depths(&painted(size, picture), size);
+    std::thread::scope(|threads| {
+        for size in [
+            Size::new(1021, 763),
+            Size::new(1600, 1067),
+            Size::new(3, 200_001),
+            Size::new(400_001, 7),
+        ] {
+            for (_, picture) in PICTURES {
+                threads
+                    .spawn(move || assert_same_files_at_both_depths(&painted(size, picture), size));
+            }
         }
-    }
+    });
 }
 
 #[test]

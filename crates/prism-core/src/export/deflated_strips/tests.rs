@@ -172,9 +172,12 @@ fn a_file_of_one_strip_is_the_file_the_tiff_crate_writes() {
 #[test]
 fn strips_deflated_in_batches_are_written_as_the_tiff_crate_writes_them() {
     let exif = exif_with_both_sub_directories();
-    for format in [ExportFormat::Tiff8, ExportFormat::Tiff16] {
-        for (w, h) in [(1001, 1000), (340_000, 61), (1, 700_001)] {
-            assert_same_file(Size::new(w, h), format, Some(&exif));
+    std::thread::scope(|threads| {
+        for format in [ExportFormat::Tiff8, ExportFormat::Tiff16] {
+            for (w, h) in [(1001, 1000), (340_000, 61), (1, 700_001)] {
+                let exif = &exif;
+                threads.spawn(move || assert_same_file(Size::new(w, h), format, Some(exif)));
+            }
         }
-    }
+    });
 }
