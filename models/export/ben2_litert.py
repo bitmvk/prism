@@ -32,7 +32,6 @@ SIGNATURE = "serving_default"
 FP16_MAX = 65504
 NORM_SCALE = 32.0
 INSTANCE_NORM_EPS = 1e-5
-MASK_THRESHOLD = 0.5
 QUADRANTS = 4
 QUADRANTS_AND_GLOBAL = QUADRANTS + 1
 PROBE = None
@@ -368,7 +367,7 @@ def check(a):
         msg = (f"{os.path.basename(f)}: max |orig - rewrite| {d.max():.2e}, mean {d.mean():.2e} "
                f"({t_ref:.1f} s / {t_lite:.1f} s)")
         if half:
-            iou, mad = compare(minmax(yh.numpy()), minmax(ref.numpy()))
+            iou, mad = il.iou_and_mae(il.minmax(yh.numpy()), il.minmax(ref.numpy()))
             msg += f"; fp16: IoU {iou:.4f}, MAD {mad:.4f}, non-finite {int((~torch.isfinite(yh)).sum())}"
         print(msg, flush=True)
     print(f"worst max abs difference: {max(rows):.2e}")
@@ -461,16 +460,6 @@ def write_self_contained_with_io_named_image_and_mask(src, dst):
 
 
 
-def minmax(y):
-    y = y.reshape(SIZE, SIZE).astype(np.float32)
-    return (y - y.min()) / max(float(y.max() - y.min()), 1e-9)
-
-
-def compare(y, ref):
-    a, b = y >= MASK_THRESHOLD, ref >= MASK_THRESHOLD
-    return float((a & b).sum() / max((a | b).sum(), 1)), float(np.abs(y - ref).mean())
-
-
 def cached_pytorch_masks_and_median_seconds(a, files):
     cache = os.path.join(a.work, "ben2-ref.npz")
     if os.path.exists(cache):
@@ -487,7 +476,7 @@ def cached_pytorch_masks_and_median_seconds(a, files):
         with torch.inference_mode():
             y = m(x).numpy()
         ts.append(time.perf_counter() - t)
-        refs.append(minmax(y))
+        refs.append(il.minmax(y))
     os.makedirs(a.work, exist_ok=True)
     np.savez(cache, files=[os.path.basename(f) for f in files], refs=np.stack(refs), t=np.median(ts))
     return refs, float(np.median(ts))
@@ -504,7 +493,7 @@ def run_tflite(path, files, refs, threads):
         t = time.perf_counter()
         it.invoke()
         ts.append(time.perf_counter() - t)
-        iou, mae = compare(minmax(it.get_tensor(o["index"])), ref)
+        iou, mae = il.iou_and_mae(il.minmax(it.get_tensor(o["index"])), ref)
         ious.append(iou); maes.append(mae)
     return ious, maes, ts
 
@@ -522,7 +511,7 @@ def run_on_desktop_gpu_without_cpu_fallback(path, files, refs, threads):
         m.run_by_index(0, ins, outs)
         y = outs[0].read(SIZE * SIZE, np.float32)
         ts.append(time.perf_counter() - t)
-        iou, mae = compare(minmax(y), ref)
+        iou, mae = il.iou_and_mae(il.minmax(y), ref)
         ious.append(iou); maes.append(mae)
     return ious, maes, ts
 
@@ -539,7 +528,7 @@ def run_onnx(path, files, refs, threads):
         t = time.perf_counter()
         y = s.run(None, {name: x})[0]
         ts.append(time.perf_counter() - t)
-        iou, mae = compare(minmax(y), ref)
+        iou, mae = il.iou_and_mae(il.minmax(y), ref)
         ious.append(iou); maes.append(mae)
     return ious, maes, ts
 

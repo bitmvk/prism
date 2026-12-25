@@ -24,6 +24,7 @@ LAST_DECODER_STAGE_TENSORS = ["wa/stage1d/.*"]
 RGB = 3
 INPUT_SHAPE_NCHW = (1, RGB, SIZE, SIZE)
 INPUT_OFFSET = 0.5
+MASK_THRESHOLD = 0.5
 ONNX_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
 ONNX_SHA256 = "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a"
 CONVERT_DETAILS = f"""\
@@ -176,6 +177,16 @@ def convert(args):
 
 
 
+def minmax(y):
+    y = y.reshape(SIZE, SIZE).astype(np.float32)
+    return (y - y.min()) / max(float(y.max() - y.min()), 1e-9)
+
+
+def iou_and_mae(y, ref):
+    a, b = y >= MASK_THRESHOLD, ref >= MASK_THRESHOLD
+    return float((a & b).sum() / max((a | b).sum(), 1)), float(np.abs(y - ref).mean())
+
+
 def onnx_masks_min_max_normalised_as_in_the_app(onnx_path, files):
     import onnxruntime as ort
     so = ort.SessionOptions()
@@ -185,9 +196,9 @@ def onnx_masks_min_max_normalised_as_in_the_app(onnx_path, files):
     for f in files:
         x = load_photo(f)
         t = time.perf_counter()
-        y = s.run(["output_image"], {"input_image": x})[0].reshape(SIZE, SIZE)
+        y = s.run(["output_image"], {"input_image": x})[0]
         ts.append(time.perf_counter() - t)
-        out.append(((y - y.min()) / (y.max() - y.min())).astype(np.float32))
+        out.append(minmax(y))
     return out, float(np.median(ts))
 
 
@@ -202,11 +213,8 @@ def run_variant(path, files, refs, threads=4):
         t = time.perf_counter()
         it.invoke()
         ts.append(time.perf_counter() - t)
-        y = it.get_tensor(o["index"]).reshape(SIZE, SIZE)
-        y = (y - y.min()) / max(float(y.max() - y.min()), 1e-9)
-        a, b = y >= 0.5, ref >= 0.5
-        ious.append(float((a & b).sum() / max((a | b).sum(), 1)))
-        maes.append(float(np.abs(y - ref).mean()))
+        iou, mae = iou_and_mae(minmax(it.get_tensor(o["index"])), ref)
+        ious.append(iou); maes.append(mae)
     w = int(np.argmin(ious))
     return dict(file=os.path.basename(path), bytes=os.path.getsize(path), mean_iou=float(np.mean(ious)), worst_iou=ious[w],
                 worst_photo=os.path.basename(files[w])[:12], mae=float(np.mean(maes)), worst_mae=max(maes),
