@@ -795,13 +795,10 @@ impl<'a> Exec<'a> {
             .map(|pass| {
                 let size = pass_output_size(input.img.size, pass);
                 let format = crate::wgsl::assemble::tex_format(pass.writes.format);
-                let bpp = format
-                    .block_copy_size(None)
-                    .expect("a pass writes a format with one aspect and a fixed texel size");
                 let texels = size.w as u64 * size.h as u64;
                 PassToKeep {
                     texels,
-                    bytes: texels * bpp as u64,
+                    bytes: texels * crate::gpu::texel_bytes(format) as u64,
                 }
             })
             .collect();

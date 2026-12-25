@@ -1,4 +1,6 @@
+use super::region::{ceil_to, floor_to};
 use super::*;
+use crate::gpu::texel_bytes;
 
 pub(crate) struct Tile {
     pub region: Region,
@@ -21,13 +23,9 @@ impl TileReads {
     pub(crate) fn of(region: Region) -> Self {
         Self {
             longest_side: region.w.max(region.h),
-            pixels: pixels_in(region),
+            pixels: region.texels(),
         }
     }
-}
-
-fn pixels_in(region: Region) -> u64 {
-    region.w.max(0) as u64 * region.h.max(0) as u64
 }
 
 struct TilePlan<C> {
@@ -51,15 +49,17 @@ const SMALLEST_TILE_SIDE: i32 = 2 * ALIGN;
 
 impl TileGrid {
     fn over(area: Region) -> Self {
-        let aligned_down = |v: i32| v.div_euclid(ALIGN) * ALIGN;
         Self {
-            from: (aligned_down(area.x), aligned_down(area.y)),
+            from: (floor_to(area.x, ALIGN), floor_to(area.y, ALIGN)),
             to: (area.x + area.w, area.y + area.h),
         }
     }
 
     fn side_of_one_tile(&self) -> i32 {
-        aligned_up((self.to.0 - self.from.0).max(self.to.1 - self.from.1))
+        ceil_to(
+            (self.to.0 - self.from.0).max(self.to.1 - self.from.1),
+            ALIGN,
+        )
     }
 
     fn columns_and_rows(&self, side: i32) -> (u32, u32) {
@@ -130,10 +130,6 @@ impl TileGrid {
         }
         Ok(Tiling::Fits(planned))
     }
-}
-
-fn aligned_up(side: i32) -> i32 {
-    (side + ALIGN - 1) / ALIGN * ALIGN
 }
 
 fn plan_fewest_tiles_within<C>(
@@ -212,11 +208,7 @@ pub(crate) fn plan_tiles<C>(
 }
 
 pub(crate) fn img_bytes(img: &Img) -> u64 {
-    let bpp = img
-        .format()
-        .block_copy_size(None)
-        .expect("cached textures have one aspect and a fixed texel size");
-    img.size.w as u64 * img.size.h as u64 * bpp as u64
+    img.size.w as u64 * img.size.h as u64 * texel_bytes(img.format()) as u64
 }
 
 impl<'a> Exec<'a> {
@@ -343,7 +335,7 @@ mod tests {
         )
         .unwrap();
         Planned {
-            pixels_read: tiles.iter().map(|(_, read)| pixels_in(*read)).sum(),
+            pixels_read: tiles.iter().map(|(_, read)| read.texels()).sum(),
             tiles: tiles.into_iter().map(|(tile, _)| tile).collect(),
             tiles_tried,
         }
@@ -389,7 +381,7 @@ mod tests {
             HALO_OF_BLUR_RADIUS_150,
         );
         assert_eq!(tiles.len(), 12);
-        let times_the_image = pixels_read as f64 / pixels_in(TWELVE_MEGAPIXELS) as f64;
+        let times_the_image = pixels_read as f64 / TWELVE_MEGAPIXELS.texels() as f64;
         assert!(times_the_image < 3.0, "{times_the_image}x the image");
     }
 
@@ -405,15 +397,15 @@ mod tests {
                 PREFERRED_SIDE_ON_A_PHONE_UP_TO_6_5_GB,
                 halo,
             );
-            let times_the_image = pixels_read as f64 / pixels_in(TWELVE_MEGAPIXELS) as f64;
+            let times_the_image = pixels_read as f64 / TWELVE_MEGAPIXELS.texels() as f64;
             assert!(times_the_image < 4.0, "halo {halo}: {times_the_image}x");
             assert!(tiles.len() <= 48, "halo {halo}: {} tiles", tiles.len());
             assert!(
                 tiles_tried <= MOST_TILES_TRIED,
                 "halo {halo}: tried {tiles_tried} tiles"
             );
-            let covered: u64 = tiles.iter().copied().map(pixels_in).sum();
-            assert_eq!(covered, pixels_in(TWELVE_MEGAPIXELS), "halo {halo}");
+            let covered: u64 = tiles.iter().map(Region::texels).sum();
+            assert_eq!(covered, TWELVE_MEGAPIXELS.texels(), "halo {halo}");
         }
     }
 
