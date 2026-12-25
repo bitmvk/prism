@@ -1,7 +1,9 @@
 use crate::common;
 use common::*;
 use prism_core::engine::KeepWarming;
+use prism_core::geom::Pt;
 use prism_core::io::Cfa;
+use prism_core::params::{Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render};
 use prism_core::{RenderRequest, RenderScale, Size, ToolId};
 
@@ -159,4 +161,52 @@ fn a_warm_up_on_a_lost_gpu_compiles_nothing_and_stops() {
     assert_eq!(warmed.panicked, 0);
     assert!(warmed.stopped_early);
     assert_eq!(compiled_pipelines(&eng), 0);
+}
+
+#[test]
+fn a_warmed_mask_renders_without_compiling_another_pipeline_for_its_source() {
+    const BRUSH: &str = "bitmvk.mask.brush";
+    let stroke = Stroke {
+        points: vec![StrokePoint {
+            at: Pt::new(0.5, 0.5),
+            pressure: 1.0,
+        }],
+        radius: 0.2,
+        hardness: 0.5,
+        flow: 1.0,
+        erase: false,
+    };
+    for source in ["bitmvk.mask.linear", "bitmvk.mask.luminance", BRUSH] {
+        let compiled_by_a_render_after_warming = |tools: &[ToolId]| {
+            let eng = engine();
+            let mut rec = pattern_record(&eng, "warmed-mask");
+            let source = inst(&eng, &mut rec, source, |p| {
+                if source == BRUSH {
+                    p.set("strokes", vec![stroke.clone()])
+                }
+            });
+            let inside = inst(&eng, &mut rec, TONE, |p| {
+                set_field(p, "tone", "exposure", 0.5f32)
+            });
+            let stack = masked(
+                &mut rec,
+                "mask",
+                vec![layer(source, prism_core::Combine::Add)],
+                vec![prism_core::edit::StackEntry::Tool(inside)],
+            );
+            rec.edit(eng.registry(), |rec| {
+                rec.push(
+                    prism_core::Place::Stack,
+                    prism_core::edit::StackEntry::Masked(stack),
+                )
+            });
+            eng.warm_the_pipelines_of(tools, &[], &|| KeepWarming::Yes);
+            let before = compiled_pipelines(&eng);
+            render(&eng, &rec);
+            compiled_pipelines(&eng) - before
+        };
+        let cold = compiled_by_a_render_after_warming(&[]);
+        let warmed = compiled_by_a_render_after_warming(&[ToolId::new(source)]);
+        assert_eq!(cold - warmed, 1, "{source}");
+    }
 }

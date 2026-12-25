@@ -8,7 +8,9 @@ use super::{
     mangle_names, parse, prelude, tool_decls, validate_module, validate_source, without_comments,
     words,
 };
-use crate::tool::{FilterGraph, InputKind, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
+use crate::tool::{
+    FilterGraph, InputKind, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind, ToolOutput,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -407,11 +409,41 @@ fn tool_block(
     Ok((block, g1))
 }
 
-pub fn pixel_unit(
-    tools: &[&Tool],
-    out: wgpu::TextureFormat,
-    mask_out: bool,
-) -> Result<ShaderUnit, ShaderError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PixelResult {
+    Mosaic,
+    Mask,
+    Image,
+}
+
+impl PixelResult {
+    pub(crate) fn of(def: &Tool) -> Self {
+        match (def.input, def.output) {
+            (InputKind::Mosaic, _) => Self::Mosaic,
+            (_, ToolOutput::Mask) => Self::Mask,
+            _ => Self::Image,
+        }
+    }
+
+    pub(crate) fn of_a_run<'t>(tools: impl IntoIterator<Item = &'t Tool>) -> Self {
+        (tools.into_iter().map(Self::of))
+            .reduce(|first, next| {
+                assert_eq!(first, next, "the tools of one pixel run write one result");
+                first
+            })
+            .expect("a pixel run has a tool")
+    }
+
+    pub(crate) fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Mosaic | Self::Mask => wgpu::TextureFormat::R32Float,
+            Self::Image => super::WORKING,
+        }
+    }
+}
+
+pub(crate) fn pixel_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
+    let result = PixelResult::of_a_run(tools.iter().copied());
     let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
     let mut body = String::new();
@@ -422,7 +454,7 @@ pub fn pixel_unit(
         src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
         let ctx = format!("core_internal_ctx(px, t{i}_params.core_frame)");
-        if mask_out {
+        if result == PixelResult::Mask {
             body.push_str(&format!(
                 "    let m = t{i}_apply(c, {ctx}, t{i}_params);\n    textureStore(core_out, px, vec4f(m, 0.0, 0.0, 1.0));\n    return;\n"
             ));
@@ -432,7 +464,7 @@ pub fn pixel_unit(
             ));
         }
     }
-    let outputs = [("core_out", Bind::StorageTex(out))];
+    let outputs = [("core_out", Bind::StorageTex(result.format()))];
     src.push_str(&format!(
         "{}\n{}\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\

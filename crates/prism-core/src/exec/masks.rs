@@ -98,9 +98,7 @@ impl<'a> Exec<'a> {
         }
         let img = match &def.kind {
             ToolKind::RangeMask { .. } => self.range_mask(ms, inst, input)?,
-            kind if kind.is_pixel_shader() => {
-                self.run_pixel(&[inst], input, false, true, self.pass.scale)?
-            }
+            kind if kind.is_pixel_shader() => self.run_pixel(&[inst], input, self.pass.scale)?,
             _ => self.run_graph(inst, input, None, PlannedAt::LayoutScale, input_key)?,
         };
         if let (Some(k), Some(input_key)) = (key, input_key) {

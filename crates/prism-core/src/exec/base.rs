@@ -301,7 +301,7 @@ impl<'a> Exec<'a> {
                             let key = self.mosaic_key(sreg, MosaicStep::ReadBy(&raw_tools[..k]));
                             self.run_graph(t, &linear, None, PlannedAt::SourceScale, Some(&key))?
                         }
-                        None => self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?,
+                        None => self.run_pixel(&[t], &linear, ReadScale::SOURCE)?,
                     };
                     linear = FramePixels { img, ..linear };
                 }

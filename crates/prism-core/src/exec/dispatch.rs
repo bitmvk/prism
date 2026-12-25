@@ -394,36 +394,24 @@ impl<'a> Exec<'a> {
         &mut self,
         tools: &[&Instance],
         input: &FramePixels,
-        mosaic: bool,
-        mask_out: bool,
         scale: ReadScale,
     ) -> Result<Img> {
         let defs: Vec<(&Tool, &Instance)> = tools
             .iter()
             .map(|i| Ok((self.res.tool(i)?, *i)))
             .collect::<Result<Vec<_>>>()?;
-        let fmt = if mosaic || mask_out {
-            wgpu::TextureFormat::R32Float
-        } else {
-            crate::wgsl::WORKING
-        };
-        let key = ShaderUnitKey::Pixel {
-            format: fmt,
-            mask_out,
-            tools: ToolVersion::all(&defs),
-        };
-        let unit = self.eng.unit(key, || {
-            pixel_unit(
-                &defs.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
-                fmt,
-                mask_out,
-            )
+        let result = PixelResult::of_a_run(defs.iter().map(|(def, _)| *def));
+        let key = ShaderUnitKey::Pixel(ToolVersion::all(&defs));
+        let unit = (self.eng).unit(key, || {
+            pixel_unit(&defs.iter().map(|(d, _)| *d).collect::<Vec<_>>())
         })?;
-        let out = self.texture(input.img.size, fmt, "pixel");
+        let out = self.texture(input.img.size, result.format(), "pixel");
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
-        if mosaic && let [only_tool] = tools {
+        if result == PixelResult::Mosaic
+            && let [only_tool] = tools
+        {
             site.probe = Some(only_tool.id());
         }
         self.dispatch(
@@ -439,7 +427,7 @@ impl<'a> Exec<'a> {
             },
             out.size,
         );
-        if !mask_out && !mosaic {
+        if result == PixelResult::Image {
             self.pass.stats.pixel_units += 1;
         }
         Ok(out)
