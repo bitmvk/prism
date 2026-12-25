@@ -1045,7 +1045,7 @@ fn library_thumb_job(
                 Box::new(move |d, b| {
                     let t = develop(d, b)?;
                     if let Some(t) = &t {
-                        writer.write(t, b)?;
+                        writer.replace(t, b, d.ctx.developed_with)?;
                         let small = THUMB_BUCKETS[0];
                         if b > small {
                             writer.write(&media::shrink_thumb(t, small), small)?;

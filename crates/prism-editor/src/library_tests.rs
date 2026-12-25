@@ -6410,6 +6410,17 @@ fn a_paste_closed_before_its_thumbnails_were_refreshed_is_refreshed_by_the_next_
     });
     assert!(next_run.state.lib.library.get(paste.target).unwrap().edited);
     paste.assert_shows_the_pasted_edit(&next_run);
+    let with = next_run
+        .state
+        .what_a_photo_opened_now_would_be_developed_with();
+    assert!(
+        next_run
+            .state
+            .lib
+            .library
+            .has_thumb_of_the_develop(paste.target, with),
+        "closing the photo unchanged need not make it again"
+    );
     drop(release);
     let _ = std::fs::remove_dir_all(&paste.dir);
 }
