@@ -815,11 +815,7 @@ fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise
         let s = &rt.state;
         let eng = s.engine.get().unwrap();
         let inst = s.find_instance(id).unwrap();
-        s.bakes.freshness(
-            eng.registry().tool(inst.tool()).unwrap(),
-            inst,
-            &eng.host_data(),
-        )
+        s.bakes.freshness(inst, &eng.host_data())
     };
     assert_eq!(freshness(&rt), crate::bakes::Freshness::Current);
     set_matting(&mut rt.state, &ModelId::new("modnet"));
@@ -950,11 +946,7 @@ fn freshness_of(rt: &Rt, id: InstanceId) -> crate::bakes::Freshness {
     let s = &rt.state;
     let eng = s.engine.get().unwrap();
     let inst = s.find_instance(id).unwrap();
-    s.bakes.freshness(
-        eng.registry().tool(inst.tool()).unwrap(),
-        inst,
-        &eng.host_data(),
-    )
+    s.bakes.freshness(inst, &eng.host_data())
 }
 
 #[test]

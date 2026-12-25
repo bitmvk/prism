@@ -348,16 +348,8 @@ impl Instance {
             && def.reports_identity(crate::tool::Caller::Plan, &self.0.params)?)
     }
 
-    pub fn for_each_blob<'a>(
-        &'a self,
-        registry: &Registry,
-        f: &mut impl FnMut(&'a BlobRef, BlobBinding),
-    ) {
-        match registry.tool(&self.0.tool) {
-            Some(def) => def.params.for_each_blob(&self.0.params, f),
-            None => (self.0.params.values())
-                .for_each(|v| v.for_each_blob_ref(&mut |r| f(r, BlobBinding::UnregisteredTool))),
-        }
+    pub fn for_each_blob<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
+        self.0.params.values().for_each(|v| v.for_each_blob(f));
     }
 }
 
@@ -1137,12 +1129,8 @@ fn check_instance_ids(
 }
 
 fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
-    for v in node
-        .instance()
-        .into_iter()
-        .flat_map(|i| i.params().values())
-    {
-        v.for_each_blob_ref(&mut |r| {
+    if let Some(instance) = node.instance() {
+        instance.for_each_blob(&mut |r, _| {
             used.insert(r);
         });
     }

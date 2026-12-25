@@ -1013,20 +1013,6 @@ impl ParamSchema {
         Ok(())
     }
 
-    pub fn for_each_blob<'a>(
-        &self,
-        params: &'a Params,
-        f: &mut impl FnMut(&'a BlobRef, BlobBinding),
-    ) {
-        for spec in &self.specs {
-            match params.at(&ParamPath::key(&spec.key)) {
-                Some(ParamValue::Blob(Some(r))) => f(r, BlobBinding::Data),
-                Some(ParamValue::Lut3d(Some(lut))) => f(&lut.samples, BlobBinding::Lut3d),
-                _ => {}
-            }
-        }
-    }
-
     pub fn all_default(&self, params: &Params) -> bool {
         self.specs.iter().all(|spec| {
             let default = &self.defaults.0[&spec.key];
@@ -1067,7 +1053,6 @@ impl ParamSchema {
 pub enum BlobBinding {
     Data,
     Lut3d,
-    UnregisteredTool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1154,14 +1139,18 @@ impl<'a> IntoIterator for &'a ParamSchema {
 }
 
 impl ParamValue {
-    pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
+    pub fn for_each_blob<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
         match self {
-            ParamValue::Blob(Some(r)) => f(r),
-            ParamValue::Lut3d(Some(lut)) => f(&lut.samples),
-            ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob_ref(f)),
-            ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob_ref(f)),
+            ParamValue::Blob(Some(r)) => f(r, BlobBinding::Data),
+            ParamValue::Lut3d(Some(lut)) => f(&lut.samples, BlobBinding::Lut3d),
+            ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob(f)),
+            ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob(f)),
             _ => {}
         }
+    }
+
+    pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
+        self.for_each_blob(&mut |r, _| f(r));
     }
 
     pub fn matches_default(&self, default: &ParamValue) -> bool {
@@ -1610,6 +1599,31 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_names_every_blob_it_holds_however_deep() {
+        let blob = |name: &str| BlobRef(name.into());
+        let lut = ParamValue::Lut3d(Some(Lut3d {
+            samples: blob("lut"),
+            domain: Default::default(),
+            input: crate::lut::LutSpace::Srgb,
+            output: crate::lut::LutSpace::Srgb,
+        }));
+        let nested = ParamValue::Struct(BTreeMap::from([
+            ("a".into(), ParamValue::Blob(Some(blob("data")))),
+            ("b".into(), ParamValue::List(vec![lut])),
+            ("c".into(), ParamValue::Blob(None)),
+        ]));
+        let mut found = Vec::new();
+        nested.for_each_blob(&mut |r, binding| found.push((r.clone(), binding)));
+        assert_eq!(
+            found,
+            [
+                (blob("data"), BlobBinding::Data),
+                (blob("lut"), BlobBinding::Lut3d)
+            ]
+        );
+    }
 
     fn stroke_schema() -> ParamSchema {
         let spec = |key: &str, kind| ParamSpec {

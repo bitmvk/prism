@@ -140,9 +140,9 @@ impl Bakes {
         Some(&f.message)
     }
 
-    pub(crate) fn freshness(&self, def: &ToolDef, inst: &Instance, host: &HostData) -> Freshness {
+    pub(crate) fn freshness(&self, inst: &Instance, host: &HostData) -> Freshness {
         let mut baked = false;
-        def.params.for_each_blob(inst.params(), &mut |_, binding| {
+        inst.for_each_blob(&mut |_, binding| {
             baked |= binding == BlobBinding::Data;
         });
         if !baked {
@@ -411,7 +411,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         .filter_map(|inst| {
             let def = eng.registry().tool(inst.tool())?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
-                && s.bakes.freshness(def, inst, &host) != Freshness::Current;
+                && s.bakes.freshness(inst, &host) != Freshness::Current;
             stale.then(|| (inst.id(), signature(inst), timing_of(def)))
         })
         .collect();
@@ -530,7 +530,7 @@ fn status_of(s: &State, def: &ToolDef, id: InstanceId) -> Option<Status> {
         .get()
         .map(|eng| eng.host_data())
         .unwrap_or_default();
-    let note = match (manual, s.bakes.freshness(def, inst, &host)) {
+    let note = match (manual, s.bakes.freshness(inst, &host)) {
         (true, Freshness::NotBaked) => Some(Note::Text("Not baked yet")),
         (true, Freshness::Stale) => Some(Note::Text("Settings changed since the last bake")),
         _ => None,
