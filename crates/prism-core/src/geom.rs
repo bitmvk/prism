@@ -73,7 +73,6 @@ impl Default for Mat3 {
 }
 
 const SINGULAR_DETERMINANT: f64 = 1e-14;
-#[cfg(feature = "test-util")]
 const SINGULAR_PIVOT: f64 = 1e-12;
 
 impl Mat3 {
@@ -141,7 +140,7 @@ impl Mat3 {
         let mut a = self.0;
         for col in 0..3 {
             let piv = (col..3).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-            if a[piv][col].abs() < 1e-12 {
+            if a[piv][col].abs() < SINGULAR_PIVOT {
                 return None;
             }
             a.swap(col, piv);
@@ -183,7 +182,6 @@ pub fn rotate(p: Pt, degrees: f32, center: Pt) -> Pt {
 }
 
 #[cfg(feature = "test-util")]
-#[allow(clippy::needless_range_loop)]
 pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
     let mut augmented_8x9 = [[0.0f64; 9]; 8];
     for i in 0..4 {
@@ -202,12 +200,11 @@ pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
             return None;
         }
         augmented_8x9.swap(col, piv);
-        for row in 0..8 {
-            if row != col {
-                let f = augmented_8x9[row][col] / augmented_8x9[col][col];
-                for k in col..9 {
-                    augmented_8x9[row][k] -= f * augmented_8x9[col][k];
-                }
+        let pivot = augmented_8x9[col];
+        for (_, row) in (augmented_8x9.iter_mut().enumerate()).filter(|(at, _)| *at != col) {
+            let f = row[col] / pivot[col];
+            for (v, p) in row.iter_mut().zip(pivot).skip(col) {
+                *v -= f * p;
             }
         }
     }
