@@ -1,6 +1,8 @@
+use crate::kept_file::files_oldest_first;
 use prism_core::files::{Durability, write_atomic};
 use prism_core::params::BlobRef;
 use prism_core::tool::{Blob, BlobData};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const F32_SAMPLES: u8 = 0;
@@ -14,6 +16,22 @@ pub(crate) struct BlobFileKind {
 }
 
 impl BlobFileKind {
+    pub(crate) fn names_in(self, dir: &Path) -> std::io::Result<Vec<BlobRef>> {
+        Ok(files_oldest_first(dir)?
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|e| e == self.extension))
+            .filter_map(|path| Some(BlobRef(path.file_stem()?.to_str()?.to_string())))
+            .collect())
+    }
+
+    pub(crate) fn width_of(self, dir: &Path, name: &BlobRef) -> std::io::Result<Option<u32>> {
+        let mut width = [0; size_of::<u32>()];
+        match std::fs::File::open(self.file(dir, name))?.read_exact(&mut width) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+            read => read.map(|()| Some(u32::from_le_bytes(width))),
+        }
+    }
+
     pub(crate) fn file(self, dir: &Path, name: &BlobRef) -> PathBuf {
         dir.join(format!("{}.{}", name.0, self.extension))
     }

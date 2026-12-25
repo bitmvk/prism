@@ -4,7 +4,7 @@ use crate::library_batch::{LeftOut, keep_only_photo_independent_entries};
 use crate::needs::Needs;
 use crate::session::SessionId;
 use crate::settings_writer::SettingsFile;
-use crate::shelf::{ReadIndex, Shelf, ShelfId, write_index};
+use crate::shelf::{ContentFiles, Shelf, ShelfId, ShelfKind, write_index};
 use crate::{Change, Progress, State, ToastKind, masks};
 use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, Node, Place, PresetId, RecordEdit, Role, SourceId,
@@ -21,6 +21,13 @@ mod built_in;
 const PRESETS_DIR: &str = "presets";
 const SOURCE_OF_A_PRESET: &str = "preset";
 pub(crate) const FULL_AMOUNT: f32 = 1.0;
+const PRESET_FILES: ContentFiles<StoredPreset> = ContentFiles {
+    kind: ShelfKind::Presets,
+    one_without_a_name: crate::presets_ui::UNNAMED,
+    lost_with_the_index: "names and categories",
+    list_again: presets_of_the_records_in,
+    delete_those_off_the_shelf: delete_the_presets_off_the_shelf,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoredPreset {
@@ -61,21 +68,16 @@ pub(crate) struct Presets {
     pub(crate) saving: Option<Saving>,
     saved: Background<Saved>,
     picked: Background<Picked>,
+    pub(crate) warning: Option<String>,
 }
 
 impl Presets {
     pub(crate) fn new(app_dir: Option<&Path>, wake: &AppWake) -> Self {
-        let dir = app_dir.map(|d| d.join(PRESETS_DIR));
-        let shelf = match dir.as_deref().map(ReadIndex::from_dir) {
-            Some(ReadIndex::Read(shelf)) => {
-                delete_the_presets_off_the_shelf(dir.as_deref().expect("it was read"), &shelf);
-                shelf
-            }
-            Some(ReadIndex::SetAsideUnreadable) | None => Shelf::default(),
-        };
+        let opened = PRESET_FILES.open_shelf(app_dir.map(|d| d.join(PRESETS_DIR)));
         Self {
-            dir,
-            shelf: shelf.with_built_in(built_in::on_the_shelf()),
+            dir: opened.dir,
+            shelf: opened.shelf.with_built_in(built_in::on_the_shelf()),
+            warning: opened.warning,
             saving: None,
             saved: wake.background(),
             picked: wake.background(),
@@ -107,6 +109,21 @@ fn delete_the_presets_off_the_shelf(dir: &Path, shelf: &Shelf<StoredPreset>) {
     if let Err(e) = EditFiles::in_dir(dir.to_path_buf()).remove_all_but(&kept) {
         eprintln!("prism: can't delete old presets: {e}");
     }
+}
+
+fn presets_of_the_records_in(dir: &Path) -> std::io::Result<Vec<StoredPreset>> {
+    let files = EditFiles::in_dir(dir.to_path_buf());
+    let mut found = Vec::new();
+    for record in files.records()? {
+        let hash = record.file_stem().unwrap_or_default().to_string_lossy();
+        let id = PresetId(hash.into_owned());
+        files.move_to(&record, &file_key(&id))?;
+        found.push(StoredPreset {
+            id,
+            tools: Vec::new(),
+        });
+    }
+    Ok(found)
 }
 
 fn empty_record() -> EditRecord {

@@ -328,3 +328,70 @@ fn the_page_of_a_built_in_lut_offers_no_change() {
     );
     assert!(rt.find(shelf_ui::keys::DELETE).is_none());
 }
+
+fn starts_again(rt: &mut Runtime<State>, dir: &Path) {
+    let failed = rt.state.app_data.writer.flush(0.0);
+    assert!(failed.is_empty(), "{failed:?}");
+    rt.update(|s, _| s.luts = Luts::new(Some(dir), &s.wake));
+}
+
+fn luts_stay_usable_when_their_index(name: &str, is_lost_by: fn(&Path)) {
+    let (mut rt, dir) = app(&format!("index-{name}"), Layout::Phone);
+    drop_in(
+        &mut rt,
+        &[("a.cube", SWAPS_RED_AND_BLUE), ("b.cube", IDENTITY)],
+    );
+    tap(&mut rt, luts_ui::keys::ADD_OK);
+    let samples = |rt: &Runtime<State>| -> HashSet<String> {
+        let luts = rt.state.luts.shelf.added().iter();
+        luts.map(|i| i.content.samples.0.clone()).collect()
+    };
+    let mut wanted = samples(&rt);
+    rt.state.app_data.writer.flush(0.0);
+    is_lost_by(&dir.join(LUTS_DIR).join("index.json"));
+
+    starts_again(&mut rt, &dir);
+    assert_eq!(samples(&rt), wanted, "they are listed again");
+    let third = IDENTITY.replace("1 1 1", "1 1 0.5");
+    drop_in(&mut rt, &[("c.cube", &third)]);
+    tap(&mut rt, luts_ui::keys::ADD_OK);
+    let added = rt.state.luts.shelf.added().last().unwrap();
+    wanted.insert(added.content.samples.0.clone());
+    starts_again(&mut rt, &dir);
+    starts_again(&mut rt, &dir);
+
+    assert_eq!(samples(&rt), wanted);
+    for lut in rt.state.luts.shelf.added() {
+        assert!(super::samples(rt.state.luts.dir(), &lut.content.samples).is_ok());
+        assert_eq!(lut.content.points, 2);
+    }
+}
+
+#[test]
+fn no_lut_is_lost_with_a_damaged_index() {
+    luts_stay_usable_when_their_index("damaged", |index| {
+        std::fs::write(index, b"{\"next_id\": 2, \"items\": [").unwrap();
+    });
+}
+
+#[test]
+fn no_lut_is_lost_with_a_missing_index() {
+    luts_stay_usable_when_their_index("missing", |index| std::fs::remove_file(index).unwrap());
+}
+
+#[test]
+fn no_lut_is_lost_with_an_index_that_can_not_be_read() {
+    luts_stay_usable_when_their_index("unreadable", |index| {
+        std::fs::remove_file(index).unwrap();
+        std::fs::create_dir(index).unwrap();
+    });
+}
+
+#[test]
+fn a_lut_whose_adding_was_never_confirmed_is_gone_on_the_next_start() {
+    let (mut rt, dir) = app("never-confirmed", Layout::Phone);
+    drop_in(&mut rt, &[("a.cube", SWAPS_RED_AND_BLUE)]);
+    assert!(rt.state.luts.adding.is_some());
+    starts_again(&mut rt, &dir);
+    assert!(rt.state.luts.shelf.added().is_empty());
+}

@@ -316,6 +316,7 @@ mod history;
 mod hook_failures;
 mod jobs;
 mod kept;
+mod kept_file;
 mod library;
 mod library_batch;
 mod library_ui;

@@ -1,5 +1,6 @@
 use super::remove_unless_gone;
 use crate::blob_files::BlobFileKind;
+use crate::kept_file::files_oldest_first;
 use crate::test_seam::{At, reached};
 use masks_in_use::MasksInUse;
 use prism_core::edit::{
@@ -198,17 +199,30 @@ impl EditFiles {
         self.delete_masks_no_longer_needed(&record, &[])
     }
 
+    pub(crate) fn records(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut files = files_oldest_first(&self.records.dir)?;
+        files.retain(|path| is_a_record_file(path));
+        Ok(files)
+    }
+
+    pub(crate) fn move_to(&self, record: &Path, key: &SourceId) -> std::io::Result<()> {
+        let to = self.records.path_for(key);
+        let _none_is_deleted_before_the_record_follows = self
+            .masks_in_use
+            .keep_every_mask(THE_WRITER_WAITS_FOR_ANOTHER_WINDOW_AT_MOST)?;
+        match std::fs::rename(masks_dir_of(record), masks_dir_of(&to)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        std::fs::rename(record, to)
+    }
+
     pub(crate) fn remove_all_but(&self, kept: &[SourceId]) -> std::io::Result<()> {
         let kept: Vec<PathBuf> = kept.iter().map(|id| self.records.path_for(id)).collect();
-        let files = match std::fs::read_dir(&self.records.dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            files => files?,
-        };
-        for file in files {
-            let path = file?.path();
-            if is_a_record_file(&path) && !kept.contains(&path) {
-                remove_unless_gone(&path)?;
-                self.delete_masks_no_longer_needed(&path, &[])?;
+        for record in self.records()? {
+            if !kept.contains(&record) {
+                remove_unless_gone(&record)?;
+                self.delete_masks_no_longer_needed(&record, &[])?;
             }
         }
         Ok(())

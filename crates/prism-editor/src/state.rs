@@ -277,8 +277,14 @@ impl State {
                 "Can't find the app's storage: photos, edits and settings won't be kept",
                 ToastKind::Error,
             );
-        } else if let Some(w) = s.lib.library.take_warning() {
-            s.toast_what_happened(w, ToastKind::Error);
+        }
+        let unread = [
+            s.luts.warning.take(),
+            s.presets.warning.take(),
+            s.lib.library.take_warning(),
+        ];
+        for warning in unread.into_iter().flatten() {
+            s.toast_what_happened(warning, ToastKind::Error);
         }
         s
     }
