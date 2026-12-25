@@ -1398,7 +1398,7 @@ wgsl = "main.wgsl"
             Err("this host only has settings".into())
         }
 
-        fn input_size(&self, _: &MlRequest) -> Option<u32> {
+        fn input_size(&self, _: &MlRequest, _: crate::geom::Size) -> Option<u32> {
             None
         }
     }

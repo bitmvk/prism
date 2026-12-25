@@ -741,6 +741,18 @@ fn matting_is_skipped_without_a_model_and_follows_two_passes() {
 }
 
 #[test]
+fn a_photo_too_small_for_every_matting_file_is_baked_at_the_size_of_the_model() {
+    let runner = Arc::new(WithMatting::new(600, vec![("m1024", 1024)]));
+    let (size, _) = bake_matting("ai-matting-too-big", runner.clone(), false, None);
+    assert!(
+        runner.mattes.lock().unwrap().is_empty(),
+        "a 1024 px tile is taller than the 1200 × 800 photo"
+    );
+    assert_eq!(*runner.runs.lock().unwrap(), [Size::new(600, 400)]);
+    assert_eq!(size, Size::new(600, 400));
+}
+
+#[test]
 fn matting_runs_the_preferred_file_when_it_fits() {
     let files = || vec![("fba", 512), ("modnet", 512), ("big", 1024)];
     let runner = Arc::new(WithMatting::new(600, files()));

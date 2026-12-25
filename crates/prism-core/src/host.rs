@@ -75,7 +75,7 @@ pub trait Ml: Send + Sync {
         working: &WorkingSpace,
     ) -> Result<MlMask, String>;
 
-    fn input_size(&self, request: &MlRequest) -> Option<u32>;
+    fn input_size(&self, request: &MlRequest, source: Size) -> Option<u32>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

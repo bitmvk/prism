@@ -247,6 +247,7 @@ pub(crate) enum MlAccess {
 pub(crate) struct BakeState {
     pub ml: MlAccess,
     pub host_reads: HostReadLog,
+    pub source: Size,
 }
 
 #[derive(Clone, Default)]
@@ -272,15 +273,21 @@ fn pixels(lua: &Lua, what: &str) -> mlua::Result<WorkingSpace> {
         .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in probe and bake")))
 }
 
-fn ml_state(lua: &Lua, what: &str) -> mlua::Result<Option<Arc<dyn Ml>>> {
-    Ok(ml_and_reads(lua, what)?.0)
+struct DeclaredMl {
+    ml: Option<Arc<dyn Ml>>,
+    reads: HostReadLog,
+    source: Size,
 }
 
-fn ml_and_reads(lua: &Lua, what: &str) -> mlua::Result<(Option<Arc<dyn Ml>>, HostReadLog)> {
+fn declared_ml(lua: &Lua, what: &str) -> mlua::Result<DeclaredMl> {
     let state = (lua.app_data_ref::<BakeState>())
         .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in bake")))?;
     match &state.ml {
-        MlAccess::Declared(ml) => Ok((ml.clone(), state.host_reads.clone())),
+        MlAccess::Declared(ml) => Ok(DeclaredMl {
+            ml: ml.clone(),
+            reads: state.host_reads.clone(),
+            source: state.source,
+        }),
         MlAccess::Undeclared => Err(mlua::Error::runtime(format!(
             "{what}: the tool's [luau] needs does not list `ml`"
         ))),
@@ -288,7 +295,7 @@ fn ml_and_reads(lua: &Lua, what: &str) -> mlua::Result<(Option<Arc<dyn Ml>>, Hos
 }
 
 fn read_setting(lua: &Lua, setting: MlSetting, what: &str) -> mlua::Result<MlSettingValue> {
-    let (ml, reads) = ml_and_reads(lua, what)?;
+    let DeclaredMl { ml, reads, .. } = declared_ml(lua, what)?;
     let value = ml
         .map(|ml| ml.settings().value(setting))
         .unwrap_or_else(|| MlSettings::default().value(setting));
@@ -485,7 +492,7 @@ fn extreme_filter(
 }
 
 fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
-    let ml = ml_state(lua, "prism.ml.models")?;
+    let DeclaredMl { ml, .. } = declared_ml(lua, "prism.ml.models")?;
     let kind = match kind.as_str() {
         "subject" => MlKind::Subject,
         "matting" => MlKind::Matting,
@@ -570,7 +577,7 @@ fn ml_request(
 
 fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
     const WHAT: &str = "prism.ml.run";
-    let (ml, reads) = ml_and_reads(lua, WHAT)?;
+    let DeclaredMl { ml, reads, .. } = declared_ml(lua, WHAT)?;
     let working = pixels(lua, WHAT)?;
     let src = image_arg(&src, WHAT, 1)?;
     let request = ml_request(lua, opts, WHAT)?;
@@ -611,11 +618,11 @@ fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value
 
 fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     const WHAT: &str = "prism.ml.input_size";
-    let ml = ml_state(lua, WHAT)?;
+    let DeclaredMl { ml, source, .. } = declared_ml(lua, WHAT)?;
     let request = ml_request(lua, opts, WHAT)?;
     Ok(ml
         .zip(request.ok())
-        .and_then(|(ml, request)| ml.input_size(&request)))
+        .and_then(|(ml, request)| ml.input_size(&request, source)))
 }
 
 pub(crate) fn blobs_from_lua(

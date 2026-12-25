@@ -1615,8 +1615,8 @@ impl Ml for FakeMl {
         &self.settings
     }
 
-    fn choose(&self, request: &MlRequest, _: Size) -> Result<MlChoice, String> {
-        self.input_size(request).ok_or("not installed")?;
+    fn choose(&self, request: &MlRequest, input: Size) -> Result<MlChoice, String> {
+        self.input_size(request, input).ok_or("not installed")?;
         let matting = match &request.matting {
             None => MattingChoice::NotAsked,
             Some(stage) => MattingChoice::Runs(
@@ -1656,7 +1656,7 @@ impl Ml for FakeMl {
         })
     }
 
-    fn input_size(&self, request: &MlRequest) -> Option<u32> {
+    fn input_size(&self, request: &MlRequest, _: Size) -> Option<u32> {
         let size = FAKE_INPUT_PX[request.quality as usize]
             * if request.second_pass {
                 FAKE_SECOND_PASS_INPUT

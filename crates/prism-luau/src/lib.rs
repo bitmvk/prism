@@ -474,6 +474,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     a.lua.set_app_data(bake::BakeState {
                         ml: s.host.ml_for(ctx),
                         host_reads: host_reads.clone(),
+                        source: ctx.source_size,
                     });
                     let r = f.call::<Value>(args);
                     a.lua.remove_app_data::<bake::BakeState>();
@@ -946,6 +947,7 @@ impl Script {
         lua.set_app_data(bake::BakeState {
             ml: self.host.ml_for(&cx.ctx),
             host_reads: host_reads.clone(),
+            source: cx.ctx.source_size,
         });
         vm.meter.stopped_by(Some(cx.cancel.clone()));
         let r = vm.metered(|| {

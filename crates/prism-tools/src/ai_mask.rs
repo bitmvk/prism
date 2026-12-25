@@ -194,7 +194,7 @@ impl Ml for MaskModels {
         }
     }
 
-    fn input_size(&self, request: &MlRequest) -> Option<u32> {
+    fn input_size(&self, request: &MlRequest, source: Size) -> Option<u32> {
         let model = self.subject_model(request.model.as_ref()).ok()?;
         let size = self.runner.input_size(&model, request.quality)?;
         let coarse = if request.second_pass {
@@ -202,13 +202,26 @@ impl Ml for MaskModels {
         } else {
             size
         };
-        let matting_runs = request.matting.is_some() && !self.installed.matting.is_empty();
+        let enough_for_matting = coarse.max(size * MATTING_INPUT);
+        let matting_runs = request.matting.as_ref().is_some_and(|stage| {
+            let input = shrunk_to_long_edge(source, enough_for_matting);
+            matting_for(&self.installed.matting, stage.preferred.as_ref(), input).is_some()
+        });
         Some(if matting_runs {
-            coarse.max(size * MATTING_INPUT)
+            enough_for_matting
         } else {
             coarse
         })
     }
+}
+
+fn shrunk_to_long_edge(size: Size, wanted: u32) -> Size {
+    let long = size.long_edge();
+    if long <= wanted {
+        return size;
+    }
+    let shrunk = |edge: u32| (u64::from(edge) * u64::from(wanted) / u64::from(long)) as u32;
+    Size::new(shrunk(size.w), shrunk(size.h))
 }
 
 const TWO_PASS_INPUT: u32 = 3;
