@@ -201,6 +201,77 @@ fn the_sandbox_has_only_the_safe_libraries() {
 }
 
 #[test]
+fn f32_rounds_every_kind_of_double_as_a_cast_does() {
+    let (one, step) = (1.0f64, f32::EPSILON as f64);
+    let largest = f32::MAX as f64;
+    let half_a_step_past_the_largest = largest + (largest - f32::MAX.next_down() as f64) / 2.0;
+    let smallest_subnormal = f32::from_bits(1) as f64;
+    let mut doubles = vec![
+        0.0,
+        0.1,
+        0.5,
+        1.0 / 3.0,
+        one + step / 2.0,
+        one + 3.0 * step / 2.0,
+        (one + step / 2.0).next_up(),
+        (one + step / 2.0).next_down(),
+        largest,
+        half_a_step_past_the_largest,
+        half_a_step_past_the_largest.next_down(),
+        f64::MAX,
+        f64::INFINITY,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        smallest_subnormal,
+        smallest_subnormal / 2.0,
+        (smallest_subnormal / 2.0).next_up(),
+        smallest_subnormal * 1.5,
+        f32::MIN_POSITIVE as f64,
+        (f32::MIN_POSITIVE as f64).next_down(),
+        16_777_217.0,
+        9_007_199_254_740_993.0,
+    ];
+    let mut bits = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..20_000 {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        doubles.push(f64::from_bits(bits));
+        doubles.push((bits as f64 / u64::MAX as f64) * 2.0f64.powi((bits % 300) as i32 - 170));
+    }
+    let lua = Lua::new();
+    let rounds: Function = lua.load(ROUND_TO_NEAREST_F32).eval().unwrap();
+    for x in doubles.iter().flat_map(|x| [*x, -x]) {
+        let rounded: f64 = rounds.call(x).unwrap();
+        let cast = x as f32 as f64;
+        match cast.is_nan() {
+            true => assert!(rounded.is_nan(), "{x:e}"),
+            false => assert_eq!(rounded.to_bits(), cast.to_bits(), "{x:e}"),
+        }
+    }
+}
+
+#[test]
+fn f32_of_anything_but_a_number_is_an_error_at_the_line_that_calls_it() {
+    for (argument, named) in [
+        ("nil", "nil"),
+        ("'0.5'", "string"),
+        ("{}", "table"),
+        ("true", "boolean"),
+        ("vector.one", "vector"),
+    ] {
+        let script = format!("local x\nx = prism.f32({argument})\nreturn {{}}");
+        let e = tool("t.f32", &script).expect_err("the script fails");
+        assert!(
+            e.contains(&format!(
+                "tool.luau:2: prism.f32: expected a number, got {named}"
+            )),
+            "{argument}: {e}"
+        );
+    }
+}
+
+#[test]
 fn a_bad_script_fails_the_load() {
     let cases = [
         ("return 1", "must return a table"),
