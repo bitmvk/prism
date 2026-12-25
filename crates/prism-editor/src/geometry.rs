@@ -81,6 +81,10 @@ impl StagePt {
     pub(crate) fn length(self) -> f32 {
         self.x.hypot(self.y)
     }
+
+    pub(crate) fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 impl std::ops::Add for StagePt {
