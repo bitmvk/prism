@@ -63,19 +63,19 @@ pub(crate) const AS_SHOT: Record<2> = Record {
     fields: [field("kelvin", "number"), field("tint", "number")],
 };
 
-pub(crate) const CTX: Record<4> = Record {
+pub(crate) const CTX: Record<5> = Record {
     name: "Ctx",
     fields: [
         field("render_px_per_source_px", "number"),
         field("source_size_px", "vector"),
         field("frame_pt", "Rect"),
         field("as_shot", "AsShot?"),
+        field("focal_per_sensor_diagonal", "number"),
     ],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CtxOnDemand {
-    Lens,
     LensProfile,
     Shading,
     LensWarp,
@@ -83,8 +83,7 @@ pub(crate) enum CtxOnDemand {
 }
 
 impl CtxOnDemand {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::Lens,
+    pub(crate) const ALL: [Self; 4] = [
         Self::LensProfile,
         Self::Shading,
         Self::LensWarp,
@@ -93,7 +92,6 @@ impl CtxOnDemand {
 
     pub(crate) const fn field(self) -> Field {
         match self {
-            Self::Lens => field("lens", "Lens?"),
             Self::LensProfile => field("lens_profile", "LensProfile?"),
             Self::Shading => field("shading", "Shading?"),
             Self::LensWarp => field("lens_warp", "LensWarp?"),
@@ -108,19 +106,6 @@ impl CtxOnDemand {
         Self::ALL.into_iter().find(|f| f.field().key == key)
     }
 }
-
-pub(crate) const LENS: Record<7> = Record {
-    name: "Lens",
-    fields: [
-        field("camera_make", "string"),
-        field("camera_model", "string"),
-        field("lens_make", "string"),
-        field("lens_model", "string"),
-        field("focal_length", "number?"),
-        field("f_number", "number?"),
-        field("crop_factor", "number?"),
-    ],
-};
 
 pub(crate) const LENS_PROFILE: Record<3> = Record {
     name: "LensProfile",
@@ -294,12 +279,14 @@ pub(crate) fn declarations() -> &'static str {
     DECLARATIONS.get_or_init(declared)
 }
 
+const ROUNDED_TO_F32: &str =
+    "local function f32(x: number): number return vector.create(x, 0, 0).x end ";
+
 fn declared() -> String {
     let records = [
         RECT.declaration(),
         AS_SHOT.declaration(),
         ctx_declaration(),
-        LENS.declaration(),
         LENS_PROFILE.declaration(),
         GAIN_GRID.declaration(),
         SHADING.declaration(),
@@ -328,5 +315,6 @@ fn declared() -> String {
         .into_iter()
         .chain(aliases)
         .map(|d| d + " ")
+        .chain([ROUNDED_TO_F32.to_string()])
         .collect()
 }

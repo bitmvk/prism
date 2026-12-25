@@ -1,6 +1,6 @@
 use crate::LensProfileFor;
 use crate::host_types::{
-    AS_SHOT, CTX, CtxOnDemand, FRAMING, GAIN_GRID, GRADIENT_STOP, HANDLE, HUE_ZONES, LENGTH, LENS,
+    AS_SHOT, CTX, CtxOnDemand, FRAMING, GAIN_GRID, GRADIENT_STOP, HANDLE, HUE_ZONES, LENGTH,
     LENS_PROFILE, LENS_WARP, LENS_WARP_PARTS, RECT, SHADING, SHAPE, SHAPE_POINT, STROKE,
     STROKE_EVENT, STROKE_POINT,
 };
@@ -9,7 +9,7 @@ use prism_core::CameraCalibration;
 use prism_core::color::Cct;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::host::LensProfile;
-use prism_core::io::{GainMap, LensInfo, LensWarp};
+use prism_core::io::{GainMap, LensWarp, focal_per_sensor_diagonal};
 use prism_core::params::{
     BlobRef, ColorRamp, Curve, HueZones, HueZonesShape, OptionKey, ParamKind, ParamPath,
     ParamSchema, ParamSpec, ParamValue, ParamWrites, Params, PathSeg, RampStop, RangeVal, Stroke,
@@ -402,6 +402,7 @@ pub(crate) fn ctx_to_lua(
             size,
             frozen(rect_to_lua(lua, ctx.frame)?),
             as_shot,
+            f32_to_lua(focal_per_sensor_diagonal(ctx.lens.as_deref())),
         ],
     )?;
     if let Value::Table(t) = &v {
@@ -423,15 +424,10 @@ fn on_demand_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlu
         let Value::String(key) = key else {
             return Ok(Value::Nil);
         };
-        let lens = || lens.as_ref().and_then(Weak::upgrade);
         let Some(asked) = CtxOnDemand::named(&key.to_str()?) else {
             return Ok(Value::Nil);
         };
         let v = match asked {
-            CtxOnDemand::Lens => match lens() {
-                Some(l) => lens_to_lua(lua, &l)?,
-                None => Value::Nil,
-            },
             CtxOnDemand::LensProfile => {
                 let Some(lookup) = &lookup else {
                     return Err(mlua::Error::runtime(
@@ -440,7 +436,7 @@ fn on_demand_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlu
                 };
                 let p = profile.get_or_init(|| {
                     let mut c = Ctx::new(scale, source_size, frame);
-                    c.lens = Some(lens()?);
+                    c.lens = Some(lens.as_ref().and_then(Weak::upgrade)?);
                     c.host = host.clone();
                     lookup(&c)
                 });
@@ -487,23 +483,6 @@ fn on_demand_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlu
     mt.raw_set("__metatable", false)?;
     mt.set_readonly(true);
     Ok(mt)
-}
-
-fn lens_to_lua(lua: &Lua, l: &LensInfo) -> mlua::Result<Value> {
-    let s = |x: &str| lua.create_string(x).map(Value::String);
-    let n = |x: Option<f32>| x.map_or(Value::Nil, f32_to_lua);
-    LENS.build(
-        lua,
-        [
-            s(&l.camera_make)?,
-            s(&l.camera_model)?,
-            s(&l.lens_make)?,
-            s(&l.lens_model)?,
-            n(l.focal_length),
-            n(l.f_number),
-            n(l.crop_factor),
-        ],
-    )
 }
 
 fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {

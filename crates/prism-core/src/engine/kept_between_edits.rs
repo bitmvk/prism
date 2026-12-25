@@ -607,7 +607,7 @@ fn mask_reading(id: &str, wgsl_value: &str, params: &str) -> ToolDef {
     )
 }
 
-const FLOW_OF_THE_FIRST_DAB: &str = "core_data_at(4u)";
+const FLOW_OF_THE_FIRST_DAB: &str = "core_dab(CoreDataRef(0u, 1u, 8u), 0u).flow";
 const FLOWS: [f32; 2] = [0.2, 0.9];
 
 fn one_stroke_flowing(flow: f32) -> impl FnOnce(&mut Params) {
@@ -784,8 +784,7 @@ kind = { list = { item = { float = { default = 0.0, min = 0.0, max = 1.0, unit =
         (edited.eng.registry()).may_read_what_other_tools_share(&def.id)
     };
     assert!(!follows_others("px.r", ""));
-    assert!(!follows_others("core_data_at(p.levels.offset)", LEVELS));
-    assert!(follows_others("core_data_at(0u)", ""));
+    assert!(!follows_others("levels_item(p.levels, 0u)", LEVELS));
     assert!(follows_others("core_data[p.levels.offset]", LEVELS));
     let stored = |key: &str, kind: &str| {
         format!("[[params]]\nkey = \"{key}\"\nlabel = \"Stored\"\nkind = {kind}\n")

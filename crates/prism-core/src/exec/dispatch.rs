@@ -182,21 +182,6 @@ pub(super) struct Site {
     pub(super) probe: Option<InstanceId>,
 }
 
-const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
-const LARGEST_FOCAL_PER_SENSOR_DIAGONAL: f32 = 1000.0;
-
-fn focal_per_sensor_diagonal(src: &SourceImage) -> f32 {
-    src.lens
-        .as_ref()
-        .and_then(|l| {
-            let (f, crop) = (l.focal_length?, l.crop_factor?);
-            let sensor_diagonal_mm = FULL_FRAME_DIAGONAL_MM / crop;
-            (f > 0.0 && crop > 0.0).then_some(f / sensor_diagonal_mm)
-        })
-        .unwrap_or(0.0)
-        .clamp(0.0, LARGEST_FOCAL_PER_SENSOR_DIAGONAL)
-}
-
 pub(super) fn globals_of_the_photo(src: &SourceImage, working: &WorkingSpace) -> CoreGlobals {
     let m = WorkingMatrices::of(working);
     let (cfa_size, cfa) = match &src.pixels {
@@ -228,7 +213,7 @@ pub(super) fn globals_of_the_photo(src: &SourceImage, working: &WorkingSpace) ->
         probe_len: 0,
         cfa,
         probe: [0.0; 4],
-        lens_focal: focal_per_sensor_diagonal(src),
+        focal_per_sensor_diagonal: crate::io::focal_per_sensor_diagonal(src.lens.as_deref()),
         as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
         calibration_mired: developing.mired,
         xyz_to_camera: UniformArray(developing.xyz_to_camera),
