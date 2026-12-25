@@ -245,10 +245,13 @@ impl ExportImage {
         }
     }
 
-    pub fn crop_even(&mut self) {
+    pub fn crop_even(&mut self) -> Result<()> {
         let (w, h) = (self.size.w & !1, self.size.h & !1);
+        if w == 0 || h == 0 {
+            return Err(ExportError::NoEvenSize { size: self.size }.into());
+        }
         if (w, h) == (self.size.w, self.size.h) {
-            return;
+            return Ok(());
         }
         fn crop<T: Copy>(p: &mut Vec<T>, sw: u32, w: u32, h: u32) {
             let row = w as usize * 3;
@@ -264,6 +267,7 @@ impl ExportImage {
             ExportPixels::Rgb16(p) => crop(p, self.size.w, w, h),
         }
         self.size = Size::new(w, h);
+        Ok(())
     }
 }
 
@@ -275,6 +279,8 @@ fn u16_to_u8(v: u16) -> u8 {
 pub enum ExportError {
     #[error("export: the image is empty")]
     Empty,
+    #[error("export: a {}×{} photo is too small for a format whose sides are even", .size.w, .size.h)]
+    NoEvenSize { size: Size },
     #[error("export: {format:?} holds {:?}-bit samples but the image has {given:?}-bit ones", .format.depth())]
     DepthMismatch {
         format: ExportFormat,
@@ -1304,7 +1310,7 @@ mod tests {
     fn crop_even_drops_the_odd_column_and_row() {
         let mut img = gradient(5, 3, ExportDepth::Eight);
         let before = img.to_rgb8().into_owned();
-        img.crop_even();
+        img.crop_even().unwrap();
         assert_eq!(img.size, Size::new(4, 2));
         assert_eq!(img.to_rgb8()[..12], before[..12]);
         assert_eq!(img.to_rgb8()[12..15], before[15..18]);
@@ -1324,7 +1330,7 @@ mod tests {
                     original[at..at + 4 * 3].to_vec()
                 })
                 .collect();
-            img.crop_even();
+            img.crop_even().unwrap();
             assert_eq!(img.size, Size::new(4, 2));
             let after = match &img.pixels {
                 ExportPixels::Rgb8(p) => p.iter().map(|&v| v as u16).collect::<Vec<_>>(),

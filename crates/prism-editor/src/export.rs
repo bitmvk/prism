@@ -407,7 +407,7 @@ pub(crate) fn render_photo(
         .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())
         .map_err(|e| e.to_string())?;
     if encoder == ExportEncoder::Platform8Bit {
-        img.crop_even();
+        img.crop_even().map_err(|e| e.to_string())?;
     }
     let (exif, warning) = exif_for(&img, source_exif, choice);
     Ok(RenderedPhoto {
@@ -662,6 +662,27 @@ mod tests {
                 let rendered = render_photo(&eng, &photo.rec, None, &choice).unwrap();
                 let written = encode_file(rendered, &choice, &crate::media::NoMedia);
                 assert!(written.is_ok(), "{format:?} {space:?}: {:?}", written.err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_heic_of_a_photo_one_pixel_wide_is_refused_and_every_other_format_writes_it() {
+        let eng = crate::app_tests::engine_with(vec![]);
+        for size in [prism_core::Size::new(1, 9), prism_core::Size::new(9, 1)] {
+            let flat = prism_core::testing::flat_source("line", size, [0.4; 3]);
+            let photo = prism_core::testing::add_photo(&eng, flat);
+            for format in FileFormat::ALL {
+                let choice = ExportChoice {
+                    format,
+                    ..Default::default()
+                };
+                let rendered = render_photo(&eng, &photo.rec, None, &choice);
+                assert_eq!(
+                    rendered.is_err(),
+                    format == FileFormat::Heic,
+                    "{format:?} {size:?}"
+                );
             }
         }
     }
