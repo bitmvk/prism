@@ -80,12 +80,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     );
 
     let slider_k = param_key(id, &path);
-    let slider_rect = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(slider_k.as_str()))
-        .unwrap()
-        .rect;
+    let slider_rect = element(&rt, &slider_k).rect;
     let thumb_t = (after_second - (-5.0)) / 10.0;
     let thumb_x = slider_rect[0] + thumb_t * slider_rect[2];
     rt.frame(1.0);
@@ -1980,12 +1975,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
 fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame_renders() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let prev_rect = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW))
-        .expect("preview")
-        .rect;
+    let prev_rect = element(&rt, crate::stage::keys::PREVIEW).rect;
     let px = prev_rect[0] + prev_rect[2] * 0.5;
     let py = prev_rect[1] + prev_rect[3] * 0.5;
     let anchor = [px + 35.0, py - 20.0];
@@ -2100,12 +2090,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
 fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     let mut rt = big_opened();
     rt.frame(1.0);
-    let pr = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW))
-        .expect("preview")
-        .rect;
+    let pr = element(&rt, crate::stage::keys::PREVIEW).rect;
     let anchor = [pr[0] + pr[2] * 0.5 + 120.0, pr[1] + pr[3] * 0.5 - 80.0];
     for _ in 0..2 {
         rt.pointer_down(anchor[0], anchor[1]);
@@ -3193,12 +3178,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         rt.frame(1.0 / 60.0);
     };
     let preview_center = |rt: &Runtime<State>| {
-        let r = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW))
-            .expect("preview")
-            .rect;
+        let r = element(rt, crate::stage::keys::PREVIEW).rect;
         (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
     };
 

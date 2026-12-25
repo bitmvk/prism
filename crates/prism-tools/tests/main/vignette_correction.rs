@@ -285,7 +285,7 @@ fn engine_with_probe(
     });
     let mut reg = common::registry();
     reg.add_tool(def.clone()).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(common::gpu(), reg).engine;
+    let eng = common::engine_on(common::gpu_whose_driver_never_swaps_a_running_shader(), reg);
     let mut rec = record(&eng, name, [0.0; 3], |_| {});
     let inst = rec.instance(&def);
     let id = inst.id();

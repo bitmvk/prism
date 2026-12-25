@@ -74,8 +74,7 @@ fn manifest(aspect: &str) -> Manifest {
 }
 
 fn store(name: &str) -> ModelStore {
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir(&format!("ml-{name}"));
     ModelStore::new(dir)
 }
 

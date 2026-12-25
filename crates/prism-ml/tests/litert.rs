@@ -83,8 +83,7 @@ fn the_store_runs_a_tflite_model() {
             "input":{"sizes":[64],"layout":"nhwc"},"output":{"activation":"sigmoid"}}"#,
     )
     .unwrap();
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-litert", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("ml-litert");
     let s = prism_ml::ModelStore::new(dir);
     let mut src = MODEL;
     let none = AtomicBool::new(false);
@@ -150,8 +149,7 @@ fn the_performance_test_times_and_compares() {
            "url":"-","sha256":"2cedaf7f66cf46fe71d56ad0c74dbf9458b58c5d194ee6496223ab6d0147141c","bytes":1,"accelerators":["cpu"]}]}"#,
     )
     .unwrap();
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-bench", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("ml-bench");
     let store = prism_ml::ModelStore::new(&dir);
     let none = AtomicBool::new(false);
     for (c, bytes) in spec.cases.iter().zip([
@@ -196,8 +194,7 @@ fn real_bench() {
     for f in var("PRISM_BENCH_TFLITE").split(':') {
         files.push(("tflite", PathBuf::from(f)));
     }
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-real-bench", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("ml-real-bench");
     let store = prism_ml::ModelStore::new(&dir);
     let mut cases = Vec::new();
     for (i, (format, path)) in files.iter().enumerate() {
@@ -259,8 +256,7 @@ fn real_tflite_model() {
     assert_eq!(m.format, prism_ml::Format::Tflite);
     let bytes = std::fs::read(var("PRISM_ML_MODEL")).unwrap();
     let sha = prism_tools::sha256::sha256_of(&bytes);
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-real-tflite", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("ml-real-tflite");
     let s = prism_ml::ModelStore::new(&dir);
     let mut src = bytes.as_slice();
     s.install_from(
@@ -376,8 +372,7 @@ fn the_store_runs_a_matting_tile() {
     if !have_litert() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-matting", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("ml-matting");
     let s = prism_ml::ModelStore::new(&dir);
     let bytes = std::fs::read(matting_fixture()).unwrap();
     let mut src = bytes.as_slice();
@@ -477,8 +472,7 @@ fn the_performance_test_runs_matting_cases() {
         .unwrap()
     };
     let with_mask = spec(true);
-    let dir = std::env::temp_dir().join(format!("prism-ml-{}-bench-matting", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("ml-bench-matting");
     let store = prism_ml::ModelStore::new(&dir);
     assert_eq!(with_mask.missing_bytes(&store, "Matting"), 7 + 5 + 200);
     assert_eq!(spec(false).missing_bytes(&store, "Matting"), 7 + 200);

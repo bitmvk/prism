@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_tests::{
-    element_rect, exported_files, idle, opened, settle, tap, texts, toast_text,
+    element_rect, exported_files, has, idle, opened, png_of, settle, tap, texts, toast_text,
 };
 use crate::history::Dir;
 use rune::Runtime;
@@ -68,10 +68,11 @@ fn an_hdr_photo_shows_light_past_white_only_on_a_screen_that_can() {
 }
 
 fn a_photo_brighter_than_white() -> Vec<u8> {
-    let img = image::RgbImage::from_pixel(64, 48, image::Rgb([250, 250, 250]));
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
+    png_of(&image::RgbImage::from_pixel(
+        64,
+        48,
+        image::Rgb([250, 250, 250]),
+    ))
 }
 
 #[test]
@@ -125,9 +126,6 @@ fn the_range_is_unsaved_work_but_no_undo_step() {
 fn the_export_panel_switches_the_photo_and_offers_what_can_hold_its_range() {
     let mut rt = opened();
     tap(&mut rt, "export");
-    let has = |rt: &Runtime<State>, key: &str| {
-        (rt.elements().iter()).any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-    };
     assert!(has(&rt, "export-format-jpg") && has(&rt, "export-space-rec709-24"));
     assert!(!has(&rt, "export-space-pq"));
     tap(&mut rt, "export-size-1080");

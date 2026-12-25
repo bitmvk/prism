@@ -64,18 +64,6 @@ pub fn raw_panel(s: &State, width: f32, scale: f32) -> Option<Panel> {
     crate::raw_panel(s, eng, rec, &Kit::neutral(true), width, scale).map(Panel::from)
 }
 
-pub fn mask_layers_panel(s: &State, mask: InstanceId) -> Option<Panel> {
-    masks::layers_panel(s, mask).map(Panel::from)
-}
-
-pub fn mask_layer_panel(s: &State, layer: InstanceId, width: f32, scale: f32) -> Option<Panel> {
-    masks::layer_panel(s, layer, &Kit::neutral(true), width, scale).map(Panel::from)
-}
-
-pub fn mask_feather_panel(s: &State, mask: InstanceId, width: f32, scale: f32) -> Option<Panel> {
-    masks::feather_panel(s, mask, &Kit::neutral(true), width, scale).map(Panel::from)
-}
-
 pub fn export_panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     crate::export_ui::panel(s, avoid)
 }

@@ -152,16 +152,8 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
         s.set_view(by_hand.transform(), s.view_how_now());
     });
     rt.frame(1.0 / 60.0);
-    let fit_hit = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::stage::keys::RESET_ZOOM) && !e.exiting)
-        .expect("reset-zoom hit element");
-    let fit_pill = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::stage::keys::RESET_ZOOM_PILL) && !e.exiting)
-        .expect("reset-zoom visual pill");
+    let fit_hit = element(&rt, crate::stage::keys::RESET_ZOOM);
+    let fit_pill = element(&rt, crate::stage::keys::RESET_ZOOM_PILL);
     assert!(
         fit_hit.rect[3] >= 44.0 && fit_hit.rect[2] >= 44.0,
         "Fit pill hit area must be >= 44 dp: {:?}",
@@ -176,11 +168,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let geom_id = rt.state.open_committed_tool().expect("geometry id");
-    let tab_el = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::tool_panel::keys::tab(geom_id, "crop").as_str()))
-        .expect("geometry crop tab");
+    let tab_el = element(&rt, &crate::tool_panel::keys::tab(geom_id, "crop"));
     assert!(
         tab_el.rect[3] >= 44.0,
         "segmented tab keeps >= 44 dp touch target: {:?}",
@@ -189,11 +177,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     tap(&mut rt, &crate::tool_panel::keys::tab(geom_id, "geometry"));
     rt.frame(1.0 / 60.0);
     let toggle_key = param_key(geom_id, param_path!("geometry.constrain"));
-    let toggle_el = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(toggle_key.as_str()))
-        .expect("constrain toggle");
+    let toggle_el = element(&rt, &toggle_key);
     assert!(
         toggle_el.rect[3] >= 48.0,
         "custom toggle row keeps >= 48 dp hit height: {:?}",
@@ -204,13 +188,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
 #[test]
 fn toasts_are_live_regions_alert_for_errors_status_for_info() {
     let mut rt = opened();
-    let role = |rt: &Runtime<State>| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(crate::chrome::keys::TOAST) && !e.exiting)
-            .expect("toast shown")
-            .role
-    };
+    let role = |rt: &Runtime<State>| element(rt, crate::chrome::keys::TOAST).role;
     rt.update(|s, _| s.toast_what_happened("Export failed: disk full", ToastKind::Error));
     rt.frame(0.0);
     assert_eq!(role(&rt), "alert");
@@ -722,11 +700,7 @@ fn tap_scrolls_whatever_scroller_holds_its_target_even_one_it_was_never_told_of(
         "the last tool starts out of sight"
     );
     crate::app_tests::scroll_into_every_scroller_around(&mut rt, &key);
-    let row = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
-        .unwrap();
+    let row = element(&rt, &key);
     assert!(
         row.rect[1] + row.rect[3] <= scroller_bottom(&rt) + 0.5,
         "scrolled into sight: {:?}",

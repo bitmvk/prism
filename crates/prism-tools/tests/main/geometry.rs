@@ -10,7 +10,7 @@ use prism_core::{Combine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size, 
 
 #[test]
 fn geometry_identity_at_defaults() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let base = render(&eng, &pattern_record(&eng, "geom-id"));
     let mut rec = pattern_record(&eng, "geom-id");
     push(&eng, &mut rec, "bitmvk.geometry", |_| {});
@@ -299,7 +299,7 @@ fn constrain_off_keeps_the_frame_with_white_corners_and_a_fixed_centre() {
 
 #[test]
 fn distortion_zero_is_identity_and_extremes_round_trip() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let base = render(&eng, &pattern_record(&eng, "geom-dist"));
     let mut rec = pattern_record(&eng, "geom-dist");
     push(&eng, &mut rec, "bitmvk.geometry", |p| {
@@ -497,7 +497,7 @@ fn flips_mirror_the_crop_rect_so_the_content_stays_framed() {
 
 #[test]
 fn rotate90_and_flips_are_exact_pixel_permutations() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let base = render(&eng, &pattern_record(&eng, "geom-perm"));
 
     let mut rec = pattern_record(&eng, "geom-r90");
@@ -2101,7 +2101,7 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
 
 #[test]
 fn guided_keystone_renders_like_manual_keystone_with_a_lens_focal() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let record = |name: &str, fields: [(&str, f32); 2]| {
         let mut rec = pattern_record_with_lens(&eng, name, Some(full_frame_50mm()));
         push(&eng, &mut rec, "bitmvk.geometry", |p| {
@@ -2184,7 +2184,7 @@ fn crop_turns_after_the_transform_keep_the_guided_solution() {
 
 #[test]
 fn guided_offsets_add_to_the_manual_values_for_rendering() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut manual = pattern_record(&eng, "geom-guided-render-a");
     push(&eng, &mut manual, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 10.0f32);
@@ -2652,7 +2652,7 @@ fn geometry(eng: &prism_core::Engine) -> WhatTheCropViewAsks<'_> {
 #[test]
 fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows() {
     use prism_core::render::{Stage, Working, WorkingAt};
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let half_crop = |p: &mut prism_core::Params| {
         set_field(
             p,
@@ -2712,7 +2712,7 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
 #[test]
 fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of_that_prefix() {
     use prism_core::render::{Stage, Working, WorkingAt};
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = pattern_record(&eng, "geom-stop-fused");
     push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 8.0f32);

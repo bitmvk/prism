@@ -118,7 +118,7 @@ fn highlights_brighten_discs_of_small_lights_and_leave_broad_areas_alone() {
 
 #[test]
 fn no_radius_is_the_photo_whatever_the_highlights_say() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let scene = detailed_scene(SCENE);
     let plain = {
         let rec = wide_gamut_record(&eng, "lens-blur-none", SCENE, &scene);
@@ -167,7 +167,7 @@ fn a_masked_background_never_drags_in_the_subject() {
 fn every_radius_costs_at_most_a_few_hundred_samples_per_pixel() {
     const ENOUGH_FOR_EVERY_RADIUS: u32 = 480;
     let frugal = engine_allowing_loop_iterations(LENS_BLUR, ENOUGH_FOR_EVERY_RADIUS);
-    let free = engine();
+    let free = engine_whose_renders_repeat_bit_for_bit();
     for radius in [5.0, 5.1, 16.0, 16.1, 32.0, 32.1, 200.0] {
         let [cheap, dear] =
             [&frugal, &free].map(|eng| blurred(eng, (radius, 50.0), SCENE, detailed_scene(SCENE)));

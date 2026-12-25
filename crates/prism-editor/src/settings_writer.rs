@@ -224,16 +224,7 @@ mod tests {
     use crate::app_data::AppData;
     use crate::jobs::AppWake;
     use crate::test_seam::{self, Seen};
-
-    fn app_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-settings-writer-{}-{name}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use prism_core::testing::temp_dir;
 
     fn settings_writes() -> Vec<bool> {
         [true, false]
@@ -255,7 +246,7 @@ mod tests {
 
     #[test]
     fn toggling_a_setting_writes_the_file_on_the_writer_thread_never_the_ui_thread() {
-        let dir = app_dir("thread");
+        let dir = temp_dir("thread");
         let mut s = State::with_data_in(&dir);
         toggle_keep_location(&mut s);
         assert!(
@@ -272,7 +263,7 @@ mod tests {
 
     #[test]
     fn ten_changes_in_a_row_make_at_most_two_writes_and_the_last_one_is_kept() {
-        let dir = app_dir("latest-wins");
+        let dir = temp_dir("latest-wins");
         let mut s = State::with_data_in(&dir);
         let release = s.app_data.writer.hold_the_writer_until_dropped();
         for _ in 0..10 {
@@ -359,7 +350,7 @@ mod tests {
 
     #[test]
     fn exit_retries_a_failed_write_on_the_writer_thread_never_its_own_and_gives_up_at_the_bound() {
-        let dir = app_dir("exit");
+        let dir = temp_dir("exit");
         let mut s = State::with_data_in(&dir);
         let blocked = dir.join("settings.json");
         std::fs::create_dir_all(&blocked).unwrap();
@@ -399,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_failed_settings_write_is_told_once_and_retried_until_it_lands() {
-        let dir = app_dir("retry");
+        let dir = temp_dir("retry");
         let mut s = State::with_data_in(&dir);
         let blocked = dir.join("settings.json");
         std::fs::create_dir_all(&blocked).unwrap();

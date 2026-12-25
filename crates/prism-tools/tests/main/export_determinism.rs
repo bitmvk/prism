@@ -3,10 +3,11 @@ use common::*;
 use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::export::ExportPixels;
-use prism_core::io::Cfa;
+use prism_core::io::{Cfa, SourceImage};
 use prism_core::params::RangeVal;
 use prism_core::render::{Display, NEVER_STALE, Render};
 use prism_core::{Combine, Engine, ExportDepth, ExportSize, RenderRequest, Size};
+use std::sync::LazyLock;
 
 const PHOTO: Size = Size::new(4096, 3072);
 const FIT_SCALE: f32 = 0.5;
@@ -21,11 +22,10 @@ fn hazy_light(x: u32, y: u32) -> [f32; 3] {
     [light, light * 0.96, light * (0.85 + 0.2 * u)]
 }
 
-fn hazy_jpeg_like_photo(eng: &Engine) -> Photo {
-    add_photo(eng, rgb_source("hazy", PHOTO, hazy_light))
-}
+static HAZY_JPEG_LIKE: LazyLock<SourceImage> =
+    LazyLock::new(|| rgb_source("hazy", PHOTO, hazy_light));
 
-fn hazy_raw(eng: &Engine) -> Photo {
+static HAZY_RAW: LazyLock<SourceImage> = LazyLock::new(|| {
     let texels = (0..PHOTO.h)
         .flat_map(|y| (0..PHOTO.w).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -37,9 +37,8 @@ fn hazy_raw(eng: &Engine) -> Photo {
             }
         })
         .collect();
-    let mosaic = mosaic_texels_source("hazy-raw", PHOTO, Cfa::bayer("RGGB"), texels);
-    add_photo(eng, mosaic)
-}
+    mosaic_texels_source("hazy-raw", PHOTO, Cfa::bayer("RGGB"), texels)
+});
 
 fn dehazed_after_a_tone(eng: &Engine, rec: &mut EditRecord) {
     push(eng, rec, "bitmvk.tone", |p| {
@@ -86,13 +85,17 @@ fn exported_at(eng: &Engine, rec: &EditRecord, size: ExportSize) -> Vec<u8> {
 }
 
 fn difference(got: &[u8], wanted: &[u8], what: &str) -> Option<String> {
+    if got == wanted {
+        return None;
+    }
     assert_eq!(got.len(), wanted.len(), "{what}");
     let differences = got.iter().zip(wanted).map(|(g, w)| g.abs_diff(*w));
     let worst = differences.clone().max().unwrap_or(0);
     let differing = differences.filter(|&d| d > 0).count();
     let codes = got.len();
-    (differing > 0)
-        .then(|| format!("{what}: {differing} of {codes} codes differ, the worst by {worst}"))
+    Some(format!(
+        "{what}: {differing} of {codes} codes differ, the worst by {worst}"
+    ))
 }
 
 fn assert_no_differences(differences: Vec<String>) {
@@ -100,13 +103,13 @@ fn assert_no_differences(differences: Vec<String>) {
 }
 
 fn assert_exports_ignore_earlier_views(
-    photo: impl Fn(&Engine) -> Photo,
+    photo: &SourceImage,
     edit: impl Fn(&Engine, &mut EditRecord),
 ) {
     let mut differences = Vec::new();
     let mut exported_after = |views: &[f32], viewed_before_the_edit: bool| {
-        let eng = engine();
-        let mut rec = photo(&eng);
+        let eng = engine_whose_renders_repeat_bit_for_bit();
+        let mut rec = add_photo(&eng, photo.clone());
         if viewed_before_the_edit {
             views.iter().for_each(|&scale| viewed_at(&eng, &rec, scale));
         }
@@ -137,22 +140,22 @@ fn assert_exports_ignore_earlier_views(
 
 #[test]
 fn a_dehaze_export_is_the_same_whatever_was_viewed_before() {
-    assert_exports_ignore_earlier_views(hazy_jpeg_like_photo, dehazed_after_a_tone);
+    assert_exports_ignore_earlier_views(&HAZY_JPEG_LIKE, dehazed_after_a_tone);
 }
 
 #[test]
 fn a_dehaze_export_of_a_raw_is_the_same_whatever_was_viewed_before() {
-    assert_exports_ignore_earlier_views(hazy_raw, dehazed_after_a_tone);
+    assert_exports_ignore_earlier_views(&HAZY_RAW, dehazed_after_a_tone);
 }
 
 #[test]
 fn a_range_mask_export_is_the_same_whatever_was_viewed_before() {
-    assert_exports_ignore_earlier_views(hazy_jpeg_like_photo, brightened_in_a_luminance_range);
+    assert_exports_ignore_earlier_views(&HAZY_JPEG_LIKE, brightened_in_a_luminance_range);
 }
 
 #[test]
 fn a_dehaze_above_a_range_mask_exports_the_same_whatever_was_viewed_before() {
-    assert_exports_ignore_earlier_views(hazy_jpeg_like_photo, |eng, rec| {
+    assert_exports_ignore_earlier_views(&HAZY_JPEG_LIKE, |eng, rec| {
         brightened_in_a_luminance_range(eng, rec);
         dehazed_after_a_tone(eng, rec);
     });
@@ -167,13 +170,12 @@ fn a_scaled_export_neither_reads_nor_replaces_the_proxy_of_a_view() {
         ("Dehaze", dehazed_after_a_tone),
         ("a range mask", brightened_in_a_luminance_range),
     ];
-    type OpenPhoto = fn(&Engine) -> Photo;
-    let photos: [(&str, OpenPhoto); 2] = [("a JPEG", hazy_jpeg_like_photo), ("a raw", hazy_raw)];
+    let photos = [("a JPEG", &*HAZY_JPEG_LIKE), ("a raw", &*HAZY_RAW)];
     let mut differences = Vec::new();
     for ((edited_with, edit), (kind, photo)) in edits.into_iter().zip(photos) {
         let opened = || {
-            let eng = engine();
-            let mut rec = photo(&eng);
+            let eng = engine_whose_renders_repeat_bit_for_bit();
+            let mut rec = add_photo(&eng, photo.clone());
             edit(&eng, &mut rec);
             (eng, rec)
         };
@@ -209,8 +211,8 @@ fn a_scaled_export_neither_reads_nor_replaces_the_proxy_of_a_view() {
 
 #[test]
 fn an_export_probes_the_photo_once_and_only_for_a_tool_that_reads_it() {
-    let eng = engine();
-    let mut rec = hazy_jpeg_like_photo(&eng);
+    let eng = engine_whose_renders_repeat_bit_for_bit();
+    let mut rec = add_photo(&eng, HAZY_JPEG_LIKE.clone());
     push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.4f32)
     });
@@ -248,8 +250,8 @@ fn a_view_is_the_same_whether_or_not_the_photo_was_exported_before_it() {
     for (edited_with, edit) in edits {
         for scale in [FIT_SCALE, ZOOMED_SCALE] {
             let view_after_the_edit = |exported_before_it: bool| {
-                let eng = engine();
-                let mut rec = hazy_jpeg_like_photo(&eng);
+                let eng = engine_whose_renders_repeat_bit_for_bit();
+                let mut rec = add_photo(&eng, HAZY_JPEG_LIKE.clone());
                 viewed_at(&eng, &rec, scale);
                 edit(&eng, &mut rec);
                 if exported_before_it {

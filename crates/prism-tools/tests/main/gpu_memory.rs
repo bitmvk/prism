@@ -4,8 +4,9 @@ use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
 use prism_core::params::{RangeVal, Stroke, StrokePoint};
-use prism_core::render::{Encoded, Render, Working};
+use prism_core::render::{Cancel, Encoded, NEVER_STALE, Render, Working};
 use prism_core::{Combine, Engine, ExportDepth, ExportSize, Pt, RenderRequest, Size};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MIB: u64 = 1 << 20;
 const CACHE_TOTAL: u64 = 16 * MIB;
@@ -283,47 +284,53 @@ fn an_interactive_render_between_a_background_renders_tiles_peaks_within_both_re
         }
         rec
     };
-    let background = |eng: &Engine, rec: &EditRecord| {
+    let background = |eng: &Engine, rec: &EditRecord, between_its_tiles: Cancel<'_>| {
         let (_, stats) = eng
             .render(
                 rec,
-                &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+                &Render::final_render(RenderRequest::full(RenderScale::SOURCE))
+                    .cancel_when(between_its_tiles),
                 Working,
             )
             .unwrap();
         assert!(stats.tiles > 4, "the background render is tiled: {stats:?}");
     };
     let interactive = |eng: &Engine, rec: &EditRecord| {
-        let preview = Render::preview(
-            RenderRequest::full(RenderScale::new(0.5)),
-            prism_core::render::NEVER_STALE,
-        );
+        let preview = Render::preview(RenderRequest::full(RenderScale::new(0.5)), NEVER_STALE);
         eng.render(rec, &preview, Working).unwrap();
     };
     let alone = small_cache_engine(MAX_TILE);
     let rec = record(&alone, "memory-background-alone");
-    let background_alone = peak_while(&alone, || background(&alone, &rec));
+    let background_alone = peak_while(&alone, || background(&alone, &rec, NEVER_STALE));
     let alone = small_cache_engine(MAX_TILE);
     let rec = record(&alone, "memory-interactive-alone");
     let interactive_alone = peak_while(&alone, || interactive(&alone, &rec));
 
-    let both = small_cache_engine(MAX_TILE);
-    let rec = record(&both, "memory-interleaved");
-    let background_done = std::sync::atomic::AtomicBool::new(false);
+    let both = &small_cache_engine(MAX_TILE);
+    let rec = &record(both, "memory-interleaved");
+    let background_done = &AtomicBool::new(false);
     let tiles_before = both.debug_stats().tiles_run;
     let mut finished_before_the_background = false;
-    let peak = peak_while(&both, || {
+    let peak = peak_while(both, || {
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                background(&both, &rec);
-                background_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (a_tile_ran, start_the_interactive) = std::sync::mpsc::channel();
+            let asked = std::sync::Once::new();
+            let let_the_interactive_in_after_the_first_tile = move || {
+                if both.debug_stats().tiles_run > tiles_before {
+                    asked.call_once(|| {
+                        a_tile_ran.send(()).unwrap();
+                        wait_until_an_interactive_render_waits(both);
+                    });
+                }
+                false
+            };
+            scope.spawn(move || {
+                background(both, rec, &let_the_interactive_in_after_the_first_tile);
+                background_done.store(true, Ordering::SeqCst);
             });
-            while both.debug_stats().tiles_run == tiles_before {
-                std::thread::yield_now();
-            }
-            interactive(&both, &rec);
-            finished_before_the_background =
-                !background_done.load(std::sync::atomic::Ordering::SeqCst);
+            start_the_interactive.recv().unwrap();
+            interactive(both, rec);
+            finished_before_the_background = !background_done.load(Ordering::SeqCst);
         });
     });
     assert!(

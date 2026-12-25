@@ -55,7 +55,7 @@ fn pixels(eng: &Engine, rec: &EditRecord) -> Vec<[f32; 4]> {
 
 #[test]
 fn a_preset_at_full_amount_looks_like_its_tools_without_the_group() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let tools = preset_tools(&eng);
     let (rec, _) = with_the_preset(&eng, &tools, 1.0);
     assert_eq!(pixels(&eng, &rec), pixels(&eng, &tools));
@@ -63,7 +63,7 @@ fn a_preset_at_full_amount_looks_like_its_tools_without_the_group() {
 
 #[test]
 fn a_presets_amount_mixes_it_with_the_photo_under_it() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let tools = preset_tools(&eng);
     let (under, full) = (pixels(&eng, &photo(&eng)), pixels(&eng, &tools));
     let (rec, _) = with_the_preset(&eng, &tools, 0.25);
@@ -82,7 +82,7 @@ fn a_presets_amount_mixes_it_with_the_photo_under_it() {
 
 #[test]
 fn a_saved_record_opens_with_its_preset_group() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let (rec, id) = with_the_preset(&eng, &preset_tools(&eng), 0.5);
     let opened = reopen(&eng, &rec);
     let group = opened.find_mask_stack(id).expect("the group");

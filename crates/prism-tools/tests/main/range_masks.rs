@@ -465,7 +465,7 @@ fn range_mask_with_feather_tiles_equally() {
 #[test]
 fn a_range_input_tiled_under_a_halo_tool_equals_the_single_tile_one() {
     let build = |tile: Option<u32>| {
-        let eng = engine();
+        let eng = engine_whose_renders_repeat_bit_for_bit();
         if let Some(t) = tile {
             eng.set_max_tile(t);
         }
@@ -723,7 +723,10 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
 
 #[test]
 fn a_drag_below_two_range_masks_shows_what_a_cold_render_shows() {
-    let (warm, cold) = (engine(), engine());
+    let (warm, cold) = (
+        engine_whose_renders_repeat_bit_for_bit(),
+        engine_whose_renders_repeat_bit_for_bit(),
+    );
     for eng in [&warm, &cold] {
         eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     }
@@ -781,7 +784,7 @@ fn a_drag_below_two_range_masks_shows_what_a_cold_render_shows() {
 
 #[test]
 fn full_resolution_keys_are_counted_cached_and_skip_the_analysis_mask() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = step_record(&eng, "full-resolution-cache");
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);

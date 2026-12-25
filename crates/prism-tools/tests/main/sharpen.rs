@@ -139,7 +139,7 @@ fn light_below_zero_is_never_pushed_further_or_flipped() {
 
 #[test]
 fn no_amount_changes_nothing_whatever_the_other_sliders_say() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let scene = crate::picture_quality::detailed_scene(SCENE);
     let untouched = {
         let rec = wide_gamut_record(&eng, "sharpen-none", SCENE, &scene);

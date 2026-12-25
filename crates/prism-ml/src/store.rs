@@ -1053,8 +1053,7 @@ mod tests {
     const TILES_OF_A_MATTING_BAKE: usize = 12;
 
     fn a_store_with_a_matting_model(name: &str) -> (ModelStore, ModelId) {
-        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = prism_core::testing::temp_dir(&format!("ml-{name}"));
         let store = ModelStore::new(&dir);
         let bytes = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
@@ -1136,8 +1135,7 @@ mod tests {
     }
 
     fn a_store_with_three_subject_models(name: &str) -> (ModelStore, [ModelId; 3]) {
-        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = prism_core::testing::temp_dir(&format!("ml-{name}"));
         let store = ModelStore::new(&dir);
         let bytes = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx"),
@@ -1397,8 +1395,7 @@ mod tests {
     }
 
     fn an_empty_store(name: &str) -> ModelStore {
-        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = prism_core::testing::temp_dir(&format!("ml-{name}"));
         ModelStore::new(&dir)
     }
 

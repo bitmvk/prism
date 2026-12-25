@@ -222,8 +222,7 @@ fn fba_files_match_the_pytorch_references() {
         let path = models().join(format!("{file}.tflite"));
         let bytes = std::fs::read(&path).unwrap();
         let sha = prism_tools::sha256::sha256_of(&bytes);
-        let dir = std::env::temp_dir().join(format!("prism-fba-{}-{file}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = prism_core::testing::temp_dir(&format!("fba-{file}"));
         let store = Arc::new(ModelStore::new(&dir));
         let m = manifest(tile, &file);
         let mut src = bytes.as_slice();
@@ -309,8 +308,7 @@ fn real_matting_bench() {
     for c in &mut spec.cases {
         c.accelerators = vec![BenchAccelerator::Cpu];
     }
-    let dir = std::env::temp_dir().join(format!("prism-fba-{}-bench", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir("fba-bench");
     let store = ModelStore::new(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(

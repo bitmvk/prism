@@ -175,7 +175,7 @@ fn tone_then_presence_in_a_mask_over_everything_render_like_on_the_stack() {
 
 #[test]
 fn presence_under_a_hidden_tone_renders_as_if_tone_were_not_there() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     for (case, edits) in CASES {
         let mut alone = scene(&eng, &format!("alone-{case}"));
         let presence = push(&eng, &mut alone, "bitmvk.presence", |_| {});
@@ -236,7 +236,7 @@ fn tone_then_presence_tile_like_the_whole() {
 fn dehaze_after_tone_probes_the_same_with_the_proxy() {
     let edits: &[(&str, f32)] = &[("tone.exposure", 0.6), ("presence.dehaze", 45.0)];
     let probe = |proxy: bool| {
-        let eng = engine();
+        let eng = engine_whose_renders_repeat_bit_for_bit();
         eng.set_proxy_enabled(proxy);
         let mut rec = scene_at(&eng, &format!("proxy-{proxy}"), 384, 256);
         let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});

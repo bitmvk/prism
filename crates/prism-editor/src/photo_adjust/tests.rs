@@ -1,6 +1,6 @@
 use super::{AXIS_TRAVEL_PT, PICK_STEP_PT, collect, start};
 use crate::Progress;
-use crate::app_tests::{close_panel, element_rect, opened, tap};
+use crate::app_tests::{close_panel, element_rect, has, opened, tap, undo_steps};
 use crate::history::{self, Dir};
 use crate::masks::tests::{Rt, drag as drag_on, settled};
 use crate::settings::PhotoDrag;
@@ -27,19 +27,9 @@ fn value(rt: &Rt, path: &ParamPath) -> f32 {
     current_scalar(&rt.state, open_id(rt), path).unwrap_or(0.0)
 }
 
-fn undo_steps(rt: &Rt) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
-}
-
 fn stage(rt: &Rt) -> ((f32, f32), f32) {
     let [x, y, w, h] = element_rect(rt, crate::stage::keys::PREVIEW);
     ((x + w * 0.5, y + h * 0.5), w)
-}
-
-fn has(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
 #[test]

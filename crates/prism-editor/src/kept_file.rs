@@ -118,7 +118,7 @@ pub(crate) fn files_oldest_first(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::tests::temp_dir;
+    use prism_core::testing::temp_dir;
 
     fn names_in(dir: &Path) -> Vec<String> {
         let files = files_oldest_first(dir).unwrap();

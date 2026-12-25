@@ -57,7 +57,11 @@ impl Editing {
         for def in defs {
             registry.add_tool(def.clone()).expect("the tool registers");
         }
-        let eng = KeyedEngine::new(prism_core::testing::gpu(), registry).engine;
+        let eng = KeyedEngine::new(
+            prism_core::testing::gpu_whose_driver_never_swaps_a_running_shader(),
+            registry,
+        )
+        .engine;
         let mut photo = add_photo(
             &eng,
             in_the_working_space(rgb_source(name, size, source_px)),

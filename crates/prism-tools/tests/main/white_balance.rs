@@ -60,7 +60,7 @@ const DAYLIGHT: Cct = Cct {
 
 #[test]
 fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let far = Cct {
         kelvin: 61000.0,
         tint: -240.0,

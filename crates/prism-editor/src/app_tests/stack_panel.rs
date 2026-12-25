@@ -1,4 +1,5 @@
 use super::*;
+use prism_core::testing::{mosaic_texels_source, with_camera_white_balance};
 
 #[test]
 fn stack_panel_reorders_hides_and_removes() {
@@ -190,12 +191,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     tap(&mut rt, "tool-bitmvk.tone");
     rt.frame(1.0);
     let exp_k = param_key(id, &exp_path);
-    let r = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(exp_k.as_str()))
-        .expect("slider")
-        .rect;
+    let r = element(&rt, &exp_k).rect;
     let cur = current_scalar(&rt.state, id, &exp_path).unwrap();
     let thumb_x = r[0] + ((cur - (-5.0)) / 10.0) * r[2];
     let sy = r[1] + r[3] * 0.5;
@@ -338,40 +334,24 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
 
 #[test]
 fn raw_block_entries_cannot_be_reordered_or_undercut() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::Cfa;
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("raw-reorder".into()),
-            9,
-            prism_core::Size::new(96, 64),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data: vec![0.25; 96 * 64],
-                wb: [1.8, 1.0, 1.5],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source(
+                "raw-reorder",
+                prism_core::Size::new(96, 64),
+                Cfa::bayer("RGGB"),
+                vec![0.25; 96 * 64],
+            ),
+            [1.8, 1.0, 1.5],
         ))
         .unwrap();
     let raw_demosaic_id = rec.raw().unwrap().demosaic.id();
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "raw.dng".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "raw.dng");
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.open_committed_tool().unwrap();

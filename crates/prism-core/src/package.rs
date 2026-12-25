@@ -1433,7 +1433,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn from_dir_refuses_a_symlink_outside_the_package() {
         use std::os::unix::fs::symlink;
-        let base = std::env::temp_dir().join(format!("prism-pkg-{}", std::process::id()));
+        let base = crate::testing::temp_dir("pkg");
         let pkg = base.join("pkg");
         std::fs::create_dir_all(&pkg).unwrap();
         let outside = base.join("outside.wgsl");

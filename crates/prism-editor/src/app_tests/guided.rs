@@ -779,9 +779,7 @@ fn guide_handles_stay_on_their_endpoints() {
         (0..4)
             .filter(|i| {
                 let key = crate::guided::keys::guide_handle(*i);
-                rt.elements()
-                    .iter()
-                    .any(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+                has(rt, &key)
             })
             .map(|i| handle_centre(rt, &crate::guided::keys::guide_handle(i)))
             .collect()

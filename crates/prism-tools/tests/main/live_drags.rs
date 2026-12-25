@@ -453,7 +453,7 @@ struct DragsAndColdRenders {
 
 impl DragsAndColdRenders {
     fn new(cache_total: u64, preferred_tile: Option<u32>) -> Self {
-        let warm = engine_on(gpu_whose_driver_never_swaps_a_running_shader());
+        let warm = engine_whose_renders_repeat_bit_for_bit();
         warm.set_cache_budget(cache_total);
         if let Some(side) = preferred_tile {
             warm.set_preferred_tile(side);
@@ -1205,7 +1205,7 @@ fn a_drag_that_changes_a_reach_keeps_what_the_reach_does_not_change() {
 #[test]
 fn a_dragged_reach_splits_a_render_into_the_same_tiles_as_a_settled_one() {
     const LARGEST_TILE: u32 = 128;
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     eng.set_preferred_tile(TILE_SMALLER_THAN_THE_PHOTO);
     eng.set_max_tile(LARGEST_TILE);
     let mut rec = add_photo(

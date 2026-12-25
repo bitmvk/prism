@@ -69,18 +69,25 @@ fn tiny_and_odd_sizes_give_the_image_crate_bytes() {
 
 #[test]
 fn images_coded_on_several_threads_give_the_image_crate_bytes() {
-    for size in [
-        Size::new(1021, 763),
-        Size::new(1600, 1067),
-        Size::new(9, 30_001),
-        Size::new(30_001, 9),
-    ] {
-        for quality in QUALITIES {
-            assert_same_file(&noise(size), size, quality, None, None);
-            assert_same_file(&saturated_blocks(size), size, quality, None, None);
-            assert_same_file(&smooth_with_detail_patches(size), size, quality, None, None);
+    type Picture = fn(Size) -> Vec<u8>;
+    const PICTURES: [Picture; 3] = [noise, saturated_blocks, smooth_with_detail_patches];
+    std::thread::scope(|threads| {
+        for size in [
+            Size::new(1021, 763),
+            Size::new(1600, 1067),
+            Size::new(9, 30_001),
+            Size::new(30_001, 9),
+        ] {
+            for picture in PICTURES {
+                threads.spawn(move || {
+                    let rgb = picture(size);
+                    for quality in QUALITIES {
+                        assert_same_file(&rgb, size, quality, None, None);
+                    }
+                });
+            }
         }
-    }
+    });
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use super::*;
 use crate::app_tests::{
-    close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
+    close_panel, element, element_rect, has, idle, open_via, opened, photo_png2, png_of, settle,
+    tap, toast_text, undo_steps,
 };
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
@@ -18,16 +19,6 @@ use prism_core::params::ParamPath;
 use prism_core::render::{Render, Stage, WorkingAt};
 use prism_core::tool::Caller;
 use rune::{FileHandle, Key, KeyEvent, TouchPhase};
-
-fn has_key(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
-
-fn steps(rt: &Rt) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
-}
 
 fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
     let map = mapping(&rt.state, id).unwrap();
@@ -79,7 +70,7 @@ fn expose(rt: &mut Rt, ev: f32) {
 }
 
 #[test]
-fn it_arms_and_disarms() {
+fn the_eyedropper_button_arms_it_and_every_way_out_disarms_it() {
     let mut rt = opened();
     tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
@@ -87,7 +78,7 @@ fn it_arms_and_disarms() {
     let button = crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK);
     let r = element_rect(&rt, &button);
     assert!(r[2] >= 48.0 && r[3] >= 48.0, "a 48 dp touch area: {r:?}");
-    assert!(!has_key(&rt, crate::eyedropper::keys::INPUT));
+    assert!(!has(&rt, crate::eyedropper::keys::INPUT));
     let is_on = |rt: &Rt| armed(&rt.state).is_some();
     tap(&mut rt, &button);
     assert!(is_on(&rt));
@@ -173,7 +164,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     settled(&mut rt);
     assert!(rt.state.zoom().zoom > zoom, "the two fingers zoomed");
     assert!(armed(&rt.state).is_some());
-    assert!(rt.state.session.doc.pending().is_some() && steps(&rt) == 0);
+    assert!(rt.state.session.doc.pending().is_some() && undo_steps(&rt) == 0);
 
     let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
     rt.pointer_down(c.0, c.1);
@@ -193,7 +184,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
         Some(id),
         "the pick committed the pending instance"
     );
-    assert_eq!(steps(&rt), 1);
+    assert_eq!(undo_steps(&rt), 1);
     assert!(armed(&rt.state).is_none(), "one pick per arming");
 
     for _ in 0..2 {
@@ -220,7 +211,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
         );
     });
     settled(&mut rt);
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     tap(
         &mut rt,
         &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK),
@@ -228,7 +219,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     tap_at(&mut rt, outside);
     settled(&mut rt);
     assert!(armed(&rt.state).is_some());
-    assert_eq!(steps(&rt), before);
+    assert_eq!(undo_steps(&rt), before);
 }
 
 #[test]
@@ -245,7 +236,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let want = sample(&rt, Stage::Before(mask), pos);
     rt.update(|s, _| crate::toggle_entry(s, mask));
     settled(&mut rt);
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     tap_at(&mut rt, at);
     settled(&mut rt);
     let color = |rt: &Rt| -> [f32; 3] {
@@ -257,7 +248,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
             .unwrap()
     };
     assert!(close(color(&rt), want), "{:?} vs {want:?}", color(&rt));
-    assert_eq!(steps(&rt), before + 1, "one step");
+    assert_eq!(undo_steps(&rt), before + 1, "one step");
 
     let picked = color(&rt);
     tap_photo(&mut rt, [0.2, 0.2]);
@@ -321,10 +312,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
 }
 
 fn flat(rgb: [u8; 3]) -> Vec<u8> {
-    let img = image::RgbImage::from_pixel(96, 64, image::Rgb(rgb));
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
+    png_of(&image::RgbImage::from_pixel(96, 64, image::Rgb(rgb)))
 }
 
 fn open_flat(rt: &mut Rt, name: &str, rgb: [u8; 3]) {
@@ -386,12 +374,9 @@ fn previewed(rt: &mut Rt) {
 #[test]
 fn a_mask_layer_previews_the_pick_under_the_finger() {
     let big = {
-        let img = image::RgbImage::from_fn(1280, 800, |x, y| {
+        png_of(&image::RgbImage::from_fn(1280, 800, |x, y| {
             image::Rgb([(x * 255 / 1279) as u8, (y * 255 / 799) as u8, 120])
-        });
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
+        }))
     };
     for tool in ["bitmvk.mask.luminance", "bitmvk.mask.color"] {
         let mut rt = opened();
@@ -402,7 +387,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         let id = add_picking(&mut rt, tool);
         settled(&mut rt);
         let params = rt.state.find_instance(id).unwrap().params().clone();
-        let (before, history) = (masks::overlay_rgba(&rt.state).unwrap(), steps(&rt));
+        let (before, history) = (masks::overlay_rgba(&rt.state).unwrap(), undo_steps(&rt));
 
         let (from, to) = (on_photo(&rt, [0.2, 0.2]), on_photo(&rt, [0.9, 0.85]));
         rt.pointer_down(from.0, from.1);
@@ -411,14 +396,14 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         rt.frame(1.0 / 60.0);
         previewed(&mut rt);
         let preview = masks::overlay_rgba(&rt.state).unwrap();
-        assert!(has_key(&rt, crate::masks::keys::MASK_OVERLAY));
+        assert!(has(&rt, crate::masks::keys::MASK_OVERLAY));
         assert!(
             overlay_diff(&preview, &before) > 10.0,
             "{tool}: the preview shows the pick"
         );
         assert_eq!(rt.state.find_instance(id).unwrap().params(), &params);
         assert_eq!(
-            steps(&rt),
+            undo_steps(&rt),
             history,
             "nothing committed while the finger is down"
         );
@@ -431,7 +416,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
             None,
             "the real overlay replaced it"
         );
-        assert_eq!(steps(&rt), history + 1);
+        assert_eq!(undo_steps(&rt), history + 1);
         let committed = masks::overlay_rgba(&rt.state).unwrap();
         assert!(committed.0 > preview.0, "the committed overlay is finer");
         let d = overlay_diff(&preview, &committed);
@@ -489,7 +474,7 @@ fn the_pick_preview_shows_in_place_of_the_overlay() {
     settled(&mut rt);
     let own = masks::overlay_rgba(&rt.state);
     assert!(own.is_some(), "the overlay is on");
-    let history = steps(&rt);
+    let history = undo_steps(&rt);
     let at = on_photo(&rt, [0.9, 0.85]);
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
@@ -498,11 +483,11 @@ fn the_pick_preview_shows_in_place_of_the_overlay() {
         masks::overlay_rgba(&rt.state).is_some(),
         "the preview shows anyway"
     );
-    assert!(has_key(&rt, crate::masks::keys::MASK_OVERLAY));
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY));
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert_eq!(steps(&rt), history + 1, "picked");
+    assert_eq!(undo_steps(&rt), history + 1, "picked");
     assert_eq!(
         masks::preview_rev(&rt.state),
         None,
@@ -608,7 +593,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         let pos = frame_pos(&rt, id, uv);
         tap_photo(&mut rt, uv);
         settled(&mut rt);
-        assert_eq!(steps(&rt), 1, "{name}: Temp and Tint are one step");
+        assert_eq!(undo_steps(&rt), 1, "{name}: Temp and Tint are one step");
         assert_neutral(sample(&rt, Stage::After(id), pos), name);
         let px = rt
             .state
@@ -652,7 +637,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         );
         let rec = rt.state.session.doc.rec().unwrap();
         assert!(
-            rec.stack().is_empty() && steps(&rt) == 0,
+            rec.stack().is_empty() && undo_steps(&rt) == 0,
             "{name}: {:?}",
             rec.stack()
         );
@@ -838,7 +823,7 @@ fn answers_for_what_is_gone_are_dropped() {
     });
     settled(&mut rt);
     assert!(armed(&rt.state).is_none());
-    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty() && steps(&rt) == 0);
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty() && undo_steps(&rt) == 0);
 }
 
 fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
@@ -888,7 +873,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     let shown = |rt: &Rt, key: &str| crate::current_scalar(&rt.state, id, &ParamPath::key(key));
     assert_eq!(shown(&rt, "temperature"), Some(5210.0));
     assert_eq!(shown(&rt, "tint"), Some(12.0));
-    assert!(!has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
+    assert!(!has(&rt, &crate::white_balance::keys::wb_relative(id)));
 
     rt.update(|s, _| {
         set_param(
@@ -919,11 +904,11 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     });
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "Custom at the as-shot pair");
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     rt.update(|s, _| set_param(s, id, param_path!("tint"), 12.0, Progress::Completed));
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "no flip to Custom");
-    assert_eq!(steps(&rt), before, "no edit recorded");
+    assert_eq!(undo_steps(&rt), before, "no edit recorded");
 
     rt.update(|s, _| {
         set_param(
@@ -970,7 +955,7 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
-    assert!(has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
+    assert!(has(&rt, &crate::white_balance::keys::wb_relative(id)));
     let temp = param_path!("temperature").clone();
     assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
     choose_mode(&mut rt, id, "custom");
@@ -990,11 +975,7 @@ fn mid_y(rt: &Rt, key: &str) -> f32 {
 }
 
 fn fill_of(rt: &Rt, key: &str) -> Color {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element `{key}`"))
-        .fill
+    element(rt, key).fill
 }
 
 #[test]
@@ -1021,7 +1002,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     assert!(hit[2] >= 48.0 && hit[3] >= 48.0, "touch area: {hit:?}");
     assert!(hit[0] >= v[0] + v[2], "clear of the value's: {hit:?} {v:?}");
     assert!(
-        !has_key(&rt, &format!("neutral-{}", id.number())),
+        !has(&rt, &format!("neutral-{}", id.number())),
         "no row of its own"
     );
     assert_eq!(

@@ -1,9 +1,10 @@
 use prism_core::RenderScale;
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::edit::{EditRecord, InstanceId, StackEntry};
+use prism_core::io::Cfa;
 use prism_core::render::{Encoded, Render};
+use prism_core::testing::mosaic_texels_source;
 use prism_core::tool::Caller;
-use prism_core::{DeviceLimits, Engine, GpuContext, Primaries, Registry, RenderRequest};
+use prism_core::{DeviceLimits, Engine, GpuContext, Registry, RenderRequest};
 use std::time::Instant;
 
 const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -79,18 +80,11 @@ fn main() {
             })
         })
         .collect();
-    let img = SourceImage::new(
-        SourceId(format!("bench-raw-{w}x{h}")),
-        prism_core::util::hash_bytes(format!("raw{w}x{h}").as_bytes()),
+    let img = mosaic_texels_source(
+        &format!("bench-raw-{w}x{h}"),
         prism_core::Size::new(w, h),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+        Cfa::bayer("RGGB"),
+        data,
     );
     let (_source, mut rec) = eng.add_source(img).unwrap();
     for id in ["bitmvk.tone", "bitmvk.sharpen"] {

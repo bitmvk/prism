@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_tests::{
-    idle, idle_but, keyed_engine_with, open_via, opened, photo_png2, settle, tap, test_tool,
+    element, has, idle_but, open_via, opened_with, settle, tap, test_tool, text_of, undo_steps,
 };
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
@@ -106,13 +106,7 @@ const AUTO: &str = "test.bake_auto";
 const MANUAL: &str = "test.bake_manual";
 
 pub(crate) fn with_tools(defs: Vec<ToolDef>) -> Rt {
-    let mut rt = opened();
-    rt.state.engine.put(keyed_engine_with(defs));
-    let was = rt.state.session.id();
-    open_via(&mut rt, "second.png", photo_png2());
-    settle(&mut rt, "the photo", |s| {
-        s.session.id() != was && s.session.doc.rec().is_some() && idle(s)
-    });
+    let mut rt = opened_with((390.0, 844.0), defs);
     settled(&mut rt);
     rt
 }
@@ -179,22 +173,6 @@ pub(crate) fn frames(rt: &mut Rt, secs: f64) {
     }
 }
 
-fn steps(rt: &Rt) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
-}
-
-fn element(rt: &Rt, key: &str) -> Option<rune::ElementInfo> {
-    (rt.elements().into_iter()).find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
-
-fn text_of(rt: &Rt, key: &str) -> Option<String> {
-    element(rt, key).and_then(|e| e.text)
-}
-
-fn shows(rt: &Rt, key: &str) -> bool {
-    element(rt, key).is_some()
-}
-
 pub(crate) fn open_panel(rt: &mut Rt, tool: &str) {
     crate::open_tool(&mut rt.state, &ToolId::new(tool));
     settled(rt);
@@ -205,18 +183,18 @@ fn an_auto_tool_bakes_when_added_and_after_a_change_without_undo_steps_of_its_ow
     let (def, fx) = rust_tool(AUTO, None);
     assert_eq!(def.bake_mode(), Some(BakeMode::Auto));
     let mut rt = with_tools(vec![def]);
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "baked once added");
     assert_eq!(fx.finished_amounts(), [0.0]);
-    assert_eq!(steps(&rt), before + 1, "the bake joined no step");
+    assert_eq!(undo_steps(&rt), before + 1, "the bake joined no step");
 
     set_amount(&mut rt, id, 0.5, Progress::Completed);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.5), "baked again for the new params");
     assert_eq!(fx.finished_amounts(), [0.0, 0.5]);
-    assert_eq!(steps(&rt), before + 2);
+    assert_eq!(undo_steps(&rt), before + 2);
 
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
     bakes_land(&mut rt);
@@ -346,16 +324,13 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     assert!(rt.state.bakes.failed(id).unwrap().contains("too much"));
     open_panel(&mut rt, AUTO);
     assert_eq!(
-        text_of(&rt, &crate::bakes::keys::bake_note(id)).as_deref(),
-        Some("Couldn't bake")
+        text_of(&rt, &crate::bakes::keys::bake_note(id)),
+        "Couldn't bake"
     );
-    let e = text_of(&rt, &crate::bakes::keys::bake_error(id)).unwrap();
+    let e = text_of(&rt, &crate::bakes::keys::bake_error(id));
     assert!(e.contains("amount 0.95 is too much"), "{e}");
     assert_eq!(
-        element(&rt, &crate::bakes::keys::bake(id))
-            .unwrap()
-            .label
-            .as_deref(),
+        element(&rt, &crate::bakes::keys::bake(id)).label.as_deref(),
         Some("Bake again")
     );
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
@@ -369,7 +344,7 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     assert_eq!(baked(&rt, id), Some(0.25));
     assert!(rt.state.bakes.failed(id).is_none());
     assert!(
-        !shows(&rt, &crate::bakes::keys::bake_status(id)),
+        !has(&rt, &crate::bakes::keys::bake_status(id)),
         "nothing to show"
     );
 }
@@ -409,32 +384,29 @@ fn a_manual_tool_bakes_on_its_button() {
     assert_eq!(baked(&rt, id), None, "rendered with the blob empty");
     open_panel(&mut rt, MANUAL);
     let note = crate::bakes::keys::bake_note(id);
-    assert_eq!(text_of(&rt, &note).as_deref(), Some("Not baked yet"));
+    assert_eq!(text_of(&rt, &note), "Not baked yet");
 
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     fx.hold.store(true, Ordering::SeqCst);
     tap(&mut rt, &crate::bakes::keys::bake(id));
     settle(&mut rt, "the held bake", idle_but(InFlight::Bakes));
-    let progress = text_of(&rt, &crate::bakes::keys::bake_progress_text(id)).unwrap();
+    let progress = text_of(&rt, &crate::bakes::keys::bake_progress_text(id));
     assert_eq!(
         progress, "Baking · timing this device",
         "the first run has no estimate"
     );
-    assert!(shows(&rt, &crate::bakes::keys::bake_cancel(id)));
+    assert!(has(&rt, &crate::bakes::keys::bake_cancel(id)));
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0));
-    assert_eq!(steps(&rt), before + 1, "the bake is its own step");
-    assert!(!shows(&rt, &note), "baked for these params");
+    assert_eq!(undo_steps(&rt), before + 1, "the bake is its own step");
+    assert!(!has(&rt, &note), "baked for these params");
 
     set_amount(&mut rt, id, 0.5, Progress::Completed);
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     settled(&mut rt);
     assert_eq!(fx.finished_amounts(), [0.0], "a change doesn't bake");
-    assert_eq!(
-        text_of(&rt, &note).as_deref(),
-        Some("Settings changed since the last bake")
-    );
+    assert_eq!(text_of(&rt, &note), "Settings changed since the last bake");
 
     fx.hold.store(true, Ordering::SeqCst);
     tap(&mut rt, &crate::bakes::keys::bake(id));
@@ -445,22 +417,16 @@ fn a_manual_tool_bakes_on_its_button() {
     frames(&mut rt, 0.3);
     settled(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "nothing landed");
-    assert_eq!(
-        text_of(&rt, &note).as_deref(),
-        Some("Settings changed since the last bake")
-    );
+    assert_eq!(text_of(&rt, &note), "Settings changed since the last bake");
 
     tap(&mut rt, &crate::bakes::keys::bake(id));
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.5));
-    assert!(!shows(&rt, &note));
+    assert!(!has(&rt, &note));
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
     settled(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0));
-    assert_eq!(
-        text_of(&rt, &note).as_deref(),
-        Some("Settings changed since the last bake")
-    );
+    assert_eq!(text_of(&rt, &note), "Settings changed since the last bake");
 }
 
 #[test]
@@ -493,16 +459,13 @@ fn only_params_the_bake_read_make_it_stale() {
     tap(&mut rt, &crate::bakes::keys::bake(m));
     bakes_land(&mut rt);
     let note = crate::bakes::keys::bake_note(m);
-    assert!(!shows(&rt, &note));
+    assert!(!has(&rt, &note));
     set(&mut rt, m, "gain", 0.5);
     settled(&mut rt);
-    assert!(!shows(&rt, &note), "gain changed nothing the bake reads");
+    assert!(!has(&rt, &note), "gain changed nothing the bake reads");
     set(&mut rt, m, "amount", 0.5);
     settled(&mut rt);
-    assert_eq!(
-        text_of(&rt, &note).as_deref(),
-        Some("Settings changed since the last bake")
-    );
+    assert_eq!(text_of(&rt, &note), "Settings changed since the last bake");
 }
 
 struct Threshold;
@@ -866,8 +829,7 @@ fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
 }
 
 fn a_model_store_with_a_session_kept(name: &str) -> Arc<prism_ml::ModelStore> {
-    let dir = std::env::temp_dir().join(format!("prism-editor-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = prism_core::testing::temp_dir(&format!("editor-{name}"));
     let store = Arc::new(prism_ml::ModelStore::new(&dir));
     let bytes = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

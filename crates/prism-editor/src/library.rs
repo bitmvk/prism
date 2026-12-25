@@ -2049,15 +2049,11 @@ impl Library {
 
     #[cfg(test)]
     pub(crate) fn flush(&self) -> Vec<(WriterJob, Result<Written, String>)> {
-        let mut out = Vec::new();
-        for _ in 0..2000 {
-            out.extend(self.take_written());
-            if !self.writing() {
-                return out;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        panic!("library writes never finished");
+        assert!(
+            self.wait_until_cleaned_up(std::time::Instant::now() + Duration::from_secs(60)),
+            "library writes never finished"
+        );
+        self.take_written()
     }
 }
 
@@ -2150,19 +2146,7 @@ pub(crate) mod tests {
     use super::*;
     use prism_core::edit::SourceRef;
     use prism_core::io::CatalogStore;
-
-    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-library-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use prism_core::testing::temp_dir;
 
     pub(crate) fn pair(uri: &str) -> (String, String) {
         (uri.to_string(), format!("{uri}.jpg"))

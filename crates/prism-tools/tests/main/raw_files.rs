@@ -10,22 +10,13 @@ use prism_core::tool::Caller;
 use prism_core::{Pt, RenderRequest};
 
 #[test]
+#[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
 fn decodes_and_renders_real_raw_files() {
-    let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
-        eprintln!("PRISM_RAW_SAMPLES not set; skipping");
-        return;
-    };
     let out_dir = std::env::var("PRISM_RAW_OUT").ok();
     let store = CatalogStore {
-        dir: std::env::temp_dir().join(format!("prism-raw-{}", std::process::id())),
+        dir: prism_core::testing::temp_dir("raw"),
     };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
-    assert!(!files.is_empty(), "no files in {dir}");
-    for path in files {
+    for path in raw_samples() {
         let eng = engine();
         let t = std::time::Instant::now();
         let (img, rec) = eng
@@ -121,24 +112,15 @@ fn decodes_and_renders_real_raw_files() {
 }
 
 #[test]
+#[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
 fn real_raw_files_have_a_plausible_as_shot_white() {
-    let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
-        eprintln!("PRISM_RAW_SAMPLES not set; skipping");
-        return;
-    };
     let store = CatalogStore {
-        dir: std::env::temp_dir().join(format!("prism-raw-wb-{}", std::process::id())),
+        dir: prism_core::testing::temp_dir("raw-wb"),
     };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
-        .collect();
-    files.sort();
     let in_range = |v: f64, (lo, hi): (f64, f64)| (lo..=hi).contains(&v);
     let mut bad = Vec::new();
     eprintln!("{:<32} {:>8} {:>7}", "file", "temp", "tint");
-    for path in files {
+    for path in raw_samples() {
         let eng = engine();
         let (img, mut rec) = eng
             .open(&PathSource(path.clone()), &store)

@@ -58,9 +58,10 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::super::OncePlaced;
-    use super::super::tests::{pair, record, temp_dir};
+    use super::super::tests::{pair, record};
     use super::*;
     use crate::document::ContentVersion;
+    use prism_core::testing::temp_dir;
 
     #[test]
     fn a_photo_set_aside_comes_back_with_its_edits_even_after_a_restart() {

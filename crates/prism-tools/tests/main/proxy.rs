@@ -110,7 +110,7 @@ fn preview_proxy_matches_direct_develop_within_f16() {
 
 #[test]
 fn interactive_frame_from_finer_proxy_matches_direct_and_reuses_it() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = mosaiced(&eng, "proxy-interactive");
     stack(&eng, &mut rec);
     let req = RenderRequest::full(RenderScale::new(0.25));
@@ -181,7 +181,7 @@ fn sixteen_bit_output_of_an_8_bit_record_survives_a_readback_split_across_tiles(
     const EIGHT_TO_SIXTEEN_BIT_STEP: u16 = 257;
     let req = RenderRequest::full(RenderScale::new(0.5));
     let render_at = |max_tile: u32| {
-        let eng = engine();
+        let eng = engine_whose_renders_repeat_bit_for_bit();
         eng.set_max_tile(max_tile);
         let rec = tiling_record(&eng, "readback-sixteen");
         assert_eq!(rec.output().bit_depth, BitDepth::U8);
@@ -210,7 +210,7 @@ fn sixteen_bit_output_of_an_8_bit_record_survives_a_readback_split_across_tiles(
 
 #[test]
 fn full_scale_is_identical_with_or_without_proxy() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = mosaiced(&eng, "proxy-full");
     stack(&eng, &mut rec);
     let req = RenderRequest::full(RenderScale::SOURCE);
@@ -1208,7 +1208,7 @@ fn four_concurrent_first_renders_of_a_large_source_bin_it_once() {
 
 #[test]
 fn a_developed_render_is_the_base_of_a_full_render_at_the_same_scale_from_the_same_proxy() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = mosaiced(&eng, "developed-shares-the-base");
     let mut bare = rec.clone();
     bare.edit(eng.registry(), |r| r.set_stack(Vec::new()));
@@ -1263,7 +1263,7 @@ fn a_curve_histogram_refresh_reads_the_develop_of_the_one_before() {
             set_field(&mut params, "tone", "exposure", 0.7f32)
         })
     };
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let (mut rec, tone, curve) = photo_with_a_curve(&eng);
     let before_the_edit = input_of_the_curve(&eng, &rec, curve);
     let developed = eng.debug_stats().direct_develops;
@@ -1272,7 +1272,7 @@ fn a_curve_histogram_refresh_reads_the_develop_of_the_one_before() {
     assert_eq!(eng.debug_stats().direct_develops, developed);
     assert_ne!(refreshed, before_the_edit);
 
-    let fresh_eng = engine();
+    let fresh_eng = engine_whose_renders_repeat_bit_for_bit();
     let (mut rec, tone, curve) = photo_with_a_curve(&fresh_eng);
     brighten(&fresh_eng, &mut rec, tone);
     assert!(refreshed == input_of_the_curve(&fresh_eng, &rec, curve));

@@ -3,24 +3,9 @@ use super::*;
 use crate::color::Primaries;
 use crate::geom::Mat3;
 use crate::oklab::OklabLms;
+use crate::testing::raw_samples;
 use rawler::RawImageData;
 use std::path::PathBuf;
-
-const RAW_SAMPLES_DIR: &str = "PRISM_RAW_SAMPLES";
-
-fn raw_samples() -> Vec<PathBuf> {
-    let Ok(dir) = std::env::var(RAW_SAMPLES_DIR) else {
-        eprintln!("{RAW_SAMPLES_DIR} not set; skipping");
-        return Vec::new();
-    };
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_file())
-        .collect();
-    files.sort();
-    files
-}
 
 fn opened(path: &PathBuf) -> Option<ReadRaw> {
     const NO_CAP: u32 = 0;
@@ -29,6 +14,7 @@ fn opened(path: &PathBuf) -> Option<ReadRaw> {
 }
 
 #[test]
+#[ignore = "a report to read, needs raw photos in PRISM_RAW_SAMPLES"]
 fn report_the_limits_of_real_raws() {
     for path in raw_samples() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
@@ -251,6 +237,7 @@ fn scored(case: &Overexposed, seen: &[f32], out: &[f32], gain: f32) -> [Errors; 
 }
 
 #[test]
+#[ignore = "a report to read, needs raw photos in PRISM_RAW_SAMPLES"]
 fn compare_rebuilt_highlights_with_the_light_that_was_clipped() {
     const FEWEST_CELLS: usize = 200;
     let mut totals = vec![<[Errors; COLOURS]>::default(); METHODS.len()];

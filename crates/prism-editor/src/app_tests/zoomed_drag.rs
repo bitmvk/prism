@@ -23,17 +23,17 @@ fn a_checkerboard_of_single_pixels(x: u32, y: u32) -> u8 {
 }
 
 fn desktop_showing(photo: fn(u32, u32) -> u8) -> Runtime<State> {
-    let img = image::RgbImage::from_fn(PHOTO.width, PHOTO.height, |x, y| {
-        image::Rgb([photo(x, y); 3])
-    });
-    let mut png = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png_of(&image::RgbImage::from_fn(
+        PHOTO.width,
+        PHOTO.height,
+        |x, y| image::Rgb([photo(x, y); 3]),
+    ));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
     rt.set_viewport((WINDOW.0 as f32, WINDOW.1 as f32), 1.0);
-    open_via(&mut rt, "photo.png", png.into_inner());
+    open_via(&mut rt, "photo.png", png);
     settle(&mut rt, "the photo", |s| s.has_preview && idle(s));
     rt
 }

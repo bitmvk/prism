@@ -4,8 +4,8 @@ use crate::geometry::{Aspect, ImageSize, StagePt, StageSize};
 use crate::session::view::ViewTransform;
 use crate::stage::{StageGeometry, ZoomView};
 use prism_core::RenderScale;
-use prism_core::edit::SourceId;
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::io::{Cfa, SourceImage};
+use prism_core::testing::mosaic_texels_source;
 use std::time::Instant;
 
 const PHONE_STAGE: StageSize = StageSize::new(390.0, 844.0);
@@ -319,18 +319,11 @@ fn fifty_megapixel_mosaic() -> SourceImage {
             0.05 + 0.7 * ((x as f32 / w as f32) * 0.6 + (y as f32 / h as f32) * 0.4)
         })
         .collect();
-    SourceImage::new(
-        SourceId("bench-50mp-zoom-develop".into()),
-        prism_core::util::hash_bytes(b"bench-50mp-zoom-develop-8192x6144"),
+    mosaic_texels_source(
+        "bench-50mp-zoom-develop",
         prism_core::Size::new(w, h),
-        prism_core::Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+        Cfa::bayer("RGGB"),
+        data,
     )
 }
 

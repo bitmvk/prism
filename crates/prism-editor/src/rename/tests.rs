@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_tests::{
-    assert_clear_of, element_rect, idle, opened, opened_at, settle, tap, toggle_stack,
+    assert_clear_of, element_rect, idle, opened, opened_at, settle, tap, toggle_stack, undo_steps,
 };
 use crate::history::{self, Dir};
 use crate::masks::MaskNames;
@@ -26,10 +26,6 @@ fn mask_name(rt: &Rt, id: InstanceId) -> Option<String> {
 
 fn renaming(rt: &Rt) -> Option<InstanceId> {
     rt.state.rename.of()
-}
-
-fn steps(rt: &Rt) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn shown_text(rt: &Rt, key: &str) -> Option<String> {
@@ -76,10 +72,10 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     open_rename(&mut rt, id);
     assert_eq!(rt.state.rename.typed(), "");
     assert_eq!(rt.state.rename.default_name().unwrap(), "Tone");
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     rename_to(&mut rt, "  Warm look ");
     assert_eq!(name_of(&rt, id).as_deref(), Some("Warm look"), "trimmed");
-    assert_eq!(steps(&rt), before + 1, "one undo step");
+    assert_eq!(undo_steps(&rt), before + 1, "one undo step");
     rt.frame(1.0 / 60.0);
     assert_eq!(
         shown_text(&rt, &crate::rename::keys::rename(id)).as_deref(),
@@ -99,9 +95,9 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
 
     open_rename(&mut rt, id);
     assert_eq!(rt.state.rename.typed(), "Warm look");
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     tap(&mut rt, "rename-ok");
-    assert_eq!(steps(&rt), before);
+    assert_eq!(undo_steps(&rt), before);
 
     open_rename(&mut rt, id);
     rt.update(|s, _| s.rename.type_name("Other"));
@@ -116,13 +112,13 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
         "an unset name is not saved: {json}"
     );
 
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     open_rename(&mut rt, id);
     rename_to(&mut rt, "");
     open_rename(&mut rt, id);
     rename_to(&mut rt, "Tone");
     assert_eq!(name_of(&rt, id), None);
-    assert_eq!(steps(&rt), before, "no undo steps");
+    assert_eq!(undo_steps(&rt), before, "no undo steps");
 
     open_rename(&mut rt, id);
     rename_to(&mut rt, "Warm");
@@ -311,13 +307,13 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     rename_to(&mut rt, "");
     assert_eq!(mask_name(&rt, a), None);
     assert_eq!(rt.state.mask_names().title(a), "Mask 1");
-    let before = steps(&rt);
+    let before = undo_steps(&rt);
     open_rename(&mut rt, a);
     rename_to(&mut rt, "");
     open_rename(&mut rt, a);
     rename_to(&mut rt, "Mask 1");
     assert_eq!(mask_name(&rt, a), None, "its default typed out");
-    assert_eq!(steps(&rt), before);
+    assert_eq!(undo_steps(&rt), before);
 
     tap(&mut rt, &crate::stack_panel::keys::stack_edit(b));
     settled(&mut rt);

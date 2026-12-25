@@ -45,7 +45,11 @@ fn engine_with(def: &ToolDef) -> Engine {
     let mut reg = Registry::new(DeviceLimits::DESKTOP);
     reg.add_tool(def.clone())
         .expect("the two-stage filter registers");
-    KeyedEngine::new(prism_core::testing::gpu(), reg).engine
+    KeyedEngine::new(
+        prism_core::testing::gpu_whose_driver_never_swaps_a_running_shader(),
+        reg,
+    )
+    .engine
 }
 
 fn photo_with_the_filter(eng: &Engine, def: &ToolDef, name: &str) -> (Photo, InstanceId) {

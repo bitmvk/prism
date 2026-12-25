@@ -50,19 +50,6 @@ fn correlation(a: &[f32], b: &[f32]) -> f32 {
     covariance / (relative_spread(a) * relative_spread(b))
 }
 
-fn shrunk(values: &[f32], size: Size, times: u32) -> Vec<f32> {
-    let small = Size::new(size.w / times, size.h / times);
-    (0..small.h)
-        .flat_map(|y| (0..small.w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let block = (0..times * times)
-                .map(|at| (x * times + at % times, y * times + at / times))
-                .map(|(x, y)| values[(y * size.w + x) as usize]);
-            block.sum::<f32>() / (times * times) as f32
-        })
-        .collect()
-}
-
 #[test]
 fn a_smaller_render_shows_the_same_grain_as_the_shrunk_photo() {
     let eng = engine();
@@ -75,7 +62,7 @@ fn a_smaller_render_shows_the_same_grain_as_the_shrunk_photo() {
             &grained(&eng, &params, FIELD, reduced, |_, _| [MIDTONE; 3]),
             1,
         );
-        let expected = shrunk(&full, FIELD, times);
+        let expected = averaged_in_blocks(&full, FIELD, times);
         let strength = relative_spread(&small) / relative_spread(&expected);
         assert!(
             (strength - 1.0).abs() < 0.12,
@@ -96,7 +83,7 @@ fn zooming_in_shows_the_same_crystals_larger() {
         &grained(&eng, &params, FIELD, doubled, |_, _| [MIDTONE; 3]),
         1,
     );
-    let seen_again = shrunk(&large, Size::new(FIELD.w * 2, FIELD.h * 2), 2);
+    let seen_again = averaged_in_blocks(&large, Size::new(FIELD.w * 2, FIELD.h * 2), 2);
     assert!(correlation(&full, &seen_again) > 0.97);
     let strength = relative_spread(&seen_again) / relative_spread(&full);
     assert!((strength - 1.0).abs() < 0.1, "×{strength}");
@@ -253,7 +240,7 @@ fn grain_softens_detail_finer_than_its_crystals_and_keeps_larger_detail() {
 
 #[test]
 fn no_amount_is_the_photo_whatever_the_other_sliders_say() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let scene = detailed_scene(FIELD);
     let plain = {
         let rec = wide_gamut_record(&eng, "grain-none", FIELD, |x, y| {

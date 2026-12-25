@@ -46,7 +46,7 @@ fn a_sharpened_export_is_the_same_in_tiles_as_whole() {
     for depth in [ExportDepth::Eight, ExportDepth::Sixteen] {
         for size in [ExportSize::Original, ExportSize::LongEdge(200)] {
             let exported_in_tiles_up_to = |tile: Option<u32>| {
-                let eng = engine();
+                let eng = engine_whose_renders_repeat_bit_for_bit();
                 if let Some(tile) = tile {
                     eng.set_max_tile(tile);
                 }
@@ -157,7 +157,7 @@ fn output_sharpening_lifts_edges_without_crushing_shadows_or_growing_noise() {
 
 #[test]
 fn a_sharpened_8_bit_export_dithers_a_gradient_instead_of_banding_it() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = wide_gamut_record(&eng, "export-gradient", SIZE, |x, _| {
         [0.2 + 0.004 * x as f32 / SIZE.w as f32; 3]
     });

@@ -7,6 +7,11 @@ use crate::util::{hash_bytes, mix};
 use crate::{Engine, GpuContext, Source};
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub(crate) mod dng;
+
+pub use dng::synthetic_dng;
 
 pub fn gpu() -> GpuContext {
     static GPU: OnceLock<GpuContext> = OnceLock::new();
@@ -178,7 +183,31 @@ impl Gaussian {
 }
 
 pub fn temp_dir(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prism-test-{}-{test}", std::process::id()));
+    static DIRS_MADE: AtomicUsize = AtomicUsize::new(0);
+    let nth = DIRS_MADE.fetch_add(1, Ordering::Relaxed);
+    let process = std::process::id();
+    let dir = std::env::temp_dir().join(format!("prism-test-{process}-{nth}-{test}"));
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            panic!("can't empty {}: {e}", dir.display())
+        }
+        _ => {}
+    }
     std::fs::create_dir_all(&dir).expect("the temp dir is writable");
     dir
+}
+
+pub const RAW_SAMPLES_DIR: &str = "PRISM_RAW_SAMPLES";
+
+pub fn raw_samples() -> Vec<PathBuf> {
+    let dir = std::env::var_os(RAW_SAMPLES_DIR)
+        .unwrap_or_else(|| panic!("set {RAW_SAMPLES_DIR} to a folder of raw photos"));
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|entry| entry.expect("the folder lists its files").path())
+        .filter(|path| path.is_file())
+        .collect();
+    assert!(!files.is_empty(), "no files in {}", dir.display());
+    files.sort();
+    files
 }

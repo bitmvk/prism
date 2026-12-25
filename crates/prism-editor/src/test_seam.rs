@@ -77,6 +77,7 @@ pub(crate) enum At {
     EmbeddedPreviewFinished,
     FullOpenDecodeStarting,
     AnEditFileChanged,
+    AnotherWindowUsesTheMasks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

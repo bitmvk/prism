@@ -1978,7 +1978,7 @@ mod tests {
 
     #[test]
     fn a_diagnostic_log_that_could_not_be_saved_is_not_called_saved() {
-        let dir = crate::library::tests::temp_dir("diag-export");
+        let dir = prism_core::testing::temp_dir("diag-export");
         let mut s = State::new::<crate::app_tests::PhoneTest>();
         share_the_diagnostic_log(&mut s, Some(dir.join("gone").join("diag.log")));
         let said = crate::app_tests::toast_text(&s);

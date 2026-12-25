@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_tests::{
-    element_rect, idle, opened_then_switched_to, settle, tap, texts, toast_text,
+    element_rect, idle, opened_then_switched_to, settle, tap, texts, toast_text, undo_steps,
 };
 use crate::history::Dir;
 use crate::params::Field;
@@ -42,10 +42,6 @@ fn set_exposure(rt: &mut Runtime<State>, id: InstanceId, ev: f32) {
 
 fn exposure_of(rt: &Runtime<State>, id: InstanceId) -> Option<f32> {
     crate::current_scalar(&rt.state, id, exposure())
-}
-
-fn undo_steps(rt: &Runtime<State>) -> usize {
-    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn rec(rt: &Runtime<State>) -> &EditRecord {

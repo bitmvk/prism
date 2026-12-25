@@ -559,15 +559,13 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
 }
 
 fn portrait_opened() -> Runtime<State> {
-    let img = image::RgbImage::from_fn(200, 320, |x, y| {
+    let png = png_of(&image::RgbImage::from_fn(200, 320, |x, y| {
         image::Rgb([(x * 255 / 199) as u8, (y * 255 / 319) as u8, 90])
-    });
-    let mut png = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    }));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    open_via(&mut rt, "portrait.png", png.into_inner());
+    open_via(&mut rt, "portrait.png", png);
     settle(&mut rt, "portrait photo", |s| s.has_preview && idle(s));
     rt
 }
@@ -764,11 +762,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         rt.find(crate::value_entry::keys::VALUE_ENTRY_FIELD)
             .is_some()
     );
-    let range = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::value_entry::keys::VALUE_ENTRY_RANGE))
-        .expect("range text");
+    let range = element(&rt, crate::value_entry::keys::VALUE_ENTRY_RANGE);
     assert_eq!(range.text.as_deref(), Some("-5.00 to +5.00 EV"));
 
     let error = |rt: &Runtime<State>| {
@@ -927,16 +921,4 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     );
     close_panel(&mut rt);
     check(&mut rt, "close", 0.0);
-}
-
-fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
-    let img = eng
-        .export_image(
-            rec,
-            prism_core::ExportDepth::Eight,
-            prism_core::ExportSize::Original,
-            None,
-        )
-        .expect("full-res export");
-    prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }

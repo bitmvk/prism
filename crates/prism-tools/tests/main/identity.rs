@@ -105,7 +105,7 @@ fn tools_that_declare_identity_at_defaults() -> Vec<String> {
 
 #[test]
 fn every_tool_declaring_identity_at_defaults_leaves_the_pixels_at_its_defaults() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let running_every_tool = Render::preview(
         RenderRequest::full(RenderScale::SOURCE),
         prism_core::render::NEVER_STALE,
@@ -160,7 +160,7 @@ fn untouched_tool_does_not_run() {
 
 #[test]
 fn resetting_a_tool_reuses_the_cache_below_it() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = pattern_record(&eng, "reset");
     push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
@@ -250,7 +250,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 
 #[test]
 fn unchanged_entries_are_not_cached_twice() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut plain = pattern_record(&eng, "once");
     push(&eng, &mut plain, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
@@ -267,7 +267,7 @@ fn unchanged_entries_are_not_cached_twice() {
         .unwrap();
     let plain_bytes = eng.cache_bytes();
 
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = pattern_record(&eng, "once");
     push(&eng, &mut rec, "bitmvk.sharpen", |_| {});
     push(&eng, &mut rec, "bitmvk.tone", |p| {
@@ -319,7 +319,7 @@ fn unchanged_entries_are_not_cached_twice() {
 
 #[test]
 fn skipped_filter_halo_does_not_grow_tiles() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     eng.set_max_tile(36);
     let tiles = |name: &str, build: &dyn Fn(&Engine, &mut prism_core::EditRecord)| {
         let mut rec = pattern_record(&eng, name);
@@ -353,7 +353,7 @@ fn skipped_filter_halo_does_not_grow_tiles() {
 
 #[test]
 fn noop_ministack_skips_the_mask_and_mix() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let base = pattern_record(&eng, "mini-base");
     let (base_out, base_stats) = eng
         .render(
@@ -581,7 +581,7 @@ fn skipped_tools_do_not_break_fusion() {
 
 #[test]
 fn skipped_tool_inside_a_ministack_runs_nothing() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let build = |name: &str, with_exposure: bool| {
         let mut rec = pattern_record(&eng, name);
         let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
@@ -637,7 +637,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
 
 #[test]
 fn probes_see_a_skipped_tool_as_a_noop() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = pattern_record(&eng, "probe-skip");
     let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
     let at = prism_core::Pt::new(0.4, 0.3);

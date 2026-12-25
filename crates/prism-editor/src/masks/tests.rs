@@ -1,7 +1,7 @@
 use super::*;
 use crate::app_tests::{
-    element_rect, idle, open_via, opened, opened_at, photo_png2, pull_up, reveal_in_layers, settle,
-    settle_still, tap, toast_text, toggle_stack,
+    element, element_rect, escape, has, idle, long_press, open_via, opened, opened_at, photo_png2,
+    pull_up, reveal_in_layers, settle, settle_still, tap, toast_text, toggle_stack,
 };
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
@@ -10,8 +10,9 @@ use crate::render::PREVIEW_LONG_EDGE;
 use crate::{Change, Progress};
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
+use prism_core::testing::temp_dir;
 use prism_core::tool::Caller;
-use rune::{Key, KeyEvent, Runtime, TouchPhase};
+use rune::{Runtime, TouchPhase};
 
 pub(crate) type Rt = Runtime<State>;
 
@@ -148,17 +149,6 @@ fn open_layers(rt: &mut Rt) {
     assert!(layers_open(&rt.state));
 }
 
-fn has(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
-
-fn escape(rt: &mut Rt) {
-    rt.key(KeyEvent::from(Key::Escape));
-    rt.frame(1.0 / 60.0);
-}
-
 fn steps(s: &State) -> usize {
     s.session.doc.history().len(Dir::Undo)
 }
@@ -196,18 +186,6 @@ pub(crate) fn drag(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) {
         rt.frame(1.0 / 60.0);
     }
     rt.pointer_up(to.0, to.1);
-    rt.frame(1.0 / 60.0);
-}
-
-fn long_press(rt: &mut Rt, key: &str) {
-    rt.frame(0.0);
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
-    rt.touch(1, TouchPhase::Started, x, y, 0.0);
-    for i in 1..=45 {
-        rt.touch(1, TouchPhase::Moved, x, y, i as f64 / 60.0);
-        rt.frame(1.0 / 60.0);
-    }
-    rt.touch(1, TouchPhase::Ended, x, y, 0.8);
     rt.frame(1.0 / 60.0);
 }
 
@@ -664,11 +642,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("bitmvk.tone")));
     tap(&mut rt, "mask-actions");
     assert_eq!(view_of(&rt.state).menu(), Some(original));
-    let menu = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::masks::keys::MASK_MENU) && !e.exiting)
-        .expect("the menu");
+    let menu = element(&rt, crate::masks::keys::MASK_MENU);
     let items: Vec<String> = rt
         .elements()
         .into_iter()
@@ -2522,7 +2496,7 @@ fn another_photo_leaves_mask_mode() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.cloned().unwrap();
-    let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
+    let plain = crate::app_tests::jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -2540,7 +2514,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
+    let masked = crate::app_tests::jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()
@@ -2599,12 +2573,6 @@ fn losing_the_engine_leaves_mask_mode_and_its_history() {
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "reopened", |s| s.has_preview && idle(s));
     add(&mut rt, "bitmvk.mask.radial");
-}
-
-pub(crate) fn temp_app_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("prism-test-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
 }
 
 fn subtracting_second_layer(rt: &mut Rt) -> Vec<InstanceId> {
@@ -2685,13 +2653,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
                 "\u{201c}{name}\u{201d} will act as Add because it becomes the first visible layer."
             )
         );
-        let role = |key: &str| {
-            rt.elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap()
-                .role
-        };
+        let role = |key: &str| element(&rt, key).role;
         assert_eq!(role(crate::masks::keys::FIRST_LAYER_DIALOG), "dialog");
         assert_eq!(role(crate::masks::keys::FIRST_LAYER_DONT_SHOW), "checkbox");
         assert_eq!(role("first-layer-ok"), "button");
@@ -2734,7 +2696,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
 
 #[test]
 fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
-    let dir = temp_app_dir("first-layer-warning");
+    let dir = temp_dir("first-layer-warning");
     let mut rt = opened();
     rt.update(|s, _| s.app_data = crate::app_data::AppData::load(Some(&dir), &s.wake));
     let ids = subtracting_second_layer(&mut rt);
@@ -3152,11 +3114,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
             let (above, below) = (item[1] - rail[1], rail[1] + rail[3] - item[1] - item[3]);
             assert!((above - BAR_PAD).abs() < 0.5, "{size:?}: {above}");
             assert!((above - below).abs() < 1.5, "{size:?}: {above} vs {below}");
-            let drawn = rt
-                .elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some(crate::masks::keys::mask_thumb(id).as_str()))
-                .unwrap();
+            let drawn = element(&rt, &crate::masks::keys::mask_thumb(id));
             assert!(
                 drawn.fill.a > 0.0 && drawn.border_color.is_some(),
                 "filled and ringed"
@@ -3202,11 +3160,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
         rt.frame(1.0 / 60.0);
         rt.frame(1.0);
         let key = crate::masks::keys::mask_current_name(*id);
-        let e = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
-            .expect("the name");
+        let e = element(&rt, &key);
         assert_eq!(e.text.as_deref(), Some(format!("Mask {}", i + 1).as_str()));
         assert!(!e.text_cut, "Mask {} is cut", i + 1);
         until_in_strip(&mut rt, *id);
@@ -3319,7 +3273,7 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.cloned().unwrap();
-    let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
+    let plain = crate::app_tests::jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -3335,11 +3289,11 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
             .get_pixel(160, 105)
             .0
     };
-    let masked = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
+    let masked = crate::app_tests::jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     assert!(px(&masked)[1] > px(&plain)[1] + 30);
     tap(&mut rt, "mask-hide");
     settled(&mut rt);
-    let hidden = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
+    let hidden = crate::app_tests::jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     let (a, b) = (px(&plain), px(&hidden));
     assert!(
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
@@ -3605,8 +3559,8 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
 
 #[test]
 fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    let mut fitting = Vec::new();
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
-        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         for tool in [
             "bitmvk.mask.brush",
             "bitmvk.mask.radial",
@@ -3615,39 +3569,53 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
         ] {
             let mut rt = opened_at(size);
             let id = add(&mut rt, tool);
-            rt.frame(1.0);
-            let fits = crate::app_tests::panel_fits(
-                &rt,
-                &crate::masks::keys::panel_layer(id),
-                &layer_sliders(&rt.state, id),
-                cap,
-            );
-            if size.1 == 844.0 && tool == "bitmvk.mask.linear" {
-                assert!(fits, "{size:?}: {tool}");
+            if layer_panel_fits(&mut rt, id, size) {
+                fitting.push((size.1, tool));
             }
         }
     }
+    assert_eq!(
+        fitting,
+        [
+            (844.0, "bitmvk.mask.radial"),
+            (844.0, "bitmvk.mask.linear"),
+            (640.0, "bitmvk.mask.linear"),
+            (700.0, "bitmvk.mask.linear"),
+        ],
+        "the panels whose rows all show without scrolling"
+    );
 }
 
 #[test]
 fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    let mut fitting = Vec::new();
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
-        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         let mut rt = opened_at(size);
         add(&mut rt, "bitmvk.mask.linear");
         for tool in ["bitmvk.mask.brush", "bitmvk.mask.radial"] {
             let id = add_layer_of(&mut rt, tool);
-            rt.frame(1.0);
             assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
-            crate::app_tests::panel_fits(
-                &rt,
-                &crate::masks::keys::panel_layer(id),
-                &layer_sliders(&rt.state, id),
-                cap,
-            );
+            if layer_panel_fits(&mut rt, id, size) {
+                fitting.push((size.1, tool));
+            }
             adjust(&mut rt);
         }
     }
+    assert_eq!(
+        fitting,
+        [(844.0, "bitmvk.mask.radial")],
+        "the panels whose rows all show without scrolling"
+    );
+}
+
+fn layer_panel_fits(rt: &mut Runtime<State>, id: InstanceId, window: (f32, f32)) -> bool {
+    rt.frame(1.0);
+    crate::app_tests::panel_fits(
+        rt,
+        &crate::masks::keys::panel_layer(id),
+        &layer_sliders(&rt.state, id),
+        (window.1 / 3.0).floor() + crate::TOOL_ROW_H,
+    )
 }
 
 #[test]
@@ -4615,18 +4583,6 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     tap(&mut rt, &crate::masks::keys::mask_layer_edit(gone));
     assert!(has(&rt, "missing-dialog"));
     assert_ne!(rt.state.masks.open_layer(), Some(gone));
-}
-
-fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
-    let img = eng
-        .export_image(
-            rec,
-            prism_core::ExportDepth::Eight,
-            prism_core::ExportSize::Original,
-            None,
-        )
-        .expect("full-res export");
-    prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }
 
 #[test]

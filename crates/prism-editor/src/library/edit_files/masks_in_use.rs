@@ -1,3 +1,4 @@
+use crate::test_seam::{At, reached};
 use prism_core::poison;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -96,7 +97,10 @@ fn lock_if_possible(
             Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
                 return Err(AnotherWindowIsBusy);
             }
-            Err(TryLockError::WouldBlock) => std::thread::sleep(TRIES_THE_LOCK_AGAIN_AFTER),
+            Err(TryLockError::WouldBlock) => {
+                reached(At::AnotherWindowUsesTheMasks);
+                std::thread::sleep(TRIES_THE_LOCK_AGAIN_AFTER);
+            }
         }
     }
 }

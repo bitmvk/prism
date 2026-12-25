@@ -1,5 +1,7 @@
 use super::*;
-use crate::app_tests::{element_rect, idle, open_via, opened, settle, tap, toast_text};
+use crate::app_tests::{
+    element_rect, has, idle, open_via, opened, png_of, settle, tap, toast_text,
+};
 use crate::history::Dir;
 use crate::masks::tests::{Rt, on_photo, settled};
 use crate::readback::OffTheUiThread;
@@ -20,13 +22,13 @@ struct Hsl {
 impl Hsl {
     fn on_a_photo_of(colors: &'static [[u8; 3]]) -> Self {
         let column = 300 / colors.len() as u32;
-        let img = image::RgbImage::from_fn(column * colors.len() as u32, 200, |x, _| {
-            image::Rgb(colors[(x / column) as usize])
-        });
-        let mut png = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png_of(&image::RgbImage::from_fn(
+            column * colors.len() as u32,
+            200,
+            |x, _| image::Rgb(colors[(x / column) as usize]),
+        ));
         let mut rt = opened();
-        open_via(&mut rt, "columns.png", png.into_inner());
+        open_via(&mut rt, "columns.png", png);
         settle(&mut rt, "the photo", |s| {
             s.has_preview && idle(s) && s.session.photo.name == "columns.png"
         });
@@ -78,10 +80,6 @@ impl Hsl {
     fn press(&mut self, key: impl Fn(InstanceId) -> String) {
         tap(&mut self.rt, &key(self.id));
         settled(&mut self.rt);
-    }
-
-    fn shows(&self, key: &str) -> bool {
-        (self.rt.elements().iter()).any(|e| e.key.as_deref() == Some(key) && !e.exiting)
     }
 
     fn colors(&self) -> Vec<PickedColor> {
@@ -205,7 +203,7 @@ fn the_panel_and_the_area_follow_the_finger_before_it_lifts() {
     hsl.read_the_photo();
     assert!(hsl.is_near(&hsl.shown().picks.colors[0], RED_ORANGE));
     assert!(hsl.covers(ON_RED_ORANGE) && !hsl.covers(ON_BLUE));
-    assert!(hsl.shows(eyedropper::keys::LOUPE) && hsl.shows(keys::AREA));
+    assert!(has(&hsl.rt, eyedropper::keys::LOUPE) && has(&hsl.rt, keys::AREA));
     hsl.move_by(from, [to.0 - from.0, to.1 - from.1]);
     hsl.rt.frame(0.2);
     hsl.read_the_photo();
@@ -215,7 +213,7 @@ fn the_panel_and_the_area_follow_the_finger_before_it_lifts() {
     hsl.rt.pointer_up(to.0, to.1);
     settled(&mut hsl.rt);
     assert_eq!(hsl.colors().len(), 1);
-    assert!(!hsl.shows(eyedropper::keys::LOUPE) && hsl.covers(ON_BLUE));
+    assert!(!has(&hsl.rt, eyedropper::keys::LOUPE) && hsl.covers(ON_BLUE));
 }
 
 #[test]
@@ -233,7 +231,7 @@ fn a_cancelled_touch_or_a_grey_changes_nothing_and_keeps_the_eyedropper() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_GREY);
     assert_eq!(toast_text(&hsl.rt.state), "No color here");
-    assert!(hsl.colors().is_empty() && !hsl.shows(&keys::field(hsl.id)));
+    assert!(hsl.colors().is_empty() && !has(&hsl.rt, &keys::field(hsl.id)));
     let steps = hsl.steps();
     let at = on_photo(&hsl.rt, ON_BLUE);
     hsl.rt.pointer_down(at.0, at.1);
@@ -310,7 +308,7 @@ fn there_is_room_for_as_many_colors_as_the_tool_holds() {
     let (id, colors) = (hsl.id, vec![color; list.max_len]);
     hsl.rt.update(move |s, _| store(s, id, &colors));
     settled(&mut hsl.rt);
-    assert!(!hsl.shows(&keys::one_more(hsl.id)));
+    assert!(!has(&hsl.rt, &keys::one_more(hsl.id)));
     hsl.press(|id| keys::swatch(id, 0));
     hsl.touch_again_with_the_eyedropper(ON_RED_ORANGE);
     assert_eq!(hsl.colors().len(), list.max_len);
@@ -325,17 +323,17 @@ fn the_area_shows_for_a_while_or_stays_on_by_its_button() {
     hsl.wait(1.0);
     assert!(hsl.covers(ON_BLUE), "long enough to see it");
     hsl.wait(3.0);
-    assert!(!hsl.shows(keys::AREA), "gone by itself");
+    assert!(!has(&hsl.rt, keys::AREA), "gone by itself");
     hsl.set_the_tolerance(0, 40.0);
     assert!(hsl.covers(ON_BLUE), "a change of the tolerance shows it");
     hsl.drag_the(keys::field, [30.0, 0.0]);
-    assert!(!hsl.shows(keys::AREA), "a change of the color hides it");
+    assert!(!has(&hsl.rt, keys::AREA), "a change of the color hides it");
     hsl.press(keys::show_area);
     hsl.drag_the(keys::field, [-10.0, 0.0]);
     hsl.wait(5.0);
     assert!(hsl.covers(ON_BLUE), "kept on");
     hsl.press(keys::show_area);
-    assert!(!hsl.shows(keys::AREA));
+    assert!(!has(&hsl.rt, keys::AREA));
 }
 
 #[test]
@@ -437,12 +435,12 @@ fn the_picked_colors_show_only_while_the_ninth_button_is_chosen() {
     assert_eq!(on_photo(&hsl.rt, [0.0, 0.0]), before);
     hsl.tap_the_photo(ON_BLUE);
     let id = hsl.id;
-    assert!(hsl.shows(&keys::swatch(id, 0)) && hsl.shows(&keys::field(id)));
-    assert!(hsl.shows(&a_fixed_color) && !hsl.shows_the_sliders());
+    assert!(has(&hsl.rt, &keys::swatch(id, 0)) && has(&hsl.rt, &keys::field(id)));
+    assert!(has(&hsl.rt, &a_fixed_color) && !hsl.shows_the_sliders());
     hsl.press_a_fixed_color();
     assert_eq!(hsl.showing(), Showing::FixedColors);
-    assert!(!hsl.shows(&keys::swatch(id, 0)) && !hsl.shows(&keys::field(id)));
-    assert!(hsl.shows_the_sliders() && !hsl.shows(keys::AREA));
+    assert!(!has(&hsl.rt, &keys::swatch(id, 0)) && !has(&hsl.rt, &keys::field(id)));
+    assert!(hsl.shows_the_sliders() && !has(&hsl.rt, keys::AREA));
 }
 
 #[test]

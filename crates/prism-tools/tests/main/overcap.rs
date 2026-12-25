@@ -159,7 +159,7 @@ fn dng(
 
 fn store(tag: &str) -> CatalogStore {
     CatalogStore {
-        dir: std::env::temp_dir().join(format!("prism-overcap-{tag}-{}", std::process::id())),
+        dir: prism_core::testing::temp_dir(&format!("overcap-{tag}")),
     }
 }
 
@@ -170,7 +170,7 @@ fn png_size(png: &[u8]) -> (u32, u32) {
 }
 
 fn open_dng(tag: &str, max_megapixels: u32, bytes: Arc<Vec<u8>>) -> (Engine, Photo) {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     eng.set_max_megapixels(max_megapixels);
     let src = MemorySource {
         id: SourceId(tag.into()),

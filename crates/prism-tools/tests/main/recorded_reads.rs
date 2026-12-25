@@ -60,9 +60,7 @@ fn counted_as(id: &str, script: &str, calls: &Arc<AtomicU32>) -> ToolDef {
         ("shader.wgsl", KEEPS_THE_IMAGE.as_bytes()),
         ("tool.luau", script.as_bytes()),
     ];
-    let mut def =
-        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
-            .unwrap();
+    let mut def = tool_of_files(&files).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
     counting_probes(def, calls)
 }
@@ -85,9 +83,7 @@ fn counting_probes(mut def: ToolDef, calls: &Arc<AtomicU32>) -> ToolDef {
 fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
     let calls = Arc::new(AtomicU32::new(0));
     let def = counted(&calls);
-    let mut reg = registry();
-    reg.add_tool(def.clone()).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "recorded-reads");
     push(&eng, &mut rec, "test.reads_a_when_b", |_| {});
     let mut probes_after = |set: &[(&str, ParamValue)]| {
@@ -131,9 +127,7 @@ fn dragging_dehaze_reuses_the_haze_probe() {
     let mut def = builtin_variant("bitmvk.presence");
     def.id = prism_core::ToolId::new("test.counted_presence");
     let def = counting_probes(def, &calls);
-    let mut reg = registry();
-    reg.add_tool(def).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let eng = engine_with([def]);
     let mut rec = pattern_record(&eng, "dehaze-drag");
     let id = push(&eng, &mut rec, "test.counted_presence", |p| {
         set_field(p, "presence", "dehaze", 10.0f32)
@@ -187,10 +181,7 @@ fn a_probing_tool_put_where_another_was_runs_its_own_probe() {
 #[test]
 fn a_new_revision_of_a_tool_runs_its_own_probe() {
     let (old_calls, new_calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
-    let mut reg = registry();
-    reg.add_tool(counted_as("test.revised", READS_NOTHING, &old_calls))
-        .unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let eng = engine_with([counted_as("test.revised", READS_NOTHING, &old_calls)]);
     let mut rec = pattern_record(&eng, "probe-revision");
     push(&eng, &mut rec, "test.revised", |_| {});
     render(&eng, &rec);

@@ -196,14 +196,6 @@ fn dehaze_of_a_preview_looks_like_dehaze_of_the_full_photo() {
     }
 }
 
-fn wide_oklch(rgb: [f32; 3]) -> [f32; 3] {
-    oklch(wide_to_srgb(rgb))
-}
-
-fn wide_from_oklch(lch: [f32; 3]) -> [f32; 3] {
-    srgb_to_wide(from_oklch(lch))
-}
-
 fn vibrance_gain(eng: &Engine, lch: [f32; 3], vibrance: f32) -> f32 {
     let before = wide_from_oklch(lch);
     let after = one_pixel(eng, before, ("vibrance", vibrance));

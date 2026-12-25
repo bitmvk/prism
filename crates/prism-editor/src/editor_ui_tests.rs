@@ -1,23 +1,12 @@
 use super::*;
-use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
+use crate::app_tests::{
+    element, element_rect, has, idle, opened, opened_at, settle, tap, toggle_stack,
+};
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
 use crate::geometry::StageSize;
 use crate::masks::tests::{Rt, settled};
 use rune::Pick;
-
-fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element `{key}`"))
-}
-
-fn has(rt: &Rt, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-}
 
 fn photo_state(rt: &Rt) -> (bool, bool, f32, crate::geometry::StagePt, bool) {
     let s = &rt.state;

@@ -9,8 +9,7 @@ struct ToolsRepo(PathBuf);
 
 impl ToolsRepo {
     fn holding(name: &str, files: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir().join(format!("prism-packed-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = prism_core::testing::temp_dir(&format!("packed-{name}"));
         for (file, text) in files {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().expect("a file lies in the repo")).unwrap();
