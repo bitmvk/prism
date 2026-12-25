@@ -445,22 +445,36 @@ impl<'a> Exec<'a> {
         )
     }
 
-    pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
-        let tiles = self.develop_tiles(full, scale)?;
+    fn each_developed_tile(
+        &mut self,
+        tiles: Vec<(Region, Region)>,
+        scale: ReadScale,
+        mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
+    ) -> Result<()> {
         let kept = self.uploads_worth_keeping(&tiles, scale);
-        if let [(tile, sreg)] = tiles[..] {
-            return self.base(tile, sreg, scale, kept);
-        }
-        let whole = self.texture(full.size(), crate::wgsl::WORKING, "base");
         for (tile, sreg) in tiles {
-            let b = self.base(tile, sreg, scale, kept)?;
-            let at = [tile.x - full.x, tile.y - full.y];
-            self.work.copy(&b.img, &whole, at);
-            drop(b);
+            let developed = self.base(tile, sreg, scale, kept)?;
+            sink(self, &developed, tile)?;
+            drop(developed);
             self.submit();
             self.ctx.let_waiting_interactive_renders_go_first();
             self.stop_if_stale()?;
         }
+        Ok(())
+    }
+
+    pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
+        let tiles = self.develop_tiles(full, scale)?;
+        if let [(tile, sreg)] = tiles[..] {
+            let kept = self.uploads_worth_keeping(&tiles, scale);
+            return self.base(tile, sreg, scale, kept);
+        }
+        let whole = self.texture(full.size(), crate::wgsl::WORKING, "base");
+        self.each_developed_tile(tiles, scale, |ex, developed, tile| {
+            let at = [tile.x - full.x, tile.y - full.y];
+            ex.work.copy(&developed.img, &whole, at);
+            Ok(())
+        })?;
         Ok(FramePixels {
             img: whole,
             frame: source_frame(self.pass.src.size),
@@ -470,16 +484,9 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let tiles = self.develop_tiles(full, scale)?;
-        let kept = self.uploads_worth_keeping(&tiles, scale);
-        for (tile, sreg) in tiles {
-            let b = self.base(tile, sreg, scale, kept)?;
-            self.stamp_into(&b, dst, tile)?;
-            drop(b);
-            self.submit();
-            self.ctx.let_waiting_interactive_renders_go_first();
-            self.stop_if_stale()?;
-        }
-        Ok(())
+        self.each_developed_tile(tiles, scale, |ex, developed, tile| {
+            ex.stamp_into(developed, dst, tile)
+        })
     }
 
     pub(super) fn get_or_build_proxy(&mut self) -> Result<Img> {

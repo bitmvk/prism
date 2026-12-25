@@ -567,28 +567,17 @@ impl<'a> Exec<'a> {
         invert: bool,
         input: &FramePixels,
     ) -> Result<Img> {
-        let out = self.texture(mask.size, wgpu::TextureFormat::R32Float, "coverage");
         let combine = match around {
             Some(_) => Combine::Intersect,
             None => Combine::Add,
         };
-        self.internal(
-            MaskCombineParams {
-                mode: combine.code(),
-                density: 1.0,
-                has_layers_before: around.is_some() as u32,
-                invert: invert as u32,
-            },
-            input,
-            self.site_of(input, self.pass.scale),
-            &[
-                Res::Tex(around.unwrap_or(mask)),
-                Res::Tex(mask),
-                Res::Tex(&out),
-            ],
-            out.size,
-        )?;
-        Ok(out)
+        let params = MaskCombineParams {
+            mode: combine.code(),
+            density: 1.0,
+            has_layers_before: around.is_some() as u32,
+            invert: invert as u32,
+        };
+        self.combined(around, mask, params, input)
     }
 
     pub(super) fn run_mask_stack(
