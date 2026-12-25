@@ -719,6 +719,7 @@ mod tests {
         assert_eq!(day_label(DayNumber::of(secs)), "12 March 2026");
         assert_eq!(when_label(secs), "12 Mar 2026, 07:42");
         assert_eq!(exif_secs("0000:00:00 00:00:00"), None);
+        assert_eq!(exif_secs("2026:03:12 25:61:00"), None);
     }
 
     #[test]

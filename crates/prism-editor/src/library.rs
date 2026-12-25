@@ -1710,12 +1710,10 @@ impl Library {
             let Some(a) = read.filter(|a| a.is_finite() && *a > 0.0) else {
                 continue;
             };
-            let held = self.held.photos.contains(&id);
-            let p = &mut self.photos_mut()[at];
-            if p.aspect.is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
-                p.aspect = Some(a);
+            if (self.photos[at].aspect).is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
+                self.photos_mut()[at].aspect = Some(a);
                 aspects_changed = true;
-                placed_aspects_changed |= !held;
+                placed_aspects_changed |= !self.held.photos.contains(&id);
             }
         }
         if placed_aspects_changed || released {

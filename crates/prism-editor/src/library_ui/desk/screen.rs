@@ -1211,14 +1211,6 @@ pub(super) fn status_bar(s: &State, shown: usize) -> El {
         )
 }
 
-pub(super) fn reading_line(key: &str, reading: usize) -> El {
-    let t = tok::theme(true);
-    text(format!("Reading {reading} photo{}…", plural(reading)))
-        .key(key.to_string())
-        .font(SMALL)
-        .color(t.text_secondary)
-}
-
 pub(super) fn empty(s: &State, reading: usize) -> El {
     let t = tok::theme(true);
     if reading > 0 {
@@ -1233,7 +1225,7 @@ pub(super) fn empty(s: &State, reading: usize) -> El {
                     .reading_spinner
                     .spinner("desk-lib-reading-spinner", 152.0),
             )
-            .child(reading_line("desk-lib-reading", reading));
+            .child(reading_line("desk-lib-reading", SMALL, reading));
     }
     col()
         .key(crate::library_ui::keys::DESK_LIB_EMPTY)
@@ -1336,7 +1328,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
             .grow(1.0)
             .min_h(0.0)
             .children((reading > 0).then(|| {
-                reading_line("desk-lib-reading", reading)
+                reading_line("desk-lib-reading", SMALL, reading)
                     .px(GRID_PAD)
                     .py(4.0)
             }))

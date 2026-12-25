@@ -55,7 +55,7 @@ pub(crate) struct AdjustDrag {
 
 #[derive(Default)]
 pub(crate) struct PhotoAdjust {
-    pick: Option<(InstanceId, String)>,
+    pick: Option<(InstanceId, Field)>,
 }
 
 pub(crate) fn active(s: &State) -> bool {
@@ -145,7 +145,7 @@ pub(crate) fn start(s: &mut State) -> bool {
         .pick
         .as_ref()
         .filter(|(pid, _)| *pid == id)
-        .and_then(|(_, p)| sliders.iter().position(|x| x.path.to_string() == *p))
+        .and_then(|(_, p)| sliders.iter().position(|x| x.path == *p))
         .unwrap_or(0);
     let start_value = current_value(s, id, &sliders[picked]);
     s.session.drags.photo = Some(PhotoGesture::Adjust(AdjustDrag {
@@ -244,7 +244,7 @@ pub(crate) fn end(s: &mut State) {
 
 fn finish(s: &mut State, g: AdjustDrag, value: Option<f32>) {
     let slider = &g.sliders[g.active];
-    s.photo_adjust.pick = Some((g.id, slider.path.to_string()));
+    s.photo_adjust.pick = Some((g.id, slider.path.clone()));
     if g.axis == Some(Axis::Value) {
         let v = value.unwrap_or_else(|| current_value(s, g.id, slider));
         set_param(s, g.id, &slider.path, v, Progress::Completed);

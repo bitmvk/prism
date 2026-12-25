@@ -131,12 +131,7 @@ pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
             });
     }
     let mut out: Vec<Album> = by_id.into_values().collect();
-    out.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.id.cmp(&b.id))
-    });
+    out.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone()));
     out
 }
 
@@ -476,7 +471,12 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
         }
     }
     let decode = || -> image::ImageResult<image::DynamicImage> {
-        let scaled = std::panic::catch_unwind(|| scaled_jpeg(&src.bytes, long_edge));
+        let scaled = crate::guard(
+            || Ok(scaled_jpeg(&src.bytes, long_edge)),
+            |why| {
+                eprintln!("prism: the scaled JPEG decoder panicked: {why}");
+            },
+        );
         let (mut img, orientation) = match scaled.ok().flatten() {
             Some(scaled) => scaled,
             None => {

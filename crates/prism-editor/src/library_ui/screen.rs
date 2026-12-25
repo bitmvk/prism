@@ -206,7 +206,11 @@ pub(crate) fn library_view(
                 crate::library_ui::keys::LIBRARY_READING_SPINNER,
                 READING_EMPTY_SPINNER_WIDTH,
             ))
-            .child(reading_line(reading))
+            .child(reading_line(
+                crate::library_ui::keys::LIBRARY_READING,
+                type_::BODY,
+                reading,
+            ))
     } else if shown.photos.is_empty() {
         col()
             .key(crate::library_ui::keys::LIBRARY_EMPTY)
@@ -243,7 +247,11 @@ pub(crate) fn library_view(
                         crate::library_ui::keys::LIBRARY_READING_SPINNER,
                         READING_BANNER_SPINNER_WIDTH,
                     ))
-                    .child(reading_line(reading))
+                    .child(reading_line(
+                        crate::library_ui::keys::LIBRARY_READING,
+                        type_::BODY,
+                        reading,
+                    ))
             }))
     };
     let add = row()
@@ -290,11 +298,11 @@ pub(crate) fn library_view(
     page(area, top_bar(bar), stack).children(confirm_layers(s, avoid))
 }
 
-fn reading_line(reading: usize) -> El {
+pub(super) fn reading_line(key: &str, font: TextStyle, reading: usize) -> El {
     let t = tok::theme(true);
     text(format!("Reading {reading} photo{}…", plural(reading)))
-        .key(crate::library_ui::keys::LIBRARY_READING)
-        .font(type_::BODY)
+        .key(key.to_string())
+        .font(font)
         .color(t.text_secondary)
 }
 
