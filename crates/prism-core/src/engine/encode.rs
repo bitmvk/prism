@@ -179,8 +179,9 @@ impl Engine {
         });
         self.gpu.note_a_pipeline_compiled();
         let e = Arc::new((pipeline, [g0, g1]));
-        self.encoders.lock().insert((encoding, format), e.clone());
-        e
+        (self.encoders.lock().entry((encoding, format)))
+            .or_insert(e)
+            .clone()
     }
 
     pub(crate) fn encode(

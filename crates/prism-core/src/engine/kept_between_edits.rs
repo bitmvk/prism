@@ -1054,6 +1054,21 @@ fn a_stopped_render_asks_no_raw_probe_after_its_stop() {
 }
 
 #[test]
+fn a_unit_built_twice_at_once_is_kept_once() {
+    let edited = Edited::with_tools(&[]);
+    let key = || ShaderUnitKey::Internal(crate::internal::Internal::Resample);
+    let build = || Ok(crate::internal::Internal::Resample.unit());
+    let mut built_meanwhile = None;
+    let built = (edited.eng).unit(key(), || {
+        built_meanwhile = Some(edited.eng.unit(key(), build).unwrap());
+        build()
+    });
+    let kept = edited.eng.unit(key(), build).unwrap();
+    assert!(Arc::ptr_eq(&built_meanwhile.unwrap(), &kept));
+    assert!(Arc::ptr_eq(&built.unwrap(), &kept));
+}
+
+#[test]
 fn a_geometry_step_whose_tool_changed_is_not_shared_by_two_outputs() {
     let shorten = frame_shortening_geometry();
     let mut mirror = shorten.clone();

@@ -270,8 +270,7 @@ impl Engine {
             .filter_map(|id| self.registry().shaders_of(id))
             .collect();
         let u = Arc::new(EngineUnit::new(u));
-        self.units.lock().insert(key, u.clone());
-        Ok(u)
+        Ok(self.units.lock().entry(key).or_insert(u).clone())
     }
 
     pub(crate) fn blob_view(&self, rec: &EditRecord, r: Option<&BlobRef>, hold: &Hold) -> Img {
