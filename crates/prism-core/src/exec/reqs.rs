@@ -129,16 +129,9 @@ impl<'a> Exec<'a> {
     }
 
     fn geometry_back(&self, inst: &Instance, r: Region) -> Result<Region> {
-        if self.res.noop(inst) {
-            return Ok(r);
-        }
-        let def = self.res.tool(inst)?;
         let fin = self.pass.plan.layout.frame_of(inst.id());
         let fout = self.pass.plan.layout.frames_out[&inst.id()];
         let bound = self.padded_px(fin, self.pass.scale);
-        if !def.is_geometry() {
-            return Ok(bound);
-        }
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let inverse_map = self.pass.plan.layout.planned().inverse(inst.id());

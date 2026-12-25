@@ -175,6 +175,7 @@ impl Mat3 {
     }
 }
 
+#[cfg(feature = "test-util")]
 pub fn rotate(p: Pt, degrees: f32, center: Pt) -> Pt {
     let (s, c) = degrees.to_radians().sin_cos();
     let (dx, dy) = (p.x - center.x, p.y - center.y);

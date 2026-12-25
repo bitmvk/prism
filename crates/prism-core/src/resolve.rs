@@ -87,7 +87,7 @@ pub(crate) struct PlanFailure {
     pub failure: crate::error::ToolFailure,
 }
 
-pub struct Resolved<'r> {
+pub(crate) struct Resolved<'r> {
     rec: &'r EditRecord,
     tools: HashMap<InstanceId, ResolvedTool>,
     failed_in_plan: crate::lock::Leaf<HashMap<InstanceId, PlanFailure>>,
@@ -155,7 +155,7 @@ impl<'r> Resolved<'r> {
         resolved
     }
 
-    pub fn record(&self) -> &'r EditRecord {
+    pub(crate) fn record(&self) -> &'r EditRecord {
         self.rec
     }
 

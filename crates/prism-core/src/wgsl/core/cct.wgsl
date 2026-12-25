@@ -34,15 +34,6 @@ fn core_cct_to_xy(kelvin: f32, tint_1e4_duv_toward_magenta: f32) -> vec2f {
 
 fn core_internal_xy_to_xyz(p: vec2f) -> vec3f { return vec3f(p.x / p.y, 1.0, (1.0 - p.x - p.y) / p.y); }
 
-fn core_adapt(rgb: vec3f, from_white: vec2f, to_white: vec2f) -> vec3f {
-    let b = mat3x3f(vec3f(0.8951, -0.7502, 0.0389), vec3f(0.2664, 1.7135, -0.0685), vec3f(-0.1614, 0.0367, 1.0296));
-    let bi = mat3x3f(vec3f(0.9869929, 0.4323053, -0.0085287), vec3f(-0.1470543, 0.5183603, 0.0400428), vec3f(0.1599627, 0.0492912, 0.9684867));
-    let s = b * core_internal_xy_to_xyz(from_white);
-    let d = b * core_internal_xy_to_xyz(to_white);
-    let lms = (b * core_to_xyz(rgb)) * (d / s);
-    return core_from_xyz(bi * lms);
-}
-
 fn core_internal_calibration_mix(knots: array<mat3x3f, 3>, shares: vec2f) -> mat3x3f {
     let warm_to_middle = knots[0] + (knots[1] - knots[0]) * shares.x;
     return warm_to_middle + (knots[2] - warm_to_middle) * shares.y;

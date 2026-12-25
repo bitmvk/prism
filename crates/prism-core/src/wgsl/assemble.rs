@@ -20,7 +20,6 @@ pub enum Bind {
     Texture,
     StorageTex(wgpu::TextureFormat),
     StorageTexReadWrite(wgpu::TextureFormat),
-    StorageRead,
 }
 
 #[derive(Hash)]
@@ -171,7 +170,7 @@ impl Bind {
             Bind::StorageTexReadWrite(f) => {
                 format!("texture_storage_2d<{}, read_write>", wgsl_format(*f))
             }
-            Bind::Uniform | Bind::RingUniform | Bind::StorageRead => {
+            Bind::Uniform | Bind::RingUniform => {
                 panic!("an output group binds textures only, not {self:?}")
             }
         }

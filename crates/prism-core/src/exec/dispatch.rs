@@ -222,7 +222,6 @@ pub(super) fn globals_of_the_photo(src: &SourceImage, working: &WorkingSpace) ->
         origin: [0; 2],
         input_origin: [0; 2],
         render_size: [0; 2],
-        region_size: [0; 2],
         cfa_size,
         source_scale: 0.0,
         probe_len: 0,
@@ -262,7 +261,6 @@ impl<'a> Exec<'a> {
         grid: Size,
         raw_noise: RawNoise,
     ) -> CoreGlobals {
-        let rs = site.region.size();
         let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
         CoreGlobals {
@@ -271,7 +269,6 @@ impl<'a> Exec<'a> {
             origin: site.region.origin(),
             input_origin,
             render_size: [grid.w, grid.h],
-            region_size: [rs.w, rs.h],
             source_scale: site
                 .scale
                 .per_full_res_source_px(self.pass.src.bin_factor()),

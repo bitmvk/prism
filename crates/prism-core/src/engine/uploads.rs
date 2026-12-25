@@ -140,7 +140,7 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EngineId(u64);
+pub(super) struct EngineId(u64);
 
 impl EngineId {
     pub(super) fn next() -> Self {
@@ -173,10 +173,6 @@ impl KeyedEngine {
 }
 
 impl Engine {
-    pub fn id(&self) -> EngineId {
-        self.id
-    }
-
     fn assert_its_key(&self, key: &HostDataKey) {
         assert_eq!(
             key.engine, self.id,

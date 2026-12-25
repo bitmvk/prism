@@ -1550,11 +1550,6 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
             format: *f,
             view_dimension: wgpu::TextureViewDimension::D2,
         },
-        Bind::StorageRead => wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
     };
     wgpu::BindGroupLayoutEntry {
         binding,

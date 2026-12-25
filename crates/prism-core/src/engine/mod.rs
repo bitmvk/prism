@@ -22,8 +22,9 @@ use encode::{Encoder, Encoding};
 pub use encode::{HDR_DISPLAY_FORMAT, display_texture, display_texture_in};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 pub(crate) use units::EngineUnit;
+use uploads::EngineId;
 use uploads::engine_constants;
-pub use uploads::{EngineId, HostDataKey, KeyedEngine};
+pub use uploads::{HostDataKey, KeyedEngine};
 pub use warm::{KeepWarming, PipelinesWarmed};
 
 use crate::cache::{

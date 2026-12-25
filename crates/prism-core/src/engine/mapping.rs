@@ -177,24 +177,16 @@ impl Engine {
                 .into_iter()
                 .skip(shared_prefix_len)
                 .map(|(i, ctx)| {
-                    let def = res.def(i)?;
-                    if !def.callbacks.defines(Hook::Inverse) {
-                        return Ok(None);
-                    }
-                    Ok(Some(MapStep {
-                        def: def.clone(),
+                    Ok(MapStep {
+                        def: res.def(i)?.clone(),
                         params: i.params().clone(),
                         ctx,
-                    }))
+                    })
                 })
-                .collect::<Result<Option<Vec<_>>>>()
+                .collect::<Result<Vec<_>>>()
         };
-        let (Some(undo), Some(redo)) = (
-            steps_above_shared_prefix(&to, to_chain)?,
-            steps_above_shared_prefix(&from, from_chain)?,
-        ) else {
-            return Ok(None);
-        };
+        let undo = steps_above_shared_prefix(&to, to_chain)?;
+        let redo = steps_above_shared_prefix(&from, from_chain)?;
         let (from_frame, to_frame) = (from_layout.final_frame, to_layout.final_frame);
         if undo.is_empty() && redo.is_empty() && from_frame.pt != to_frame.pt {
             return Ok(None);
