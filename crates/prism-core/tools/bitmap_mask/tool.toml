@@ -1,4 +1,4 @@
-package = 7
+package = 8
 id = "core.bitmap_mask"
 version = 1
 name = "Bitmap mask"

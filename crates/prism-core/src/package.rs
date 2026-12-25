@@ -15,7 +15,7 @@ use crate::tool::{
 use serde::Deserialize;
 use std::path::Path;
 
-pub const PACKAGE_FORMAT: u32 = 7;
+pub const PACKAGE_FORMAT: u32 = 8;
 
 const PACKAGE_FORMAT_KEY: &str = "package";
 
