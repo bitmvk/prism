@@ -2895,13 +2895,13 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                     let cause = format!("Render failed: {}", failed.cause);
                     let (grid, version) = (failed.grid, failed.version);
                     let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
-                    if s.session
-                        .rendered
-                        .given_up_tiles
-                        .give_up(failed, drawn, epoch)
-                        == tiles::TellTheCause::FirstTime
-                    {
-                        s.toast_what_happened(cause, ToastKind::Error);
+                    let given_up = &mut s.session.rendered.given_up_tiles;
+                    match given_up.give_up(failed, drawn, epoch) {
+                        tiles::TellTheCause::ItIsOfAnotherDrawnVersion => continue,
+                        tiles::TellTheCause::AlreadyTold => {}
+                        tiles::TellTheCause::FirstTime => {
+                            s.toast_what_happened(cause, ToastKind::Error);
+                        }
                     }
                     s.commit_a_settled_level(grid, version, CommitBy::TilesStagedEarlier);
                 }

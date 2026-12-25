@@ -5671,8 +5671,8 @@ fn a_failed_tile_is_given_up_for_its_drawn_version_and_engine_epoch_and_its_caus
             later,
             epoch
         ),
-        tiles::TellTheCause::FirstTime,
-        "causes are forgotten with the version"
+        tiles::TellTheCause::ItIsOfAnotherDrawnVersion,
+        "a batch that failed for an older version tells nothing"
     );
     assert!(
         !given_up.has_given_up(&slot, later, epoch),
@@ -5708,6 +5708,40 @@ fn tiles_the_zoomed_view_asks_for_that_were_given_up_are_not_stale_work_in_fligh
         let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
         let asked_for = s
             .on_screen_tiles(tiles::TileNamespace::Edited)
+#[test]
+fn a_batch_that_failed_for_an_older_version_leaves_what_the_drawn_one_gave_up_and_told() {
+    let slot = tiles::TileRef {
+        namespace: tiles::TileNamespace::Edited,
+        crop: None,
+        frame_px: ImageSize::new(4000, 3000),
+        level: 2,
+        tx: 0,
+        ty: 0,
+    };
+    let (older, drawn) = (
+        crate::document::DrawnVersion::next(),
+        crate::document::DrawnVersion::next(),
+    );
+    let epoch = crate::state::EngineSlot::default().epoch();
+    let mut given_up = tiles::GivenUpTiles::default();
+    given_up.give_up(
+        failed_batch(older, vec![slot], "out of memory"),
+        drawn,
+        epoch,
+    );
+    assert_eq!(
+        given_up.give_up(
+            failed_batch(drawn, vec![slot], "out of memory"),
+            drawn,
+            epoch
+        ),
+        tiles::TellTheCause::FirstTime,
+        "the older version's failure did not use up the toast of the drawn one"
+    );
+    given_up.give_up(failed_batch(older, vec![], "device lost"), drawn, epoch);
+    assert!(given_up.has_given_up(&slot, drawn, epoch));
+}
+
             .protected
             .into_iter()
             .chain(s.margin_ring_slots())

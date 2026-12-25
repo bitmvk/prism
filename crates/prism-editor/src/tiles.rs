@@ -1032,15 +1032,16 @@ impl GivenUpTiles {
         drawn: DrawnVersion,
         epoch: crate::state::EngineEpoch,
     ) -> TellTheCause {
+        if failed.version != drawn {
+            return TellTheCause::ItIsOfAnotherDrawnVersion;
+        }
         if self.at != Some((drawn, epoch)) {
             *self = Self {
                 at: Some((drawn, epoch)),
                 ..Self::default()
             };
         }
-        if failed.version == drawn {
-            self.tiles.extend(failed.tiles);
-        }
+        self.tiles.extend(failed.tiles);
         match self.causes_told.insert(failed.cause) {
             true => TellTheCause::FirstTime,
             false => TellTheCause::AlreadyTold,
@@ -1142,6 +1143,7 @@ impl MarginRingsLanded {
 pub(crate) enum TellTheCause {
     FirstTime,
     AlreadyTold,
+    ItIsOfAnotherDrawnVersion,
 }
 
 struct RunningBatch {
