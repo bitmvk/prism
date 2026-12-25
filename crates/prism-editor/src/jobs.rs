@@ -152,7 +152,7 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 
     pub(crate) fn queued(&self) -> usize {
-        lock(&self.shared.queue).len()
+        poison::lock(&self.shared.queue).len()
     }
 
     pub(crate) fn take_done(&self) -> Vec<(K, Result<T, String>)> {
