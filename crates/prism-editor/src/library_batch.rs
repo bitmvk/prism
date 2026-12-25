@@ -198,7 +198,6 @@ fn decode(ctx: &Ctx, file: FileRead) -> Result<Open, String> {
         &key,
         &ctx.developed_with.raw_defaults.tools(),
         ctx.platform.as_deref(),
-        Caller::Plan,
         released,
     )?;
     Ok(Open {
@@ -214,7 +213,7 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn SavedEditStore) -> Result<Ope
 }
 
 enum PasteOnto {
-    ARecordKnownWithoutDecoding { key: SourceId, rec: EditRecord },
+    ARecordKnownWithoutDecoding { key: SourceId, rec: Box<EditRecord> },
     AFileThatHasToBeDecoded(FileRead),
 }
 
@@ -226,10 +225,10 @@ fn paste_onto(eng: &Engine, file: FileRead) -> Result<PasteOnto, String> {
         SavedEdits::Nothing => match size_in_the_header_of_a_picture_that_is_never_a_raw(&bytes) {
             Some(size) => {
                 within_the_decode_limit(size?, eng.max_megapixels())?;
-                EditRecord::new(SourceRef {
+                Box::new(EditRecord::new(SourceRef {
                     id: key.clone(),
                     content_hash: prism_core::util::hash_bytes(&bytes),
-                })
+                }))
             }
             None => {
                 return Ok(PasteOnto::AFileThatHasToBeDecoded(FileRead {
@@ -368,7 +367,7 @@ fn paste(
     copied: &Copied,
 ) -> Result<Done, String> {
     let (key, mut rec, decoded) = match paste_onto(&ctx.eng, read(ctx, handle, store)?)? {
-        PasteOnto::ARecordKnownWithoutDecoding { key, rec } => (key, rec, None),
+        PasteOnto::ARecordKnownWithoutDecoding { key, rec } => (key, *rec, None),
         PasteOnto::AFileThatHasToBeDecoded(file) => {
             let o = decode(ctx, file)?;
             (o.key, o.rec, Some(o.source))
@@ -578,7 +577,7 @@ mod tests {
 
     fn known_without_decoding(ctx: &Ctx, file: FileRead) -> Option<EditRecord> {
         match paste_onto(&ctx.eng, file).expect("can be pasted onto") {
-            PasteOnto::ARecordKnownWithoutDecoding { rec, .. } => Some(rec),
+            PasteOnto::ARecordKnownWithoutDecoding { rec, .. } => Some(*rec),
             PasteOnto::AFileThatHasToBeDecoded(_) => None,
         }
     }
@@ -609,10 +608,10 @@ mod tests {
         let ctx = paste_ctx();
         let raw = crate::app_tests::synthetic_dng(64, 48);
         let saved_for = |bytes: &[u8]| {
-            SavedEdits::Admitted(EditRecord::new(SourceRef {
+            SavedEdits::Admitted(Box::new(EditRecord::new(SourceRef {
                 id: content_key(bytes),
                 content_hash: 0,
-            }))
+            })))
         };
         let unsaved = file_of(raw.clone(), SavedEdits::Nothing);
         assert!(known_without_decoding(&ctx, unsaved).is_none());

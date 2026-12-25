@@ -49,26 +49,25 @@ fn the_release_script_stops_with_one_line_when_python_has_no_tomllib() {
         without_tomllib.display(),
         std::env::var("PATH").unwrap()
     );
-    for script in ["build-apk.sh"] {
-        let run = std::process::Command::new("bash")
-            .arg(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../scripts")
-                    .join(script),
-            )
-            .env("PATH", &path)
-            .output()
-            .unwrap();
-        let said = String::from_utf8(run.stderr).unwrap();
-        assert!(!run.status.success(), "{script} stops");
-        assert_eq!(
-            said.lines().collect::<Vec<_>>(),
-            [format!(
-                "{script} needs python3 3.11 or newer (it reads Cargo.toml with tomllib)"
-            )],
-            "{script} says why in one line"
-        );
-        assert!(run.stdout.is_empty(), "{script} did nothing else");
-    }
+    let script = "build-apk.sh";
+    let run = std::process::Command::new("bash")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts")
+                .join(script),
+        )
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(run.stderr).unwrap();
+    assert!(!run.status.success(), "{script} stops");
+    assert_eq!(
+        said.lines().collect::<Vec<_>>(),
+        [format!(
+            "{script} needs python3 3.11 or newer (it reads Cargo.toml with tomllib)"
+        )],
+        "{script} says why in one line"
+    );
+    assert!(run.stdout.is_empty(), "{script} did nothing else");
     let _ = std::fs::remove_dir_all(&without_tomllib);
 }

@@ -433,12 +433,14 @@ impl Curves {
             .fold(DRAWN_ROWS as f32, f32::min) as usize;
         let mut rgba = vec![0u8; DRAWN_COLS * DRAWN_ROWS * 4];
         for (row, line) in rgba
-            .chunks_exact_mut(DRAWN_COLS * 4)
+            .as_chunks_mut::<{ DRAWN_COLS * 4 }>()
+            .0
+            .iter_mut()
             .enumerate()
             .skip(highest)
         {
             let row_top = row as f32;
-            for (col, px) in line.chunks_exact_mut(4).enumerate() {
+            for (col, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let mut covering = 0;
                 let mut on_an_edge = false;
                 for (ch, (_, _, tops)) in painted.iter().enumerate() {

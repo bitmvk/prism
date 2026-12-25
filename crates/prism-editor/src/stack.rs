@@ -31,10 +31,7 @@ pub(crate) fn add_in_the_usual_order(
     rec.insert(place, at, StackEntry::Tool(added))
 }
 
-pub(crate) fn entries_rendered_before<'a>(
-    rec: &'a EditRecord,
-    id: InstanceId,
-) -> Vec<&'a StackEntry> {
+pub(crate) fn entries_rendered_before(rec: &EditRecord, id: InstanceId) -> Vec<&StackEntry> {
     let before = walk_entries(rec.stack(), |n, slot| {
         if n.id() == id {
             ControlFlow::Break(slot.entries_rendered_before())

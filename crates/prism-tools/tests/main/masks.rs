@@ -1851,7 +1851,7 @@ fn a_feather_zero_brush_edge_is_antialiased_over_a_pixel_or_two() {
         (2..=6).contains(&partly),
         "{partly} partly painted rows in {column:?}"
     );
-    assert!(column.iter().any(|v| *v > 0.999) && column.iter().any(|v| *v == 0.0));
+    assert!(column.iter().any(|v| *v > 0.999) && column.contains(&0.0));
 }
 
 fn stroke_beside_the_edge() -> Stroke {

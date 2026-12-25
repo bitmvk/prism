@@ -257,7 +257,7 @@ fn trace(prism: &Prism, incident: Ray, width: f32) -> Vec<Stretch> {
     let faces = prism.clockwise_faces();
     let mut travelling = after_meeting_surface(
         &beam,
-        &vec![entry; SPECTRUM_SLICES + 1],
+        &[entry; SPECTRUM_SLICES + 1],
         0,
         faces[entered_face].outward_normal(),
         beam_length,
@@ -669,23 +669,43 @@ fn draw_marquee_dot(shape: Shape, at: Point, radius: f32, color: Color, lit: boo
     shape.line(at, end, radius * 2.0, LineCap::Round, color)
 }
 
-fn marquee_dots_along_segment(
-    mut shape: Shape,
+struct MarqueeDots {
+    gap: f32,
+    base_radius: f32,
+    phase_offset: usize,
+    max_visible: usize,
+}
+
+struct MarqueeSegment {
     from: Point,
     to: Point,
-    gap: f32,
-    start_idx: usize,
-    start_carry: f32,
-    base_radius: f32,
     fade: Fade,
     color: Color,
-    phase_offset: usize,
-    min_distance_from_start: f32,
-    max_visible_dots: usize,
-) -> (Shape, usize, f32) {
+    first_dot_at_least_at: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NextMarqueeDot {
+    index: usize,
+    distance_into_the_segment: f32,
+}
+
+fn marquee_dots_along_segment(
+    mut shape: Shape,
+    dots: &MarqueeDots,
+    segment: MarqueeSegment,
+    next: NextMarqueeDot,
+) -> (Shape, NextMarqueeDot) {
+    let MarqueeSegment {
+        from,
+        to,
+        fade,
+        color,
+        first_dot_at_least_at,
+    } = segment;
     let length = distance(from, to);
-    if length <= 1e-3 || gap <= 1e-3 {
-        return (shape, start_idx, start_carry);
+    if length <= 1e-3 || dots.gap <= 1e-3 {
+        return (shape, next);
     }
     let inside_scale = match fade {
         Fade::Steady => MARQUEE_INSIDE_RADIUS_SCALE,
@@ -695,19 +715,20 @@ fn marquee_dots_along_segment(
         Fade::Steady => MARQUEE_INSIDE_ALPHA_SCALE,
         Fade::In | Fade::Out => MARQUEE_OUTSIDE_ALPHA_SCALE,
     };
-    let mut d = start_carry;
-    let mut idx = start_idx;
+    let mut d = next.distance_into_the_segment;
+    let mut idx = next.index;
     while d <= length {
-        if d >= min_distance_from_start && idx < max_visible_dots {
+        if d >= first_dot_at_least_at && idx < dots.max_visible {
             let along = (d / length).clamp(0.0, 1.0);
             let at = between(from, to, along);
-            let phase = (idx + MARQUEE_PHASES - (phase_offset % MARQUEE_PHASES)) % MARQUEE_PHASES;
+            let phase =
+                (idx + MARQUEE_PHASES - (dots.phase_offset % MARQUEE_PHASES)) % MARQUEE_PHASES;
             let lit = phase == 0;
             let grow = match fade {
                 Fade::Out => 1.0 + 0.35 * along,
                 Fade::In | Fade::Steady => 1.0,
             };
-            let radius = base_radius
+            let radius = dots.base_radius
                 * inside_scale
                 * grow
                 * if lit {
@@ -726,10 +747,14 @@ fn marquee_dots_along_segment(
                 shape = draw_marquee_dot(shape, at, radius, color.alpha(alpha), lit);
             }
         }
-        d += gap;
+        d += dots.gap;
         idx += 1;
     }
-    (shape, idx, d - length)
+    let next = NextMarqueeDot {
+        index: idx,
+        distance_into_the_segment: d - length,
+    };
+    (shape, next)
 }
 
 fn primary_stretch_of(stretches: &[Stretch], fade: Fade) -> Option<&Stretch> {
@@ -745,52 +770,34 @@ fn photon_marquee_shape(
     step: usize,
     launch_ticks: usize,
 ) -> Shape {
-    let max_visible_dots = launch_ticks.saturating_mul(MARQUEE_LAUNCH_DOTS_PER_TICK);
-    if max_visible_dots == 0 {
-        return Shape::new();
-    }
-    let gap = (width * MARQUEE_DOT_GAP_PER_WIDTH).max(MARQUEE_MIN_DOT_GAP_PX);
-    let base_radius = (width * MARQUEE_DOT_RADIUS_PER_WIDTH).max(MARQUEE_MIN_DOT_RADIUS_PX);
-    let phase_offset = step % MARQUEE_PHASES;
+    let dots = MarqueeDots {
+        gap: (width * MARQUEE_DOT_GAP_PER_WIDTH).max(MARQUEE_MIN_DOT_GAP_PX),
+        base_radius: (width * MARQUEE_DOT_RADIUS_PER_WIDTH).max(MARQUEE_MIN_DOT_RADIUS_PX),
+        phase_offset: step % MARQUEE_PHASES,
+        max_visible: launch_ticks.saturating_mul(MARQUEE_LAUNCH_DOTS_PER_TICK),
+    };
     let mut shape = Shape::new();
-    let mut idx = 0usize;
-    let mut carry = 0.0f32;
-    if let Some(incoming) = primary_stretch_of(stretches, Fade::In) {
-        (shape, idx, carry) = marquee_dots_along_segment(
-            shape,
-            middle(&incoming.from),
-            middle(&incoming.to),
-            gap,
-            idx,
-            carry,
-            base_radius,
-            Fade::In,
-            Color::WHITE,
-            phase_offset,
-            0.0,
-            max_visible_dots,
-        );
+    if dots.max_visible == 0 {
+        return shape;
     }
-    if let Some(inside) = primary_stretch_of(stretches, Fade::Steady) {
-        (shape, idx, carry) = marquee_dots_along_segment(
-            shape,
-            middle(&inside.from),
-            middle(&inside.to),
-            gap,
-            idx,
-            carry,
-            base_radius,
-            Fade::Steady,
-            Color::WHITE,
-            phase_offset,
-            0.0,
-            max_visible_dots,
-        );
+    let mut next = NextMarqueeDot::default();
+    for fade in [Fade::In, Fade::Steady] {
+        let Some(stretch) = primary_stretch_of(stretches, fade) else {
+            continue;
+        };
+        let segment = MarqueeSegment {
+            from: middle(&stretch.from),
+            to: middle(&stretch.to),
+            fade,
+            color: Color::WHITE,
+            first_dot_at_least_at: 0.0,
+        };
+        (shape, next) = marquee_dots_along_segment(shape, &dots, segment, next);
     }
     if let Some(exiting) = primary_stretch_of(stretches, Fade::Out) {
         let rays = exiting.from.len().min(MARQUEE_FAN_RAYS);
         let fan_start_min_sep =
-            base_radius * MARQUEE_ACTIVE_RADIUS_BOOST * MARQUEE_MIN_FAN_SEPARATION_MULT;
+            dots.base_radius * MARQUEE_ACTIVE_RADIUS_BOOST * MARQUEE_MIN_FAN_SEPARATION_MULT;
         let end_spread = if rays >= 2 {
             distance(exiting.to[0], *exiting.to.last().expect("non-empty"))
         } else {
@@ -815,20 +822,14 @@ fn photon_marquee_shape(
             };
             let slice_t = slice_edge(exiting.first_slice_edge + ray_idx);
             let color = dispersed_color(slice_t, 1.0);
-            (shape, _, _) = marquee_dots_along_segment(
-                shape,
-                exiting.from[ray_idx],
-                exiting.to[ray_idx],
-                gap,
-                idx,
-                carry,
-                base_radius,
-                Fade::Out,
+            let segment = MarqueeSegment {
+                from: exiting.from[ray_idx],
+                to: exiting.to[ray_idx],
+                fade: Fade::Out,
                 color,
-                phase_offset,
-                min_d,
-                max_visible_dots,
-            );
+                first_dot_at_least_at: min_d,
+            };
+            (shape, _) = marquee_dots_along_segment(shape, &dots, segment, next);
         }
     }
     shape

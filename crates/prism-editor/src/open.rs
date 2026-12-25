@@ -517,7 +517,7 @@ fn send_the_embedded_preview(file: BytesHandedToTheDecoder, run: &OpenRun) {
 
 pub(crate) enum SavedEdits {
     Nothing,
-    Admitted(EditRecord),
+    Admitted(Box<EditRecord>),
     Refused(String),
 }
 
@@ -531,7 +531,7 @@ impl SavedEdits {
             return Ok(Self::Nothing);
         };
         Ok(match saved.admit(eng) {
-            Ok(rec) => Self::Admitted(rec),
+            Ok(rec) => Self::Admitted(Box::new(rec)),
             Err(why) => Self::Refused(why.to_string()),
         })
     }
@@ -621,17 +621,9 @@ fn open_photo_with_inner(
         None => SavedEdits::read(eng, store, &key)
             .map_err(|e| OpenErr::in_the_engine(e.to_string(), session_id))?,
     };
-    let (size, source, rec, contexts_not_followed) = open_bytes(
-        eng,
-        bytes,
-        saved,
-        &key,
-        raw_tools,
-        platform,
-        Caller::Plan,
-        released,
-    )
-    .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
+    let (size, source, rec, contexts_not_followed) =
+        open_bytes(eng, bytes, saved, &key, raw_tools, platform, released)
+            .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let kind = match &source.image().pixels {
         SourcePixels::Rgb8(pixels) => format!("rgb8(ch={})", pixels.channels),
         SourcePixels::Rgb(_) => "rgb32f".to_string(),
@@ -731,7 +723,6 @@ pub(crate) fn open_bytes(
     key: &SourceId,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
-    caller: Caller,
     _nothing_released_earlier_is_still_held: Released,
 ) -> Result<
     (
@@ -765,7 +756,7 @@ pub(crate) fn open_bytes(
     };
     let saved = match saved {
         SavedEdits::Nothing => None,
-        SavedEdits::Admitted(rec) => Some(rec),
+        SavedEdits::Admitted(rec) => Some(*rec),
         SavedEdits::Refused(why) => return Err(why),
     };
     let size = img.size;
@@ -781,7 +772,7 @@ pub(crate) fn open_bytes(
     let nothing_was_saved = saved.is_none();
     let mut rec = saved.unwrap_or(fresh);
     let contexts_not_followed = match rec.source().id != source.id {
-        true => refit_record_to_other_bytes(eng, caller, &mut rec, source, cfa.as_ref(), raw_tools),
+        true => refit_record_to_other_bytes(eng, &mut rec, source, cfa.as_ref(), raw_tools),
         false => Vec::new(),
     };
     if nothing_was_saved {
@@ -794,7 +785,6 @@ pub(crate) fn open_bytes(
 
 fn refit_record_to_other_bytes(
     eng: &Engine,
-    caller: Caller,
     rec: &mut EditRecord,
     source: SourceRef,
     cfa: Option<&prism_core::io::Cfa>,
@@ -818,7 +808,7 @@ fn refit_record_to_other_bytes(
         }
         crate::follow_context::follow_a_changed_context(
             eng,
-            caller,
+            Caller::Plan,
             rec,
             &crate::follow_context::ContextsSeen::Unknown,
         )
@@ -826,7 +816,7 @@ fn refit_record_to_other_bytes(
 }
 
 fn compact_opaque_rgba(mut rgba: Vec<u8>) -> (Vec<u8>, u8) {
-    if rgba.chunks_exact(4).all(|p| p[3] == u8::MAX) {
+    if rgba.as_chunks::<4>().0.iter().all(|p| p[3] == u8::MAX) {
         let mut dst = 0;
         for src in (0..rgba.len()).step_by(4) {
             rgba[dst] = rgba[src];

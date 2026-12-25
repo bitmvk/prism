@@ -201,7 +201,7 @@ fn blurring_renders_the_same_in_tiles_as_whole() {
     {
         assert_tiles_render_like_the_whole(SIZE, 320, RenderScale::new(scale), |eng| {
             let mut rec = wide_gamut_record(eng, "blur-tiles", SIZE, detailed_scene(SIZE));
-            push(eng, &mut rec, BLUR, |p| p.set("radius", radius as f32));
+            push(eng, &mut rec, BLUR, |p| p.set("radius", radius));
             rec
         });
     }

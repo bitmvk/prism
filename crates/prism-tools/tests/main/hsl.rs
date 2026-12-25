@@ -197,8 +197,7 @@ fn a_hue_slider_moves_its_band_most_of_the_way_to_the_middle_of_the_gap() {
     const REACH: f32 = 0.45;
     const GATE: f32 = 0.15 * 0.15 / (0.15 * 0.15 + 0.03 * 0.03);
     let eng = engine();
-    for band in 0..8 {
-        let hue = BAND_HUES[band];
+    for (band, hue) in BAND_HUES.into_iter().enumerate() {
         let color = wide_from_oklch([0.6, 0.09, hue]);
         for (slider, neighbour) in [(100.0, (band + 1) % 8), (-100.0, (band + 7) % 8)] {
             let edit = only(

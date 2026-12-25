@@ -56,7 +56,7 @@ fn normalized_tensor(
     match spec.layout {
         Layout::Nhwc => for_each_row_band(&mut out, 3 * w, |first_row, band| {
             let start = first_row * w;
-            for (i, rgb) in band.chunks_exact_mut(3).enumerate() {
+            for (i, rgb) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                 rgb.copy_from_slice(&normalized(srgb_at(start + i)));
             }
         }),

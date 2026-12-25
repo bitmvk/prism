@@ -219,6 +219,96 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
     img.size.w as u64 * img.size.h as u64 * bpp as u64
 }
 
+impl<'a> Exec<'a> {
+    pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
+        let limit = self.eng.max_tile() as i32;
+        let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
+        let sharpened_from = |tile: Region| tile.expand(self.output_sharpening_reach());
+        let planned = plan_tiles(
+            out,
+            preferred,
+            limit,
+            TileBound::TextureSize,
+            |tile| self.requirements(sharpened_from(tile)),
+            Reqs::reads,
+        )?;
+        let the_drag_changes_a_reach = self.the_drag_changes_a_reach();
+        planned
+            .into_iter()
+            .map(|(region, exact)| {
+                let longest_side_a_tile_may_read = match exact.reads().longest_side <= preferred {
+                    true => preferred,
+                    false => limit,
+                };
+                let reqs = match the_drag_changes_a_reach {
+                    true => self.requirements_the_next_drag_frame_shares(
+                        sharpened_from(region),
+                        exact,
+                        longest_side_a_tile_may_read,
+                    )?,
+                    false => exact,
+                };
+                Ok(Tile::new(region, reqs))
+            })
+            .collect()
+    }
+
+    pub(super) fn whole_out(&self) -> Region {
+        Engine::out_region(
+            self.pass.out_frame(),
+            self.pass.long_edge,
+            ReadView::whole(self.pass.scale),
+        )
+    }
+
+    pub(crate) fn each_tile(
+        &mut self,
+        out: Region,
+        mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
+    ) -> Result<()> {
+        let tiles = self.tiles(out)?;
+        self.pass.pixels_read_by_this_render =
+            tiles.iter().map(|tile| tile.reqs.reads().pixels).sum();
+        for tile in tiles {
+            let rect = tile.region.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            self.stop_if_stale()?;
+            let rendered = self.run_tile(tile)?;
+            let frame_px = self.sharpened_for_output(rendered)?;
+            sink(self, &frame_px, rect)?;
+            drop(frame_px);
+            self.submit();
+            self.ctx.let_waiting_interactive_renders_go_first();
+            self.stop_if_stale()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_whole(&mut self) -> Result<StoppedFrame> {
+        let out = self.whole_out();
+        let mut stitch = Stitcher::new(out);
+        self.each_tile(out, |ex, frame_px, rect| {
+            let rgba = rgba_f32(frame_px.img.format())?;
+            Ok(stitch.place(
+                &mut ex.work,
+                frame_px.img.texture(),
+                frame_px.origin,
+                rect,
+                rgba,
+            )?)
+        })?;
+        self.work.submit_and_wait_for_its_own_work()?;
+        let (size, data) = stitch.finish();
+        Ok(StoppedFrame {
+            frame: self.pass.out_frame(),
+            size,
+            data,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,95 +631,5 @@ writes = {{ name = "out", format = "rgba32f" }}
                 );
             }
         }
-    }
-}
-
-impl<'a> Exec<'a> {
-    pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
-        let limit = self.eng.max_tile() as i32;
-        let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
-        let sharpened_from = |tile: Region| tile.expand(self.output_sharpening_reach());
-        let planned = plan_tiles(
-            out,
-            preferred,
-            limit,
-            TileBound::TextureSize,
-            |tile| self.requirements(sharpened_from(tile)),
-            Reqs::reads,
-        )?;
-        let the_drag_changes_a_reach = self.the_drag_changes_a_reach();
-        planned
-            .into_iter()
-            .map(|(region, exact)| {
-                let longest_side_a_tile_may_read = match exact.reads().longest_side <= preferred {
-                    true => preferred,
-                    false => limit,
-                };
-                let reqs = match the_drag_changes_a_reach {
-                    true => self.requirements_the_next_drag_frame_shares(
-                        sharpened_from(region),
-                        exact,
-                        longest_side_a_tile_may_read,
-                    )?,
-                    false => exact,
-                };
-                Ok(Tile::new(region, reqs))
-            })
-            .collect()
-    }
-
-    pub(super) fn whole_out(&self) -> Region {
-        Engine::out_region(
-            self.pass.out_frame(),
-            self.pass.long_edge,
-            ReadView::whole(self.pass.scale),
-        )
-    }
-
-    pub(crate) fn each_tile(
-        &mut self,
-        out: Region,
-        mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
-    ) -> Result<()> {
-        let tiles = self.tiles(out)?;
-        self.pass.pixels_read_by_this_render =
-            tiles.iter().map(|tile| tile.reqs.reads().pixels).sum();
-        for tile in tiles {
-            let rect = tile.region.intersect(out);
-            if rect.is_empty() {
-                continue;
-            }
-            self.stop_if_stale()?;
-            let rendered = self.run_tile(tile)?;
-            let frame_px = self.sharpened_for_output(rendered)?;
-            sink(self, &frame_px, rect)?;
-            drop(frame_px);
-            self.submit();
-            self.ctx.let_waiting_interactive_renders_go_first();
-            self.stop_if_stale()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn read_whole(&mut self) -> Result<StoppedFrame> {
-        let out = self.whole_out();
-        let mut stitch = Stitcher::new(out);
-        self.each_tile(out, |ex, frame_px, rect| {
-            let rgba = rgba_f32(frame_px.img.format())?;
-            Ok(stitch.place(
-                &mut ex.work,
-                frame_px.img.texture(),
-                frame_px.origin,
-                rect,
-                rgba,
-            )?)
-        })?;
-        self.work.submit_and_wait_for_its_own_work()?;
-        let (size, data) = stitch.finish();
-        Ok(StoppedFrame {
-            frame: self.pass.out_frame(),
-            size,
-            data,
-        })
     }
 }
