@@ -446,13 +446,7 @@ fn reference_bilinear(
 }
 
 fn srgb8(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    let e = if v <= 0.0031308 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    (e * 255.0).round() / 255.0
+    (srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round() / 255.0
 }
 
 type EdgeRule = fn(i32, u32) -> u32;

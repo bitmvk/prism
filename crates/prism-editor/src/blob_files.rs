@@ -1,4 +1,4 @@
-use crate::library::write_atomic;
+use prism_core::files::{Durability, write_atomic};
 use prism_core::params::BlobRef;
 use prism_core::tool::{Blob, BlobData};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,11 @@ impl BlobFileKind {
     }
 
     pub(crate) fn write(self, dir: &Path, name: &BlobRef, blob: &Blob) -> std::io::Result<()> {
-        write_atomic(&self.file(dir, name), &bytes_of(blob))
+        write_atomic(
+            &self.file(dir, name),
+            &bytes_of(blob),
+            Durability::SyncedToDisk,
+        )
     }
 
     pub(crate) fn read(self, dir: &Path, name: &BlobRef) -> Result<Blob, String> {

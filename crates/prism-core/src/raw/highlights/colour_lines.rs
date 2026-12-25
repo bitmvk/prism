@@ -1,6 +1,6 @@
 use super::inward_fill::{Anchor, Anchors, Field};
 use super::{COLOURS, Cells, LocalLight, share_of_clipped_light};
-use crate::util::fill_rows_in_parallel;
+use crate::parallel::fill_rows_in_parallel;
 
 const SQUARES: usize = COLOURS;
 const PRODUCTS_OF_OTHERS: usize = 2 * COLOURS;

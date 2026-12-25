@@ -658,7 +658,7 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32, spo
         .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
             photo_menu(s, id, at, tx)
         });
-    if is_raw(&p.name) {
+    if is_raw_name(&p.name) {
         c = c.child(
             el().pin(Some(6.0), Some(6.0), None, None)
                 .px(5.0)

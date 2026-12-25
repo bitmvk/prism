@@ -540,11 +540,7 @@ fn pinch_point(s: &State, at: StagePt, frame: Rect, r: Rect) -> Option<Pt> {
     if img.size.is_empty() || !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
-    let p = crate::widgets::local_to_image(at.x, at.y, frame, img);
-    Some(Pt::new(
-        p.x.clamp(r.min.x, r.max.x),
-        p.y.clamp(r.min.y, r.max.y),
-    ))
+    Some(crate::widgets::local_to_image(at.x, at.y, frame, img).clamped_to(r))
 }
 
 fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {

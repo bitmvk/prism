@@ -1,6 +1,7 @@
 use super::{Codec, Metadata, embed_failed, encoder_failed};
 use crate::error::Result;
 use crate::geom::Size;
+use crate::jpeg::{MARKER_BYTES, marker};
 
 mod dct;
 mod entropy;
@@ -14,13 +15,6 @@ const COMPONENTS: usize = 3;
 const COMPONENT_TABLE: [usize; COMPONENTS] = [0, 1, 1];
 const TABLES: usize = 2;
 
-const MARKER_PREFIX: u8 = 0xFF;
-const START_OF_FRAME: u8 = 0xC0;
-const HUFFMAN_TABLES: u8 = 0xC4;
-const END_OF_IMAGE: u8 = 0xD9;
-const START_OF_SCAN: u8 = 0xDA;
-const QUANTISATION_TABLES: u8 = 0xDB;
-const MARKER_LEN: usize = 2;
 const FRAME_HEIGHT_AFTER_MARKER: usize = 5;
 const HUFFMAN_AC_CLASS: u8 = 1;
 const HUFFMAN_CODE_LENGTHS: usize = 16;
@@ -68,7 +62,7 @@ pub(super) fn encode(
     let image = Pixels { rgb, width, height };
     let mut mcu_rows = vec![BitRun::default(); height.div_ceil(BLOCK_SIDE)];
     let samples_per_mcu_row = width * BLOCK_SIDE * RGB_CHANNELS;
-    crate::util::for_each_row_in_parallel(
+    crate::parallel::for_each_row_in_parallel(
         mcu_rows.iter_mut().collect(),
         samples_per_mcu_row,
         |row, run| *run = image.entropy_coded_mcu_row(row, &tables),
@@ -77,7 +71,7 @@ pub(super) fn encode(
     let mut scan = ScanStream::after(bytes, mcu_rows.iter().map(BitRun::byte_len).sum());
     mcu_rows.into_iter().for_each(|run| scan.append(&run));
     let mut file = scan.finish();
-    file.extend_from_slice(&[MARKER_PREFIX, END_OF_IMAGE]);
+    file.extend_from_slice(&[marker::PREFIX, marker::END_OF_IMAGE]);
     Ok(file)
 }
 
@@ -140,22 +134,22 @@ impl Header {
         let bare = image_crate_jpeg(&one_black_pixel, one_by_one, quality, None, None)?;
         let mut tables = [ComponentTables::empty(), ComponentTables::empty()];
         let mut frame_at = None;
-        let mut at = MARKER_LEN;
+        let mut at = MARKER_BYTES;
         let scan_data_at = loop {
-            assert_eq!(bare[at], MARKER_PREFIX, "a segment starts with a marker");
+            assert_eq!(bare[at], marker::PREFIX, "a segment starts with a marker");
             let marker = bare[at + 1];
             let len = usize::from(u16::from_be_bytes([bare[at + 2], bare[at + 3]]));
-            let end = at + MARKER_LEN + len;
-            let payload = &bare[at + MARKER_LEN + 2..end];
+            let end = at + MARKER_BYTES + len;
+            let payload = &bare[at + MARKER_BYTES + 2..end];
             match marker {
-                START_OF_FRAME => frame_at = Some(at),
-                QUANTISATION_TABLES => {
+                marker::BASELINE_FRAME => frame_at = Some(at),
+                marker::QUANTISATION_TABLES => {
                     let table = &mut tables[usize::from(payload[0])].quantisation;
                     for (&natural, &value) in ZIGZAG_TO_NATURAL.iter().zip(&payload[1..]) {
                         table[natural] = value;
                     }
                 }
-                HUFFMAN_TABLES => {
+                marker::HUFFMAN_TABLES => {
                     let (class, destination) = (payload[0] >> 4, payload[0] & 0x0F);
                     let (lengths, symbols) = payload[1..].split_at(HUFFMAN_CODE_LENGTHS);
                     let table = &mut tables[usize::from(destination)];
@@ -166,7 +160,7 @@ impl Header {
                     };
                     *slot = HuffmanTable::canonical(lengths, symbols);
                 }
-                START_OF_SCAN => break end,
+                marker::START_OF_SCAN => break end,
                 _ => {}
             }
             at = end;

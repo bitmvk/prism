@@ -1,8 +1,9 @@
+use crate::random::{GOLDEN_RATIO_64, splitmix64_finalize};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub(crate) mod content_hash;
 pub use content_hash::ContentHash;
-pub(crate) use content_hash::content_hash_of_bytes;
+pub use content_hash::content_hash_of_bytes;
 
 pub fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
@@ -10,68 +11,9 @@ pub fn hash_bytes(b: &[u8]) -> u64 {
     h.finish()
 }
 
-const GOLDEN_RATIO_64: u64 = 0x9e37_79b9_7f4a_7c15;
-
-fn splitmix64_finalize(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 pub fn mix(a: u64, b: u64) -> u64 {
     let spread_a = splitmix64_finalize(a.wrapping_add(GOLDEN_RATIO_64));
     splitmix64_finalize(spread_a ^ b.wrapping_mul(GOLDEN_RATIO_64).rotate_left(29))
-}
-
-const ELEMENTS_WORTH_A_THREAD: usize = 1 << 16;
-
-pub(crate) fn threads_worth_running(rows: usize, elements: usize) -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(elements / ELEMENTS_WORTH_A_THREAD)
-        .clamp(1, rows.max(1))
-}
-
-pub(crate) fn for_each_row_in_parallel<R: Send>(
-    rows: Vec<R>,
-    elements_per_row: usize,
-    visit: impl Fn(usize, R) + Sync,
-) {
-    let threads = threads_worth_running(rows.len(), rows.len() * elements_per_row);
-    if threads == 1 {
-        rows.into_iter()
-            .enumerate()
-            .for_each(|(y, row)| visit(y, row));
-        return;
-    }
-    let rows_per_band = rows.len().div_ceil(threads);
-    let visit = &visit;
-    let mut rows = rows.into_iter().enumerate();
-    std::thread::scope(|s| {
-        loop {
-            let band: Vec<(usize, R)> = rows.by_ref().take(rows_per_band).collect();
-            if band.is_empty() {
-                break;
-            }
-            s.spawn(move || band.into_iter().for_each(|(y, row)| visit(y, row)));
-        }
-    });
-}
-
-pub(crate) fn fill_rows_in_parallel<T: Send>(
-    out: &mut [T],
-    row_len: usize,
-    fill_row: impl Fn(usize, &mut [T]) + Sync,
-) {
-    if out.is_empty() {
-        return;
-    }
-    assert!(
-        row_len > 0 && out.len().is_multiple_of(row_len),
-        "rows of {row_len} tile an output of {} elements",
-        out.len()
-    );
-    for_each_row_in_parallel(out.chunks_mut(row_len).collect(), row_len, fill_row);
 }
 
 pub struct Lru<K, V> {
@@ -264,19 +206,6 @@ fn is_held_outside<V>(value: &std::sync::Arc<V>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn filling_rows_in_parallel_hands_each_row_its_own_index() {
-        for (rows, row_len) in [(0, 3), (1, 1), (7, 3), (300, ELEMENTS_WORTH_A_THREAD / 64)] {
-            let mut out = vec![(usize::MAX, usize::MAX); rows * row_len];
-            fill_rows_in_parallel(&mut out, row_len, |y, row| {
-                row.iter_mut().enumerate().for_each(|(x, o)| *o = (x, y));
-            });
-            for (i, &(x, y)) in out.iter().enumerate() {
-                assert_eq!((x, y), (i % row_len, i / row_len));
-            }
-        }
-    }
 
     #[test]
     fn mixing_depends_on_the_order_of_its_inputs() {

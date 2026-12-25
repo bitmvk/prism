@@ -2,6 +2,8 @@ use crate::jobs::AppWake;
 use crate::settings::Settings;
 use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
+use prism_core::files::{Durability, write_atomic};
+use prism_core::poison;
 use prism_tools::lensfun::{self, Db};
 use rune::prefs::{Prefs, PrefsError};
 use std::collections::HashMap;
@@ -11,6 +13,7 @@ use std::sync::{Arc, Mutex};
 const SETTINGS_FILE: &str = "settings.json";
 const ANDROID_MANIFEST_PACKAGE: &str = "app.prism.editor";
 const LENS_DIR: &str = "lens-profiles";
+const SAVED_WITHOUT_STALLING_THE_UI: Durability = Durability::LeftToTheSystem;
 pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
 const HIDE_FIRST_LAYER_WARNING_KEY: &str = "hide_first_layer_warning";
@@ -161,10 +164,7 @@ impl AppData {
         };
         let wanted = self.kept.clone();
         self.writer.write(SettingsFile::Settings, move || {
-            on_disk
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .write(&wanted)
+            poison::lock(&on_disk).write(&wanted)
         });
     }
 
@@ -219,15 +219,9 @@ impl AppData {
         let profiles = parse(bytes)?;
         let name = file_name(name);
         if let Some(dir) = &self.dir {
-            let lens_dir = dir.join(LENS_DIR);
-            std::fs::create_dir_all(&lens_dir).map_err(|e| format!("can't save it: {e}"))?;
-            let tmp = lens_dir.join(format!(".{name}.tmp"));
-            std::fs::write(&tmp, bytes)
-                .and_then(|()| std::fs::rename(&tmp, lens_dir.join(&name)))
-                .map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    format!("can't save it: {e}")
-                })?;
+            let file = dir.join(LENS_DIR).join(&name);
+            write_atomic(&file, bytes, SAVED_WITHOUT_STALLING_THE_UI)
+                .map_err(|e| format!("can't save it: {e}"))?;
         }
         self.lens_profiles.retain(|f| f.name != name);
         let at = self.lens_profiles.partition_point(|f| f.name < name);

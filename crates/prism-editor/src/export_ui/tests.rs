@@ -310,15 +310,23 @@ fn the_panel_fits_a_320_point_window() {
     }
 }
 
+fn camera_jpeg_with_exif(tiff: &[u8]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let photo = image::RgbImage::from_fn(40, 30, |x, y| {
+        image::Rgb([(x * 7) as u8, (y * 5) as u8, 90])
+    });
+    let mut file = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 90);
+    encoder.set_exif_metadata(tiff.to_vec()).unwrap();
+    encoder.encode_image(&photo).unwrap();
+    file
+}
+
 #[test]
 fn a_jpeg_export_carries_the_originals_exif() {
     let mut rt = opened();
-    let tiff = crate::exif::tests::sample_tiff();
-    crate::app_tests::open_via(
-        &mut rt,
-        "camera.jpg",
-        crate::jpeg::tests::jpeg(40, 30, Some(&tiff)),
-    );
+    let photo = camera_jpeg_with_exif(&crate::exif::tests::sample_tiff());
+    crate::app_tests::open_via(&mut rt, "camera.jpg", photo);
     settle(&mut rt, "the camera JPEG opens", |s| {
         s.session.photo.name == "camera.jpg" && crate::app_tests::idle(s)
     });

@@ -1,6 +1,5 @@
 use crate::{State, ToastKind, history};
 use prism_core::edit::{EditRecord, SnapshotId, UnixSeconds};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const AUTOMATIC_NAME: &str = "Snapshot";
 
@@ -28,8 +27,7 @@ fn next_name(rec: &EditRecord) -> String {
 }
 
 pub(crate) fn now() -> UnixSeconds {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    UnixSeconds(since.map_or(0, |d| d.as_secs().cast_signed()))
+    UnixSeconds(crate::test_seam::wall_clock_secs())
 }
 
 pub(crate) fn take(s: &mut State) {

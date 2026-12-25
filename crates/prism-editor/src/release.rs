@@ -1,3 +1,4 @@
+use prism_core::poison;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
@@ -17,7 +18,7 @@ struct Progress {
 
 impl Progress {
     fn counts(&self) -> MutexGuard<'_, Counts> {
-        self.counts.lock().unwrap_or_else(|p| p.into_inner())
+        poison::lock(&self.counts)
     }
 }
 
@@ -45,11 +46,7 @@ impl EarlierReleases {
             if counts.finished >= self.given_before {
                 return Some(Released(()));
             }
-            counts = self
-                .progress
-                .finished_or_unwanted
-                .wait(counts)
-                .unwrap_or_else(|p| p.into_inner());
+            counts = poison::even_if_poisoned(self.progress.finished_or_unwanted.wait(counts));
         }
         None
     }
@@ -91,15 +88,12 @@ impl ReleasedOffTheUiThread {
     #[cfg(test)]
     pub(crate) fn wait_until_released(&self) {
         let given = self.progress.counts().given;
-        let (_counts, waited) = self
-            .progress
-            .finished_or_unwanted
-            .wait_timeout_while(
+        let (_counts, waited) =
+            poison::even_if_poisoned(self.progress.finished_or_unwanted.wait_timeout_while(
                 self.progress.counts(),
                 std::time::Duration::from_secs(30),
                 |counts| counts.finished < given,
-            )
-            .unwrap_or_else(|p| p.into_inner());
+            ));
         assert!(
             !waited.timed_out(),
             "the worker releases everything it was given"

@@ -162,7 +162,7 @@ fn graded(tones: [WheelVal; TONES], zones: Zones, x: f32) -> Color {
         * ((1.0 - x) / TINT_FADES_OUT_BEFORE_WHITE_OVER).min(1.0);
     let mut out = [DARKEST + (LIGHTEST - DARKEST) * x; 3];
     for (tone, share) in tones.into_iter().zip(zones.shares(x)) {
-        let [r, g, b] = hue_srgb(tone.hue);
+        let [r, g, b] = prism_core::saturated_srgb_at_wheel_hue(tone.hue);
         let luma = 0.3 * r + 0.59 * g + 0.11 * b;
         for (channel, hue) in out.iter_mut().zip([r, g, b]) {
             *channel += ((hue - luma) * tone.sat * TINT * fade + tone.lum * LIGHT) * share;

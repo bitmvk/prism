@@ -1766,6 +1766,7 @@ version = "0.10.199+looks"
 dependencies = [
  "image",
  "jni",
+ "prism-core",
  "prism-editor",
  "prism-lint",
  "rune",
@@ -1822,8 +1823,6 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
- "sha2",
- "twox-hash",
 ]
 
 [[package]]
@@ -1867,7 +1866,6 @@ dependencies = [
  "prism-tools",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
  "ureq",

@@ -1,7 +1,7 @@
 use crate::manifest::{Aspect, InputSpec, Layout};
-use crate::parallel::{for_each_row_band, for_each_row_band_of_planes};
-use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
+use prism_core::color::{Primaries, WorkingSpace, rgb_matrix, srgb_encode};
 use prism_core::geom::Size;
+use prism_core::parallel::{for_each_row_band, for_each_row_in_parallel};
 use prism_core::tool::CpuImage;
 
 pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
@@ -20,7 +20,7 @@ pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Si
     let m = rgb_matrix(&working.primaries, &Primaries::REC709);
     let encoded = |p: &[f32; 4]| -> [f32; 3] {
         let l = m.apply([p[0] as f64, p[1] as f64, p[2] as f64]);
-        l.map(|v| encode_srgb(v.clamp(0.0, 1.0) as f32))
+        l.map(|v| srgb_encode(v.clamp(0.0, 1.0) as f32))
     };
     if image.size == to {
         return normalized_tensor(to, spec, |i| encoded(&image.data[i]));
@@ -63,12 +63,10 @@ fn normalized_tensor(
         Layout::Nchw => {
             let (r, gb) = out.split_at_mut(n);
             let (g, b) = gb.split_at_mut(n);
-            let planes = [r, g, b];
-            for_each_row_band_of_planes(planes, w, |first_row, [r, g, b]| {
-                let start = first_row * w;
-                for (i, ((r, g), b)) in r.iter_mut().zip(g.iter_mut()).zip(b.iter_mut()).enumerate()
-                {
-                    [*r, *g, *b] = normalized(srgb_at(start + i));
+            let rows = (r.chunks_mut(w).zip(g.chunks_mut(w)).zip(b.chunks_mut(w))).collect();
+            for_each_row_in_parallel(rows, 3 * w, |y, ((r, g), b)| {
+                for (i, ((r, g), b)) in r.iter_mut().zip(g).zip(b).enumerate() {
+                    [*r, *g, *b] = normalized(srgb_at(y * w + i));
                 }
             });
         }
@@ -101,14 +99,6 @@ fn center_aligned_bilinear_taps(o: u32, n_from: u32, src_px_per_dst_px: f32) -> 
     let f = p - i as f32;
     let j = (i + 1).min(n_from as usize - 1);
     vec![(i, 1.0 - f), (j, f)]
-}
-
-fn encode_srgb(v: f32) -> f32 {
-    if v <= 0.003_130_8 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    }
 }
 
 type Taps = Vec<(usize, f32)>;

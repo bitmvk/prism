@@ -1,4 +1,5 @@
 use image::{Rgba, RgbaImage};
+use prism_core::color::{srgb_decode, srgb_encode};
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -98,11 +99,7 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 fn linear_from_hex(hex: u32) -> Rgb {
     [16, 8, 0].map(|shift| {
         let encoded = (hex >> shift & 0xff) as f32 / 255.0;
-        if encoded <= 0.04045 {
-            encoded / 12.92
-        } else {
-            ((encoded + 0.055) / 1.055).powf(2.4)
-        }
+        srgb_decode(encoded)
     })
 }
 
@@ -114,11 +111,7 @@ fn tone_mapped_srgb(linear: f32) -> f32 {
     } else {
         TONE_SHOULDER + headroom * (1.0 - (-(x - TONE_SHOULDER) / headroom).exp())
     };
-    if mapped <= 0.0031308 {
-        12.92 * mapped
-    } else {
-        1.055 * mapped.powf(1.0 / 2.4) - 0.055
-    }
+    srgb_encode(mapped)
 }
 
 impl Frame {

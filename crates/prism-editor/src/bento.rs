@@ -1,3 +1,4 @@
+use prism_core::random::{GOLDEN_RATIO_64, SplitMix64};
 use std::sync::OnceLock;
 
 pub(crate) const LIBRARY_SEED: u64 = 0x0050_5249_534d;
@@ -241,25 +242,11 @@ pub(crate) struct Band {
     pub(crate) tiles: Vec<Tile>,
 }
 
-struct Rng(u64);
+const BAND_SEED_OFFSET: u64 = 0x6A09_E667;
 
-impl Rng {
-    fn new(seed: u64, band: u64) -> Self {
-        Self(
-            seed ^ band
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(0x6A09_E667),
-        )
-    }
-
-    fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        (z >> 40) as f32 / (1u64 << 24) as f32
-    }
+fn random_of_band(seed: u64, band: u64) -> SplitMix64 {
+    let band_seed = band.wrapping_mul(GOLDEN_RATIO_64);
+    SplitMix64::seeded(seed ^ band_seed.wrapping_add(BAND_SEED_OFFSET))
 }
 
 fn height_of(root: &Node, aspects: &[f32], width: f32, gutter: f32) -> f32 {
@@ -451,7 +438,7 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
     let mut options = Vec::with_capacity(shapes().len());
     while start < n {
         let end = n - start;
-        let mut rng = Rng::new(seed, laid.len() as u64);
+        let mut rng = random_of_band(seed, laid.len() as u64);
         let last = LastAspects::before(&aspect, end);
         options.clear();
         options.extend(fitting(&last, end, width, l, prev, &mut rects));
@@ -482,7 +469,7 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
             fallback(&aspect, end, width, l)
         } else {
             let total: f32 = options.iter().map(|(s, _)| s.weight).sum();
-            let mut r = rng.next() * total;
+            let mut r = rng.next_unit_f32() * total;
             let mut at = options.len() - 1;
             for (i, (s, _)) in options.iter().enumerate() {
                 if r < s.weight {
@@ -607,10 +594,10 @@ mod tests {
     }
 
     fn mix(n: usize, seed: u64) -> Vec<f32> {
-        let mut rng = Rng::new(seed, 7);
+        let mut rng = random_of_band(seed, 7);
         (0..n)
             .map(|_| {
-                let r = rng.next();
+                let r = rng.next_unit_f32();
                 match (r * 100.0) as u32 {
                     0..=34 => 1.5,
                     35..=54 => 1.0 / 1.5,
@@ -618,8 +605,8 @@ mod tests {
                     70..=79 => 3.0 / 4.0,
                     80..=86 => 1.0,
                     87..=91 => 16.0 / 9.0,
-                    92..=94 => 2.4 + rng.next() * 2.0,
-                    _ => 0.35 + rng.next() * 0.2,
+                    92..=94 => 2.4 + rng.next_unit_f32() * 2.0,
+                    _ => 0.35 + rng.next_unit_f32() * 0.2,
                 }
             })
             .collect()
@@ -834,7 +821,7 @@ mod tests {
         let mut prev = None;
         while start < n {
             let end = n - start;
-            let mut rng = Rng::new(seed, laid.len() as u64);
+            let mut rng = random_of_band(seed, laid.len() as u64);
             let mut options = solving_every_shape(&aspect, end, width, l, prev, false);
             if options.is_empty() {
                 options = solving_every_shape(&aspect, end, width, l, None, false);
@@ -855,7 +842,7 @@ mod tests {
                 fallback(&aspect, end, width, l)
             } else {
                 let total: f32 = options.iter().map(|o| o.0).sum();
-                let mut r = rng.next() * total;
+                let mut r = rng.next_unit_f32() * total;
                 let mut at = options.len() - 1;
                 for (i, o) in options.iter().enumerate() {
                     if r < o.0 {
@@ -881,13 +868,13 @@ mod tests {
     fn rejecting_a_shape_early_chooses_the_bands_that_solving_every_shape_chooses() {
         let l = Limits::default();
         for seed in 0..600u64 {
-            let mut rng = Rng::new(seed, 11);
-            let n = (rng.next() * 120.0) as usize;
-            let width = 200.0 + rng.next() * 1400.0;
+            let mut rng = random_of_band(seed, 11);
+            let n = (rng.next_unit_f32() * 120.0) as usize;
+            let width = 200.0 + rng.next_unit_f32() * 1400.0;
             let aspects: Vec<f32> = match seed % 3 {
                 0 => mix(n, seed),
-                1 => (0..n).map(|_| 0.1 + rng.next() * 9.9).collect(),
-                _ => (0..n).map(|_| 0.3 + rng.next() * 3.0).collect(),
+                1 => (0..n).map(|_| 0.1 + rng.next_unit_f32() * 9.9).collect(),
+                _ => (0..n).map(|_| 0.3 + rng.next_unit_f32() * 3.0).collect(),
             };
             assert_eq!(
                 layout_with(&aspects, width, seed, &l),
@@ -1112,11 +1099,11 @@ mod tests {
         let mut y0 = 0.0;
         for b in &bands {
             for t in &b.tiles {
-                let mut rng = Rng::new(t.index as u64, 3);
+                let mut rng = random_of_band(t.index as u64, 3);
                 let c = [
-                    60 + (rng.next() * 150.0) as u8,
-                    60 + (rng.next() * 150.0) as u8,
-                    60 + (rng.next() * 150.0) as u8,
+                    60 + (rng.next_unit_f32() * 150.0) as u8,
+                    60 + (rng.next_unit_f32() * 150.0) as u8,
+                    60 + (rng.next_unit_f32() * 150.0) as u8,
                 ];
                 let (x1, y1) = ((t.x * scale) as u32, ((y0 + t.y) * scale) as u32);
                 let (x2, y2) = (

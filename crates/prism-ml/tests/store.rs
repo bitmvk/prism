@@ -413,14 +413,13 @@ fn engine_bakes_a_subject_mask_with_the_store() {
 #[test]
 #[ignore]
 fn real_model() {
-    use sha2::Digest;
     let path = std::env::var("PRISM_ML_MODEL").expect("PRISM_ML_MODEL");
     let m: Manifest = serde_json::from_slice(
         &std::fs::read(std::env::var("PRISM_ML_MANIFEST").unwrap()).unwrap(),
     )
     .unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let sha = prism_tools::sha256::sha256_of(&bytes);
     let s = store("real");
     let mut src = bytes.as_slice();
     s.install_from(

@@ -15,6 +15,7 @@ use prism_core::params::{
     ParamSchema, ParamSpec, ParamValue, ParamWrites, Params, PathSeg, RampStop, RangeVal, Stroke,
     StrokePoint, WheelVal,
 };
+use prism_core::poison;
 use prism_core::tool::{
     Ctx, Framing, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue,
     StrokeEvent,
@@ -158,11 +159,11 @@ pub(crate) struct ReadLog(Arc<std::sync::Mutex<Vec<Option<ParamPath>>>>);
 
 impl ReadLog {
     fn note(&self, read: Option<ParamPath>) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(read);
+        poison::lock(&self.0).push(read);
     }
 
     pub(crate) fn reads(&self) -> prism_core::tool::ParamReads {
-        let log = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        let log = std::mem::take(&mut *poison::lock(&self.0));
         match log.into_iter().collect::<Option<Vec<ParamPath>>>() {
             Some(paths) => prism_core::tool::ParamReads::of_paths(paths),
             None => prism_core::tool::ParamReads::Everything,

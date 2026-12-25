@@ -5,6 +5,7 @@ mod values;
 
 pub use bake::{MAX_SIDE, MlFor};
 use prism_core::host::{HostData, LensProfile};
+use prism_core::poison;
 
 use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
@@ -195,16 +196,11 @@ impl Meter {
     }
 
     fn stopped_by(&self, cancel: Option<Arc<AtomicBool>>) {
-        *self.cancel.lock().unwrap_or_else(|e| e.into_inner()) = cancel;
+        *poison::lock(&self.cancel) = cancel;
     }
 
     fn cancelled(&self) -> bool {
-        (self
-            .cancel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref())
-        .is_some_and(|c| c.load(Ordering::Relaxed))
+        (poison::lock(&self.cancel).as_ref()).is_some_and(|c| c.load(Ordering::Relaxed))
     }
 
     fn metered<R>(&self, budget: Steps, stop_after: Duration, f: impl FnOnce() -> R) -> R {
@@ -935,7 +931,7 @@ impl Script {
         log: &values::ReadLog,
         host_reads: &bake::HostReadLog,
     ) -> Result<Vec<(String, Blob)>, String> {
-        let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = poison::lock(&self.bake_vm);
         if slot.is_none() {
             *slot = Some(load(&self.compiled, &self.specs, self.bake_limits)?);
         }
@@ -1106,7 +1102,7 @@ impl Pool {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, PoolState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        poison::lock(&self.state)
     }
 
     fn lease(
@@ -1131,7 +1127,7 @@ impl Pool {
                     return self.load_into(number, load);
                 }
                 Pick::NeverLoaded(number) => return Err(LeaseRefused::NeverLoaded(number)),
-                Pick::Wait => st = self.freed.wait(st).unwrap_or_else(|e| e.into_inner()),
+                Pick::Wait => st = poison::even_if_poisoned(self.freed.wait(st)),
             }
         }
     }

@@ -4,6 +4,7 @@ use crate::jobs::Jobs;
 use crate::session::PendingDropped;
 use crate::{State, ToastKind};
 use installed_tools::InstalledTools;
+use prism_core::files::{Durability, write_atomic};
 use prism_core::package::PackageAge;
 use prism_core::tool::RETIRED_BUILTIN_NAMESPACE;
 use prism_core::{DeviceLimits, Engine, Registry};
@@ -228,15 +229,6 @@ fn led_by_the_default_source(mut kept: Vec<Source>) -> Vec<Source> {
     kept
 }
 
-fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, file)
-}
-
 fn keep(s: &mut State) {
     let Some((file, kept)) = s.sources.kept() else {
         return;
@@ -245,15 +237,13 @@ fn keep(s: &mut State) {
         crate::settings_writer::SettingsFile::ToolSources,
         move || {
             let json = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
-            write_atomically(&file, &json).map_err(|e| e.to_string())
+            write_atomic(&file, &json, Durability::SyncedToDisk).map_err(|e| e.to_string())
         },
     );
 }
 
 pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    crate::test_seam::wall_clock_secs().cast_unsigned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

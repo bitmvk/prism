@@ -874,10 +874,7 @@ fn a_model_store_with_a_session_kept(name: &str) -> Arc<prism_ml::ModelStore> {
             .join("../prism-ml/tests/fixtures/brightness.onnx"),
     )
     .unwrap();
-    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha = prism_tools::sha256::sha256_of(&bytes);
     let manifest: prism_ml::Manifest = serde_json::from_str(
         r#"{"id":"test.subject","name":"Subject","kind":"subject","input":{"name":"input","sizes":[32]},"output":{"activation":"sigmoid"}}"#,
     )

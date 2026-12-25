@@ -15,6 +15,7 @@ use crate::{choose_in_record, report_refusal_of};
 use prism_core::edit::InstanceId;
 use prism_core::host::{MlSettings, ModelId};
 use prism_core::params::ParamValue;
+use prism_core::poison;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
@@ -154,7 +155,7 @@ impl AiMasks {
         if !self.cancels.contains_key(id) {
             return None;
         }
-        let p = self.progress.lock().unwrap_or_else(|p| p.into_inner());
+        let p = poison::lock(&self.progress);
         Some(
             p.get(id)
                 .filter(|(_, total)| *total > 0)
@@ -274,7 +275,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut rune::Tx) -> crate::needs
     }
     for (id, r) in s.ai.downloads.take_done() {
         s.ai.cancels.remove(&id);
-        (s.ai.progress.lock().unwrap_or_else(|p| p.into_inner())).remove(&id);
+        poison::lock(&s.ai.progress).remove(&id);
         match r {
             Ok(Ok(())) => replace_the_installed_models(s),
             Ok(Err(e)) if matches!(e.cause(), prism_ml::MlError::Cancelled) => {}
@@ -329,8 +330,7 @@ fn download(s: &mut State, entry: CatalogEntry) {
         Box::new(move || {
             let last_redrawn_percent = std::sync::atomic::AtomicU64::new(u64::MAX);
             let report = |done: u64, total: u64| {
-                (progress.lock().unwrap_or_else(|p| p.into_inner()))
-                    .insert(key.clone(), (done, total));
+                poison::lock(&progress).insert(key.clone(), (done, total));
                 let percent_or_mib = (done * 100).checked_div(total).unwrap_or(done >> 20);
                 if last_redrawn_percent.swap(percent_or_mib, Ordering::Relaxed) != percent_or_mib {
                     wake.wake();

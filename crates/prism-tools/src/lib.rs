@@ -11,6 +11,7 @@ pub mod catalogue;
 pub mod installed;
 pub mod lensfun;
 pub mod matting;
+pub mod sha256;
 pub mod sources;
 pub use prism_luau as luau;
 

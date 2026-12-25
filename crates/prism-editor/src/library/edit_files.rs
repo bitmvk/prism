@@ -1,4 +1,4 @@
-use super::{remove_unless_gone, sync_dir, write_atomic};
+use super::remove_unless_gone;
 use crate::blob_files::BlobFileKind;
 use crate::test_seam::{At, reached};
 use masks_in_use::MasksInUse;
@@ -6,6 +6,7 @@ use prism_core::edit::{
     EditRecord, FIRST_FORMAT_VERSION, FORMAT_VERSION, RawBlock, SavedRecord, Snapshot, SourceId,
     SourceRef,
 };
+use prism_core::files::{Durability, sync_dir, write_atomic};
 use prism_core::io::{CatalogStore, EditStore, IoError};
 use prism_core::params::BlobRef;
 use prism_core::tool::Blob;
@@ -154,7 +155,7 @@ impl EditFiles {
         let names: Vec<BlobRef> = masks.iter().map(|(name, _)| (*name).clone()).collect();
         let bytes = record_bytes(rec, &names)?;
         if masks.is_empty() {
-            write_atomic(&record, &bytes)?;
+            write_atomic(&record, &bytes, Durability::SyncedToDisk)?;
         } else {
             self.write_with_masks_in_files(&record, &bytes, &masks)?;
         }
@@ -187,7 +188,7 @@ impl EditFiles {
         }
         sync_dir(&masks_dir)?;
         sync_dir(&self.records.dir)?;
-        write_atomic(record, bytes)
+        write_atomic(record, bytes, Durability::SyncedToDisk)
     }
 
     pub(super) fn remove(&self, key: &SourceId) -> std::io::Result<()> {

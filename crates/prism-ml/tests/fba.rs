@@ -85,12 +85,7 @@ fn f16(b: u16) -> f32 {
 }
 
 fn linear(v: u8) -> f32 {
-    let v = v as f32 / 255.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
+    prism_core::color::srgb_decode(f32::from(v) / 255.0)
 }
 
 fn manifest(tile: u32, file: &str) -> Manifest {
@@ -226,10 +221,7 @@ fn fba_files_match_the_pytorch_references() {
         let tile: u32 = file.split('-').nth(1).unwrap().parse().unwrap();
         let path = models().join(format!("{file}.tflite"));
         let bytes = std::fs::read(&path).unwrap();
-        let sha = {
-            use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(&bytes))
-        };
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let dir = std::env::temp_dir().join(format!("prism-fba-{}-{file}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = Arc::new(ModelStore::new(&dir));

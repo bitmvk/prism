@@ -13,6 +13,12 @@ impl Pt {
     pub fn dist(self, o: Pt) -> f32 {
         ((self.x - o.x).powi(2) + (self.y - o.y).powi(2)).sqrt()
     }
+    pub fn clamped_to(self, bounds: Rect) -> Pt {
+        Pt::new(
+            self.x.clamp(bounds.min.x, bounds.max.x),
+            self.y.clamp(bounds.min.y, bounds.max.y),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

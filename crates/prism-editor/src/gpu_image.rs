@@ -1394,6 +1394,7 @@ pub(crate) fn an_engine_for_test_images() -> &'static prism_core::Engine {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use prism_core::color::{srgb_decode, srgb_encode};
 
     const TARGET: (u32, u32) = (64, 32);
     const LEFT_SITE: [f32; 4] = [0.0, 0.0, 16.0, 16.0];
@@ -1944,7 +1945,7 @@ pub(crate) mod tests {
             for (x, light) in [8, 24, 40].into_iter().zip(LIGHTS) {
                 let wanted = match srgb_blend {
                     false => light,
-                    true => 1.055 * light.powf(1.0 / 2.4) - 0.055,
+                    true => srgb_encode(light),
                 };
                 let [red, ..] = target.light_at(x, 8);
                 assert!(
@@ -2002,12 +2003,7 @@ pub(crate) mod tests {
     }
 
     fn decoded(code: u8) -> f32 {
-        let x = code as f32 / 255.0;
-        if x <= 0.04045 {
-            x / 12.92
-        } else {
-            ((x + 0.055) / 1.055).powf(2.4)
-        }
+        srgb_decode(f32::from(code) / 255.0)
     }
 
     #[test]

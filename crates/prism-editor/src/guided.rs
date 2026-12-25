@@ -584,13 +584,6 @@ pub(crate) fn screen_to_output(x: f32, y: f32, img: StageRect, out_frame: Rect) 
     ))
 }
 
-pub(crate) fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
-    Pt::new(
-        p.x.clamp(frame.min.x, frame.max.x),
-        p.y.clamp(frame.min.y, frame.max.y),
-    )
-}
-
 struct GuideMapping {
     tool: Arc<ToolDef>,
     ctx: Ctx,
@@ -613,10 +606,10 @@ impl GuideMapping {
 
     fn back_from_output(&self, s: &State, params: &Params, at: Pt) -> Option<Pt> {
         let inverse = (self.tool.callbacks).inverse(Caller::Gesture, params, &self.ctx, at);
-        Some(clamp_to_frame(
-            s.hook_value(&self.tool, inverse)?,
-            self.ctx.frame,
-        ))
+        Some(
+            s.hook_value(&self.tool, inverse)?
+                .clamped_to(self.ctx.frame),
+        )
     }
 }
 

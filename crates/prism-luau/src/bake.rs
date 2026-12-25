@@ -5,7 +5,11 @@ use prism_core::host::{
     MattingStage, Ml, MlKind, MlMask, MlQuality, MlRequest, MlRun, MlSetting, MlSettingValue,
     MlSettings, ModelId,
 };
+use prism_core::parallel::{
+    fill_rows_in_parallel, for_each_band, for_each_row_band, rows_per_band,
+};
 use prism_core::params::{ParamKind, ParamSpec};
+use prism_core::poison;
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
@@ -250,21 +254,15 @@ pub(crate) struct HostReadLog(Arc<std::sync::Mutex<HostValuesRead>>);
 
 impl HostReadLog {
     fn note(&self, setting: MlSetting, value: MlSettingValue) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note(setting, value);
+        poison::lock(&self.0).note(setting, value);
     }
 
     fn note_ml_run(&self, run: MlRun) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note_ml_run(run);
+        poison::lock(&self.0).note_ml_run(run);
     }
 
     pub(crate) fn reads(&self) -> HostValuesRead {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *poison::lock(&self.0))
     }
 }
 
@@ -678,33 +676,6 @@ fn box_radii(sigma: f64) -> [usize; BOX_BLUR_PASSES] {
     })
 }
 
-const VALUES_WORTH_A_THREAD: usize = 1 << 16;
-
-fn workers_for(values: usize, lines: usize) -> usize {
-    let workers_with_enough_to_do = (values / VALUES_WORTH_A_THREAD).min(lines);
-    if workers_with_enough_to_do <= 1 {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(workers_with_enough_to_do)
-}
-
-fn each_band_on_its_own_thread_unless_there_is_one<T: Send>(
-    bands: Vec<T>,
-    work: impl Fn(T) + Sync,
-) {
-    match <[T; 1]>::try_from(bands) {
-        Ok([only_band]) => work(only_band),
-        Err(bands) => std::thread::scope(|scope| {
-            let work = &work;
-            for band in bands {
-                scope.spawn(move || work(band));
-            }
-        }),
-    }
-}
-
 #[derive(Clone, Copy)]
 enum WindowFilter {
     Mean { radius: usize },
@@ -840,10 +811,7 @@ fn filter_rows_then_columns(data: &mut [f32], size: Size, ch: usize, filter: Win
 }
 
 fn filter_along_rows(data: &mut [f32], row_len: usize, ch: usize, filter: WindowFilter) {
-    let rows = data.len() / row_len;
-    let rows_per_band = rows.div_ceil(workers_for(data.len(), rows));
-    let bands = data.chunks_mut(rows_per_band * row_len).collect();
-    each_band_on_its_own_thread_unless_there_is_one(bands, |band: &mut [f32]| {
+    for_each_row_band(data, row_len, |_, band| {
         let mut scratch = WindowScratch::default();
         let mut unfiltered = vec![0.0; row_len];
         for row in band.chunks_mut(row_len) {
@@ -856,7 +824,7 @@ fn filter_along_rows(data: &mut [f32], row_len: usize, ch: usize, filter: Window
 const VALUES_OF_COLUMNS_FILTERED_TOGETHER: usize = 1 << 16;
 
 fn filter_along_columns(data: &mut [f32], row_len: usize, rows: usize, filter: WindowFilter) {
-    let columns_per_band = row_len.div_ceil(workers_for(data.len(), row_len));
+    let columns_per_band = rows_per_band(row_len, data.len());
     let mut bands: Vec<Vec<&mut [f32]>> = Vec::new();
     for row in data.chunks_mut(row_len) {
         for (band, columns_of_the_row) in row.chunks_mut(columns_per_band).enumerate() {
@@ -866,7 +834,7 @@ fn filter_along_columns(data: &mut [f32], row_len: usize, rows: usize, filter: W
             bands[band].push(columns_of_the_row);
         }
     }
-    each_band_on_its_own_thread_unless_there_is_one(bands, |mut band: Vec<&mut [f32]>| {
+    for_each_band(bands, |mut band: Vec<&mut [f32]>| {
         let columns = band
             .first()
             .map_or(0, |columns_of_a_row| columns_of_a_row.len());
@@ -926,28 +894,18 @@ fn resample(data: &[f32], size: Size, ch: usize, to: Size) -> Vec<f32> {
     }
     let tx = taps(size.w, to.w);
     let mut rows = vec![0.0f32; tw * h * ch];
-    let band_rows = h.div_ceil(workers_for(rows.len(), h));
-    let bands = rows.chunks_mut(band_rows * tw * ch).enumerate().collect();
-    each_band_on_its_own_thread_unless_there_is_one(bands, |(band, out): (usize, &mut [f32])| {
-        for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
-            let y = band * band_rows + dy;
-            for (x, t) in tx.iter().enumerate() {
-                for c in 0..ch {
-                    out[x * ch + c] = t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
-                }
+    fill_rows_in_parallel(&mut rows, tw * ch, |y, out| {
+        for (x, t) in tx.iter().enumerate() {
+            for c in 0..ch {
+                out[x * ch + c] = t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
             }
         }
     });
     let ty = taps(size.h, to.h);
     let mut out = vec![0.0f32; tw * th * ch];
-    let band_rows = th.div_ceil(workers_for(out.len(), th));
-    let bands = out.chunks_mut(band_rows * tw * ch).enumerate().collect();
-    each_band_on_its_own_thread_unless_there_is_one(bands, |(band, out): (usize, &mut [f32])| {
-        for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
-            let t = &ty[band * band_rows + dy];
-            for (x, o) in out.iter_mut().enumerate() {
-                *o = t.iter().map(|(j, k)| rows[j * tw * ch + x] * k).sum();
-            }
+    fill_rows_in_parallel(&mut out, tw * ch, |y, out| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = ty[y].iter().map(|(j, k)| rows[j * tw * ch + x] * k).sum();
         }
     });
     out

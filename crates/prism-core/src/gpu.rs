@@ -3,7 +3,7 @@ use crate::edit::{EditRecord, InstanceId};
 use crate::exec::Region;
 use crate::geom::Size;
 use crate::lock::Leaf;
-use crate::util::fill_rows_in_parallel;
+use crate::parallel::fill_rows_in_parallel;
 use crate::wgsl::assemble::{Bind, ShaderUnit, ShaderUnitId};
 use std::collections::HashMap;
 use std::sync::Arc;

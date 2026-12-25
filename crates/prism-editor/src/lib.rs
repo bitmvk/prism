@@ -306,7 +306,6 @@ mod autosave;
 mod crop_frame;
 mod exif;
 mod eyedropper;
-mod jpeg;
 use session::document;
 mod export;
 mod export_ui;

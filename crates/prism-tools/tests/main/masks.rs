@@ -1281,11 +1281,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let y = rec.working().to_xyz().0[1];
     let index_of = |rgb: [f32; 4]| {
         let l = ((0..3).map(|c| y[c] * rgb[c] as f64).sum::<f64>()).clamp(0.0, 1.0) as f32;
-        if l <= 0.003_130_8 {
-            l * 12.92
-        } else {
-            1.055 * l.powf(1.0 / 2.4) - 0.055
-        }
+        srgb_encode(l)
     };
     let narrow_around = |l: f32| prism_core::params::RangeVal {
         lo: l - 0.005,

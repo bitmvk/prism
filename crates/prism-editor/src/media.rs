@@ -1,4 +1,11 @@
 use crate::export::ExportLocation;
+use crate::geometry::{Aspect, ImageSize};
+use image::metadata::Orientation;
+use prism_core::geom::Size;
+use prism_core::jpeg;
+use prism_core::orientation::{apply_orientation, size_once_upright};
+use prism_core::poison;
+use prism_core::raw::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
@@ -51,7 +58,7 @@ impl MediaKind {
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
         let mime = mime.to_ascii_lowercase();
-        if RAW_EXTENSIONS.contains(&ext.as_str()) || mime == "image/dng" || mime.contains("raw") {
+        if is_raw_name(name) || mime == "image/dng" || mime.contains("raw") {
             return Self::Raw;
         }
         match (mime.as_str(), ext.as_str()) {
@@ -65,11 +72,6 @@ impl MediaKind {
         }
     }
 }
-
-const RAW_EXTENSIONS: &[&str] = &[
-    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
-    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaItem {
@@ -177,7 +179,7 @@ impl MemoryWarnings {
 
     pub fn memory_ran_low(&self) {
         self.told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let wake = self.wake.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let wake = poison::lock(&self.wake).clone();
         if let Some(wake) = wake {
             wake();
         }
@@ -188,7 +190,7 @@ impl MemoryWarnings {
     }
 
     pub(crate) fn wake_with(&self, wake: rune::Waker) {
-        *self.wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(wake);
+        *poison::lock(&self.wake) = Some(wake);
     }
 }
 
@@ -422,30 +424,11 @@ pub(crate) fn is_raw(kind: MediaKind, handle: &FileHandle) -> bool {
     let mut head = Vec::new();
     handle
         .reader()
-        .and_then(|r| r.take(16).read_to_end(&mut head))
-        .is_ok_and(|_| raw_signature(&head))
-}
-
-pub(crate) fn raw_signature(head: &[u8]) -> bool {
-    use raw_magic::*;
-    const STARTS: &[&[u8]] = &[
-        TIFF_LE, TIFF_BE, ORF_RO, ORF_RS, ORF_MMOR, RW2, CRW, RAF, X3F, MRW,
-    ];
-    STARTS.iter().any(|s| head.starts_with(s)) || head.get(4..11) == Some(CR3_FTYP_AT_4)
-}
-
-mod raw_magic {
-    pub(super) const TIFF_LE: &[u8] = b"II*\0";
-    pub(super) const TIFF_BE: &[u8] = b"MM\0*";
-    pub(super) const ORF_RO: &[u8] = b"IIRO";
-    pub(super) const ORF_RS: &[u8] = b"IIRS";
-    pub(super) const ORF_MMOR: &[u8] = b"MMOR";
-    pub(super) const RW2: &[u8] = b"IIU\0";
-    pub(super) const CRW: &[u8] = b"II\x1a\0\0\0HEAPCCDR";
-    pub(super) const RAF: &[u8] = b"FUJIFILMCCD-RAW";
-    pub(super) const X3F: &[u8] = b"FOVb";
-    pub(super) const MRW: &[u8] = b"\0MRM";
-    pub(super) const CR3_FTYP_AT_4: &[u8] = b"ftypcrx";
+        .and_then(|r| {
+            r.take(HEAD_WITH_ANY_RAW_SIGNATURE_BYTES as u64)
+                .read_to_end(&mut head)
+        })
+        .is_ok_and(|_| has_raw_signature(&head))
 }
 
 static RAW_PREVIEW_DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -457,10 +440,8 @@ pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Th
 
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
     let src = memory_source(bytes);
-    if raw_signature(&src.bytes) {
-        let _one = RAW_PREVIEW_DECODE_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+    if has_raw_signature(&src.bytes) {
+        let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
         if let Ok(Some((size, rgba))) =
             prism_core::Engine::embedded_preview_at_least(&src, long_edge)
         {
@@ -478,7 +459,7 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
                 (image::DynamicImage::from_decoder(dec)?, orientation)
             }
         };
-        img.apply_orientation(orientation);
+        apply_orientation(&mut img, orientation);
         Ok(img)
     };
     let img = decode().map_err(|e| format!("can't decode it: {e}"))?;
@@ -491,7 +472,7 @@ fn scaled_jpeg(
     bytes: &[u8],
     long_edge: u32,
 ) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
-    if !bytes.starts_with(&crate::jpeg::marker::SOI) {
+    if !bytes.starts_with(jpeg::START_OF_IMAGE) {
         return None;
     }
     let mut dec = jpeg_decoder::Decoder::new(bytes);
@@ -551,25 +532,20 @@ fn decoder(
 
 const HEADER_READ_BYTES: u64 = 512 * 1024;
 const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
-const EMBEDDED_JPEG_START: &[u8] = b"\xFF\xD8\xFF";
 const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
 
-fn upright_aspect(width: u32, height: u32, exif_orientation: u8) -> f32 {
-    use image::metadata::Orientation as O;
-    let (w, h) = match O::from_exif(exif_orientation) {
-        Some(O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH) => (height, width),
-        _ => (width, height),
-    };
-    w as f32 / h.max(1) as f32
+fn upright_aspect(stored: Size, orientation: Orientation) -> f32 {
+    let upright = size_once_upright(stored, orientation);
+    Aspect::of_frame(ImageSize::new(upright.w, upright.h)).ratio()
 }
 
 fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
     let orientation = u8::try_from(crate::exif::ifd0_orientation(head)?).ok()?;
     let sizes: Vec<(u32, u32)> = head
-        .windows(EMBEDDED_JPEG_START.len())
+        .windows(jpeg::START_OF_IMAGE_AND_NEXT_MARKER.len())
         .enumerate()
-        .filter(|(_, w)| *w == EMBEDDED_JPEG_START)
-        .filter_map(|(at, _)| crate::jpeg::colour_frame_size(&head[at..]))
+        .filter(|(_, w)| *w == jpeg::START_OF_IMAGE_AND_NEXT_MARKER)
+        .filter_map(|(at, _)| jpeg::colour_frame_size(&head[at..]))
         .collect();
     let repeats = |size: (u32, u32)| sizes.iter().filter(|s| **s == size).count();
     let (w, h) = sizes
@@ -578,28 +554,26 @@ fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
         .filter(|&(w, h)| w.max(h) >= MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         .filter(|&size| repeats(size) < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE)
         .min_by_key(|&(w, h)| w.max(h))?;
-    Some(upright_aspect(w, h, orientation))
+    Some(upright_aspect(
+        Size::new(w, h),
+        Orientation::from_exif(orientation).unwrap_or(Orientation::NoTransforms),
+    ))
 }
 
 pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     use image::ImageDecoder as _;
-    use image::metadata::Orientation as O;
     use std::io::Read as _;
     let aspect = |bytes: &[u8]| -> image::ImageResult<f32> {
-        let (dec, o) = decoder(bytes)?;
+        let (dec, orientation) = decoder(bytes)?;
         let (w, h) = dec.dimensions();
-        let (w, h) = match o {
-            O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH => (h, w),
-            _ => (w, h),
-        };
-        Ok(w as f32 / h.max(1) as f32)
+        Ok(upright_aspect(Size::new(w, h), orientation))
     };
     let mut head = Vec::new();
     handle
         .reader()
         .and_then(|r| r.take(HEADER_READ_BYTES).read_to_end(&mut head))
         .map_err(|e| e.to_string())?;
-    let raw = raw_signature(&head);
+    let raw = has_raw_signature(&head);
     if !raw && let Ok(a) = aspect(&head) {
         return Ok(a);
     }
@@ -627,16 +601,14 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         if let Some(a) = crate::exif::tiff_raw_aspect(&src.bytes) {
             return Ok(a);
         }
-        let _one = RAW_PREVIEW_DECODE_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
         if let Ok(Some(a)) = prism_core::Engine::raw_aspect(&src) {
             return Ok(a);
         }
         if let Ok(Some((size, _))) =
             prism_core::Engine::embedded_preview_at_least(&src, MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         {
-            return Ok(size.w as f32 / size.h.max(1) as f32);
+            return Ok(upright_aspect(size, Orientation::NoTransforms));
         }
     }
     aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
@@ -1313,9 +1285,9 @@ mod tests {
         let mut cr3 = vec![0, 0, 0, 24];
         cr3.extend_from_slice(b"ftypcrx ");
         for head in [&b"IIRO\x08\0"[..], b"IIU\0", b"FUJIFILMCCD-RAW 0201", &cr3] {
-            assert!(raw_signature(head), "{head:?}");
+            assert!(has_raw_signature(head), "{head:?}");
         }
-        assert!(!raw_signature(&test_files::jpeg(1)));
+        assert!(!has_raw_signature(&test_files::jpeg(1)));
     }
 
     #[test]

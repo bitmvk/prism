@@ -1,5 +1,6 @@
 use crate::jobs::AppWake;
 use crate::library::PhotoId;
+use prism_core::poison;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,9 +53,7 @@ impl ExportLine {
     }
 
     fn places(&self) -> MutexGuard<'_, Vec<Place>> {
-        self.places_oldest_first
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        poison::lock(&self.places_oldest_first)
     }
 
     #[cfg(test)]
@@ -127,7 +126,7 @@ impl Turn {
                 places[at].stage = stage;
                 break;
             }
-            places = line.moved.wait(places).unwrap_or_else(|p| p.into_inner());
+            places = poison::even_if_poisoned(line.moved.wait(places));
         }
         drop(places);
         line.moved.notify_all();

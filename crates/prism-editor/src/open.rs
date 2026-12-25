@@ -6,6 +6,7 @@ use crate::release::{EarlierReleases, Released};
 use crate::session::SessionLife;
 use crate::turns::{Turn, TurnTaken};
 use prism_core::io::{ReadSeek, SourceIo};
+use prism_core::poison;
 use prism_core::tool::Caller;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,11 +78,9 @@ pub(crate) struct Opened {
     pub(crate) contexts_not_followed: Vec<crate::follow_context::ContextNotFollowed>,
 }
 
-const CONTENT_KEY_XXH64_SEED: u64 = 0;
-
 pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
     key_of(
-        twox_hash::XxHash64::oneshot(CONTENT_KEY_XXH64_SEED, bytes),
+        prism_core::util::content_hash_of_bytes(bytes),
         bytes.len() as u64,
     )
 }
@@ -101,7 +100,7 @@ pub(crate) struct EmbeddedSlot(Arc<Mutex<Option<EmbeddedOut>>>);
 
 impl EmbeddedSlot {
     pub(crate) fn take(&self) -> Option<EmbeddedOut> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+        poison::lock(&self.0).take()
     }
 
     fn sender(&self) -> EmbeddedSender {
@@ -121,7 +120,7 @@ impl EmbeddedSender {
         let Some(slot) = self.0.upgrade() else {
             return false;
         };
-        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(preview);
+        *poison::lock(&slot) = Some(preview);
         true
     }
 }
@@ -596,7 +595,7 @@ fn open_photo_with_inner(
     }
     let key = content_key(&bytes);
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
-    let shows_an_embedded_preview = media::raw_signature(&bytes);
+    let shows_an_embedded_preview = prism_core::raw::has_raw_signature(&bytes);
     let read_saved_edits = || {
         SavedEdits::read(eng, store, &key)
             .map_err(|e| OpenErr::in_the_engine(e.to_string(), session_id))
@@ -670,7 +669,7 @@ impl SourceIo for BytesHandedToTheDecoder {
     }
 
     fn bytes(&self) -> Option<Arc<Vec<u8>>> {
-        self.bytes.lock().unwrap_or_else(|p| p.into_inner()).take()
+        poison::lock(&self.bytes).take()
     }
 }
 

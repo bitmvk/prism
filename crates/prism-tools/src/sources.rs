@@ -210,7 +210,7 @@ impl Index {
                     .is_some_and(|rest| !rest.is_empty())
                     && is_name(&e.id)
                     && e.zip.starts_with("https://")
-                    && is_sha256(&e.sha256)
+                    && crate::sha256::is_sha256(&e.sha256)
             })
             .collect();
         Ok(Self {
@@ -247,10 +247,6 @@ pub fn is_namespace(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
-}
-
-fn is_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn released_after_the_bundled_tools(release: &str) -> bool {

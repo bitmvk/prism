@@ -182,12 +182,7 @@ mod tests {
     use crate::registry::{DeviceLimits, Registry};
 
     fn srgb_decoded(code: u8) -> f32 {
-        let v = code as f32 / u8::MAX as f32;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
+        crate::color::srgb_decode(f32::from(code) / 255.0)
     }
 
     #[test]

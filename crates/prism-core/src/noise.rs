@@ -1,5 +1,5 @@
 use crate::geom::Size;
-use crate::util::for_each_row_in_parallel;
+use crate::parallel::for_each_row_in_parallel;
 use std::ops::Range;
 
 const CHANNELS: usize = 3;
