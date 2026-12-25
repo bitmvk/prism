@@ -19,6 +19,26 @@ Put what you know into the code itself:
 comment, doc comments included. If you feel a comment is needed, the code is
 not clear yet: restructure it until the comment adds nothing.
 
+## No workarounds
+
+Fix the cause, in the place that owns it. These are workarounds: a special case
+for one caller, a flag that switches off normal behaviour, a sleep or retry that
+hides a race, a swallowed error, a fallback that hides a failure, a copy of code
+that nearly fits, a silenced warning, a loosened test.
+
+When the normal path cannot do what you need, change the normal path so that
+every caller gets it. When the cause is in a dependency or the fix would change
+the public API, stop and tell the user what the proper fix is. Never leave a
+workaround behind, not even one you plan to remove later.
+
+## One owner for everything
+
+Search for the code that already does the job before you write any. Each fact,
+rule and piece of state has one owner, and everything else asks it. When a
+second caller needs almost the same thing, make the first one general instead of
+copying it. When a change leaves code without a caller, delete it in the same
+change.
+
 ## Missed patterns are bad patterns
 
 When you find you didn't follow a pattern the codebase already uses, the
@@ -33,3 +53,9 @@ While iterating, run only the tests your change touches: one crate,
 `--test <file>`, or a name filter. After a fix, re-run only the target that
 failed. Run the full workspace once, at the end. Pipe test output through
 `tee` to a log file so progress is visible while it runs.
+
+## Report what changed
+
+Tell the user about every change in behaviour, even a small one, and about
+anything you did not test. Claim a gain in speed, size or memory only with the
+numbers from before and after.
