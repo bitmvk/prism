@@ -294,7 +294,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     let id = add_ai(&mut rt, "subject");
     assert_eq!(ai_mask::model_of(layer(&rt).params()), None);
     assert!(rt.state.bakes.running.is_empty());
-    assert!(status_note(&rt.state, id).unwrap().contains("download"));
+    assert!(problem_of(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
     rt.frame(1.0 / 60.0);
     assert!(crate::app_tests::element_rect(&rt, &crate::ai_masks::keys::ai_status(id))[3] > 0.0);

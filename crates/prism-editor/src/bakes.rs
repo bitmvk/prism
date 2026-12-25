@@ -554,26 +554,22 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
         .py(STATUS_PAD);
     match st.note {
         Some(Note::Text(line)) => {
-            c = c.child(
-                row().w_full().h(NOTE_H).center_y().child(
+            c = c.child(status_note(text(line).key(keys::bake_note(id))));
+        }
+        Some(Note::Progress(p, line)) => {
+            let mut note = col()
+                .w_full()
+                .h(STATUS_NOTE_H)
+                .gap(4.0)
+                .justify_center()
+                .child(
                     text(line)
-                        .key(crate::bakes::keys::bake_note(id))
+                        .key(crate::bakes::keys::bake_progress_text(id))
                         .font(type_::LABEL)
                         .color(t.text_secondary)
                         .min_w(0.0)
                         .truncate(),
-                ),
-            );
-        }
-        Some(Note::Progress(p, line)) => {
-            let mut note = col().w_full().h(NOTE_H).gap(4.0).justify_center().child(
-                text(line)
-                    .key(crate::bakes::keys::bake_progress_text(id))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .min_w(0.0)
-                    .truncate(),
-            );
+                );
             if let Some(p) = p {
                 note = note.child(progress_bar(format!("bake-progress-{}", id.number()), p));
             }
@@ -582,17 +578,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
         None => {}
     }
     if let Some(e) = st.error {
-        c = c.child(
-            col().w_full().min_w(0.0).h(ERROR_H).clip_soft(0.0).child(
-                text(e)
-                    .key(crate::bakes::keys::bake_error(id))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .min_w(0.0)
-                    .wrap(),
-            ),
-        );
+        c = c.child(status_error(keys::bake_error(id), e));
     }
     c = c.children(st.button.map(|b| {
         match b {
@@ -623,16 +609,41 @@ pub(crate) fn status_h(s: &State, def: &ToolDef, id: InstanceId) -> f32 {
     let Some(st) = status_of(s, def, id) else {
         return 0.0;
     };
-    let h = st.note.map_or(0.0, |_| NOTE_H)
-        + st.error.map_or(0.0, |_| ERROR_H)
-        + st.button.map_or(0.0, |_| BUTTON_H);
+    let h = st.note.map_or(0.0, |_| STATUS_NOTE_H)
+        + st.error.map_or(0.0, |_| STATUS_ERROR_H)
+        + st.button.map_or(0.0, |_| STATUS_BUTTON_H);
     if h > 0.0 { h + 2.0 * STATUS_PAD } else { 0.0 }
 }
 
-const STATUS_PAD: f32 = 6.0;
-const NOTE_H: f32 = 32.0;
-const ERROR_H: f32 = 54.0;
-const BUTTON_H: f32 = 48.0;
+pub(crate) fn status_note(line: El) -> El {
+    row().w_full().h(STATUS_NOTE_H).center_y().child(
+        line.font(type_::LABEL)
+            .color(tok::theme(true).text_secondary)
+            .min_w(0.0)
+            .truncate(),
+    )
+}
+
+pub(crate) fn status_error(key: String, message: String) -> El {
+    let message = text(message)
+        .key(key)
+        .font(type_::LABEL)
+        .color(tok::theme(true).text_secondary)
+        .w_full()
+        .min_w(0.0)
+        .wrap();
+    col()
+        .w_full()
+        .min_w(0.0)
+        .h(STATUS_ERROR_H)
+        .clip_soft(0.0)
+        .child(message)
+}
+
+pub(crate) const STATUS_PAD: f32 = 6.0;
+pub(crate) const STATUS_NOTE_H: f32 = 32.0;
+pub(crate) const STATUS_ERROR_H: f32 = 54.0;
+pub(crate) const STATUS_BUTTON_H: f32 = 48.0;
 
 #[cfg(test)]
 pub(crate) mod tests;

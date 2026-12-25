@@ -1,6 +1,9 @@
 use crate::DialogTone;
 use crate::UiIcon;
 use crate::Unavailable;
+use crate::bakes::{
+    STATUS_BUTTON_H, STATUS_ERROR_H, STATUS_NOTE_H, STATUS_PAD, status_error, status_note,
+};
 use crate::document::Change;
 use crate::jobs::Jobs;
 use crate::settings::Refine;
@@ -1392,7 +1395,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         )
 }
 
-fn status_note(s: &State, id: InstanceId) -> Option<&'static str> {
+fn problem_of(s: &State, id: InstanceId) -> Option<&'static str> {
     let model = s.find_instance(id).and_then(|i| layer_model(s, i));
     if model.is_none() {
         Some("No model: download one in Settings")
@@ -1408,35 +1411,17 @@ fn failed(s: &State, id: InstanceId) -> bool {
 }
 
 pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
-    let t = tok::theme(true);
     let mut c = col()
         .key(crate::ai_masks::keys::ai_status(id))
         .w_full()
         .py(STATUS_PAD)
         .child(model_picker(s, id));
-    if let Some(note) = status_note(s, id) {
-        c = c.child(
-            row().w_full().h(NOTE_H).center_y().child(
-                text(note.to_string())
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .min_w(0.0)
-                    .truncate(),
-            ),
-        );
+    if let Some(note) = problem_of(s, id) {
+        c = c.child(status_note(text(note)));
     }
     if let Some(e) = s.bakes.failed(id) {
-        c = c.child(
-            col().w_full().min_w(0.0).h(ERROR_H).clip_soft(0.0).child(
-                text(e.to_string())
-                    .key(format!("ai-error-{}", id.number()))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .min_w(0.0)
-                    .wrap(),
-            ),
-        );
+        let key = format!("ai-error-{}", id.number());
+        c = c.child(status_error(key, e.to_string()));
     }
     let make = crate::value_entry::dialog_button(
         crate::Look::of(s),
@@ -1454,20 +1439,12 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
 }
 
 pub(crate) fn status_h(s: &State, id: InstanceId) -> f32 {
-    let note = if status_note(s, id).is_some() {
-        NOTE_H
-    } else {
-        0.0
-    };
-    let error = if failed(s, id) { ERROR_H } else { 0.0 };
-    2.0 * STATUS_PAD + MODEL_ROW_H + note + error + MAKE_H
+    let note = problem_of(s, id).map_or(0.0, |_| STATUS_NOTE_H);
+    let error = if failed(s, id) { STATUS_ERROR_H } else { 0.0 };
+    2.0 * STATUS_PAD + MODEL_ROW_H + note + error + STATUS_BUTTON_H
 }
 
-const STATUS_PAD: f32 = 6.0;
 const MODEL_ROW_H: f32 = 48.0;
-const NOTE_H: f32 = 32.0;
-const ERROR_H: f32 = 54.0;
-const MAKE_H: f32 = 48.0;
 const RUN_SPINNER_WIDTH: f32 = 152.0;
 
 pub(crate) fn cancel_run(s: &mut State) -> bool {
