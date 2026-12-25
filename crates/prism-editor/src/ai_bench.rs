@@ -1,4 +1,5 @@
 use crate::{State, tok, type_};
+use prism_core::poison;
 use prism_ml::ModelStore;
 use prism_ml::bench::{BENCH_URL, BenchRow, BenchSpec};
 use rune::{El, col, el, text};
@@ -48,7 +49,7 @@ impl Bench {
     }
 
     fn phase(&self) -> Phase {
-        lock(&self.shared).phase.clone()
+        poison::lock(&self.shared).phase.clone()
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -59,17 +60,13 @@ impl Bench {
     }
 
     pub(crate) fn in_flight(&self) -> bool {
-        self.seen != lock(&self.shared).rev || self.busy()
+        self.seen != poison::lock(&self.shared).rev || self.busy()
     }
 }
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
-    let rev = lock(&s.ai_bench.shared).rev;
+    let rev = poison::lock(&s.ai_bench.shared).rev;
     crate::needs::Needs::rebuild_if(std::mem::replace(&mut s.ai_bench.seen, rev) != rev)
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 fn start(s: &mut State) {
@@ -79,7 +76,7 @@ fn start(s: &mut State) {
         return;
     }
     {
-        let mut sh = lock(&b.shared);
+        let mut sh = poison::lock(&b.shared);
         sh.phase = Phase::Loading;
         sh.rows.clear();
         sh.spec = None;
@@ -91,7 +88,7 @@ fn start(s: &mut State) {
             || BenchSpec::fetch(BENCH_URL).map_err(|e| e.to_string()),
             |e| e,
         );
-        let mut sh = lock(&shared);
+        let mut sh = poison::lock(&shared);
         sh.phase = match result {
             Ok(spec) => {
                 let models = (spec.groups().into_iter())
@@ -107,7 +104,7 @@ fn start(s: &mut State) {
         wake.wake();
     });
     if let Err(e) = spawned {
-        let mut sh = lock(&s.ai_bench.shared);
+        let mut sh = poison::lock(&s.ai_bench.shared);
         sh.phase = Phase::Failed(e.to_string());
         sh.rev += 1;
     }
@@ -116,7 +113,7 @@ fn start(s: &mut State) {
 fn run_model(s: &mut State, model: &str) {
     let b = &mut s.ai_bench;
     let Some(store) = b.store.clone() else { return };
-    let Some(spec) = lock(&b.shared).spec.clone() else {
+    let Some(spec) = poison::lock(&b.shared).spec.clone() else {
         return;
     };
     if b.busy() {
@@ -125,7 +122,7 @@ fn run_model(s: &mut State, model: &str) {
     let model = model.to_string();
     b.cancel = Arc::default();
     {
-        let mut sh = lock(&b.shared);
+        let mut sh = poison::lock(&b.shared);
         sh.phase = Phase::Downloading(0, spec.missing_bytes(&store, &model));
         sh.rows.clear();
         sh.rev += 1;
@@ -133,7 +130,7 @@ fn run_model(s: &mut State, model: &str) {
     let (shared, cancel, app) = (b.shared.clone(), b.cancel.clone(), b.wake.clone());
     let wake = move || app.wake();
     let set = move |shared: &Mutex<Shared>, phase: Phase| {
-        let mut sh = lock(shared);
+        let mut sh = poison::lock(shared);
         sh.phase = phase;
         sh.rev += 1;
     };
@@ -153,7 +150,7 @@ fn run_model(s: &mut State, model: &str) {
                 set(&shared, Phase::Running);
                 wake();
                 spec.run(&store, &model, &mut |r| {
-                    let mut sh = lock(&shared);
+                    let mut sh = poison::lock(&shared);
                     sh.rows.push(r);
                     sh.rev += 1;
                     drop(sh);
@@ -173,7 +170,7 @@ fn run_model(s: &mut State, model: &str) {
         wake();
     });
     if let Err(e) = spawned {
-        let mut sh = lock(&s.ai_bench.shared);
+        let mut sh = poison::lock(&s.ai_bench.shared);
         sh.phase = Phase::Failed(e.to_string());
         sh.rev += 1;
     }
@@ -187,7 +184,7 @@ fn remove_files(s: &mut State) {
     if let Some(store) = &s.ai_bench.store {
         let _ = std::fs::remove_dir_all(store.dir());
     }
-    let mut sh = lock(&s.ai_bench.shared);
+    let mut sh = poison::lock(&s.ai_bench.shared);
     sh.phase = Phase::Idle;
     sh.rows.clear();
     sh.rev += 1;
@@ -215,7 +212,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
         ));
         return out;
     };
-    let shared = lock(&b.shared);
+    let shared = poison::lock(&b.shared);
     let busy = matches!(
         shared.phase,
         Phase::Loading | Phase::Downloading(..) | Phase::Running

@@ -38,7 +38,6 @@ impl State {
                     s.follow_the_changed_host_before_the_engine_redraws(&seen);
                 }
                 s.session.original.forget();
-                s.session.jobs.original_rendered.cancel();
             },
         );
     }

@@ -151,7 +151,7 @@ fn new_button(s: &State, label: Option<&str>) -> El {
 }
 
 pub(crate) const THUMB: f32 = 48.0;
-pub(crate) const RING: f32 = 2.0;
+const RING: f32 = 2.0;
 pub(super) const BAR_PAD: f32 = 4.0;
 pub(crate) const RAIL_H: f32 = THUMB + 2.0 * BAR_PAD;
 const CURRENT_NAME_W: f32 = 96.0;
@@ -637,7 +637,7 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
 
 fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
     let lines = s.line_layer(lay);
-    let unit = map.handles_uv(&eng);
+    let unit = map.handles_uv(s, &eng);
     let place = move |img: crate::geometry::StageRect| -> Vec<(String, crate::geometry::StagePt)> {
         unit.iter()
             .map(|(id, p)| (id.clone(), img.at_uv(*p)))

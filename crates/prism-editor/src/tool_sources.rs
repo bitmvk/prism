@@ -1,13 +1,16 @@
 mod installed_tools;
 
 use crate::jobs::Jobs;
+use crate::kept_file::KeptFile;
 use crate::session::PendingDropped;
+use crate::state::{EngineIs, THE_GPU_IS_UNAVAILABLE};
 use crate::{State, ToastKind};
 use installed_tools::InstalledTools;
+use prism_core::files::{Durability, write_atomic};
 use prism_core::package::PackageAge;
 use prism_core::tool::RETIRED_BUILTIN_NAMESPACE;
 use prism_core::{DeviceLimits, Engine, Registry};
-use prism_tools::installed::{self, Package, Store};
+use prism_tools::installed::{self, Store};
 use prism_tools::sources::{
     Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_the_bundled_tools,
 };
@@ -103,6 +106,7 @@ pub(crate) struct ToolSources {
     pub(crate) adding: Option<Adding>,
     pub(crate) missing: Option<prism_core::InstanceId>,
     reload: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
+    pub(crate) warning: Option<String>,
 }
 
 impl ToolSources {
@@ -111,11 +115,15 @@ impl ToolSources {
     }
 
     pub(crate) fn new(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
-        let file = app_dir.map(|d| d.join(SOURCES_FILE));
-        let kept: Kept = (file.as_ref())
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut file = app_dir.map(|d| d.join(SOURCES_FILE));
+        let (kept, warning) = match file.as_deref().map(KeptFile::read) {
+            None | Some(KeptFile::Missing) => (Kept::default(), None),
+            Some(KeptFile::Read(kept)) => (kept, None),
+            Some(KeptFile::Unread(unread)) => {
+                file = file.filter(|_| unread.a_new_one_may_take_its_place());
+                (Kept::default(), Some(unread.warning("tool source list")))
+            }
+        };
         let mut store = app_dir.map(|d| InstalledTools::read_from(d.join(TOOLS_DIR)));
         if let Some(tools) = &mut store
             && let Err(e) = tools.change(|store| store.remove_namespace(RETIRED_BUILTIN_NAMESPACE))
@@ -140,6 +148,7 @@ impl ToolSources {
             adding: None,
             missing: None,
             reload: wake.background(),
+            warning,
         }
     }
 
@@ -228,15 +237,6 @@ fn led_by_the_default_source(mut kept: Vec<Source>) -> Vec<Source> {
     kept
 }
 
-fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, file)
-}
-
 fn keep(s: &mut State) {
     let Some((file, kept)) = s.sources.kept() else {
         return;
@@ -245,15 +245,13 @@ fn keep(s: &mut State) {
         crate::settings_writer::SettingsFile::ToolSources,
         move || {
             let json = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
-            write_atomically(&file, &json).map_err(|e| e.to_string())
+            write_atomic(&file, &json, Durability::SyncedToDisk).map_err(|e| e.to_string())
         },
     );
 }
 
 pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    crate::test_seam::wall_clock_secs().cast_unsigned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,7 +263,6 @@ pub(crate) enum Have {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Status {
-    pub(crate) package: Option<Package>,
     pub(crate) have: Have,
     pub(crate) unfit: Option<PackageAge>,
     pub(crate) update: bool,
@@ -295,7 +292,6 @@ pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
         update: unfit.is_none() && newer,
         can_revert: matches!(have, Have::Installed(_))
             && (builtin || package.as_ref().is_some_and(|p| p.previous.is_some())),
-        package,
         have,
         unfit,
     }
@@ -560,6 +556,10 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
     if s.sources.installing.contains(id) {
         return;
     }
+    if s.engine.is() == EngineIs::CannotStart {
+        s.toast_what_happened(THE_GPU_IS_UNAVAILABLE, ToastKind::Error);
+        return;
+    }
     let (ns, entry) = (ns.to_string(), entry.clone());
     s.sources.installing.insert(id.to_string());
     let Some(limits) = s.engine.get().map(|eng| eng.registry().limits()) else {
@@ -655,12 +655,6 @@ pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let mut changed = false;
-    s.report_contexts_not_followed(Vec::new());
-    let hook_failures = s.hook_failures.borrow_mut().take_unshown();
-    if !hook_failures.is_empty() {
-        s.toast_what_happened(hook_failures.join("\n"), ToastKind::Error);
-        changed = true;
-    }
     for (key, r) in s.sources.checks.take_done() {
         changed = true;
         let (kind, address) = key.split_once(':').unwrap_or(("check", &key));

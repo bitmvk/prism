@@ -376,7 +376,6 @@ fn hooks_see_and_write_plain_values() {
             return {
               center = at,
               tone = p.tone * 2,
-              -- `z` is 0 / 0 here: a point's `z` is ignored.
               box = { min = vector.create(0.1, 0.2), max = at / ctx.frame_pt.max },
               mode = "custom",
               amount = prism.clamped("amount", 5),
@@ -558,7 +557,6 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
             } do
               assert(not pcall(write), "p is read-only")
             end
-            -- The same table each call: the cache.
             assert(seen == nil or seen == p)
             seen = p
             return { render_px = math.round(p.amount * 100) + 1000 * p.count + (if p.model == nil then 5000 else 0) }
@@ -1866,17 +1864,14 @@ fn bake_images_keep_their_format_and_the_helpers_work() {
           f:set(0, 0, -1, 2)
           f:set(1, 0, 3, 4)
           assert(select("#", f:get(1, 0)) == 2)
-          -- Rows round-trip through set_row.
           local copy = prism.blob(2, 1, 2, "f32")
           for y, row in f:rows() do copy:set_row(y, row) end
           assert(copy:get(1, 0) == 3)
-          -- Resize to the mean, blur keeps a flat image.
           local small = prism.resize(input, 1, 1)
           local r, g = small:get(0, 0)
           assert(math.abs(r - 0.375) < 1e-6 and math.abs(g - 0.25) < 1e-6, r .. " " .. g)
           local flat = prism.blur(prism.resize(small, 5, 5), 2)
           assert(math.abs(flat:get(2, 2) - 0.375) < 1e-6)
-          -- Histogram of red: 0, 0.25, 0.5, 0.75 twice each, in 4 bins.
           local h = prism.histogram(input, 1, 4)
           assert(#h == 4 and h[1] == 2 and h[2] == 2 and h[3] == 2 and h[4] == 2)
           local l = prism.histogram(input, "luma")
@@ -2632,7 +2627,6 @@ fn maths_primitives_give_the_apps_answers() {
             local k, t = prism.xy_to_cct(x, y)
             return { matrix = { { x, y, 0 }, { k, t, 0 }, { 0, 0, 0 } } }
           else
-            -- "bad <name>": calls prism.<name> with bad arguments.
             local ok, e = pcall(prism[string.sub(id, 5)], table.unpack(at.x == 1 and { { { 1, 2 } } }
               or at.x == 2 and { { { 1, 0 / 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } }
               or { 0.3, 0, 0.3, 0.3 }))

@@ -1,3 +1,4 @@
+use prism_core::poison;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 #[derive(Default)]
@@ -10,7 +11,7 @@ pub(crate) struct TurnTaken<'t>(&'t Turn);
 
 impl Turn {
     fn is_taken(&self) -> MutexGuard<'_, bool> {
-        self.taken.lock().unwrap_or_else(|p| p.into_inner())
+        poison::lock(&self.taken)
     }
 
     pub(crate) fn take_while(&self, still_wanted: impl Fn() -> bool) -> Option<TurnTaken<'_>> {
@@ -20,10 +21,7 @@ impl Turn {
                 *taken = true;
                 return Some(TurnTaken(self));
             }
-            taken = self
-                .freed_or_unwanted
-                .wait(taken)
-                .unwrap_or_else(|p| p.into_inner());
+            taken = poison::even_if_poisoned(self.freed_or_unwanted.wait(taken));
         }
         None
     }

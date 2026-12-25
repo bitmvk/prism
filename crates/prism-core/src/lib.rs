@@ -11,21 +11,26 @@ pub mod engine;
 pub mod error;
 mod exec;
 pub mod export;
+pub mod files;
 pub mod geom;
 pub mod gpu;
 pub mod host;
 pub mod icc;
 mod internal;
 pub mod io;
+pub mod jpeg;
 mod lock;
 pub mod lut;
 mod makernote;
 mod noise;
 mod oklab;
-mod orientation;
+pub mod orientation;
 pub mod package;
+pub mod parallel;
 mod perceptual_ramp;
 mod plan;
+pub mod poison;
+pub mod random;
 pub mod raw;
 pub mod registry;
 pub mod render;
@@ -65,7 +70,7 @@ pub use export::{
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};
 pub use noise::NoiseModel;
-pub use oklab::oklab_radians_of_wheel_hue;
+pub use oklab::{oklab_radians_of_wheel_hue, saturated_srgb_at_wheel_hue};
 pub use params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, PathSeg,
 };

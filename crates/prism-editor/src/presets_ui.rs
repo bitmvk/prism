@@ -73,7 +73,6 @@ fn list_page(s: &State) -> Vec<El> {
 
 fn tools_open_choices(s: &State) -> Choices {
     Choices {
-        title: TOOLS_OPEN,
         message: Some(ABOUT_TOOLS_OPEN.into()),
         key: keys::TOOLS_OPEN,
         options: (PresetTools::ALL.into_iter())
@@ -86,9 +85,7 @@ fn tools_open_choices(s: &State) -> Choices {
                 )
             })
             .collect(),
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..Choices::empty(TOOLS_OPEN)
     }
 }
 
@@ -153,10 +150,7 @@ fn save_choices(s: &State) -> Choices {
         kept = format!("{kept} {left_out} and won't be saved.");
     }
     Choices {
-        title: SAVE_AS_PRESET,
-        message: None,
         key: keys::SAVE,
-        options: Vec::new(),
         extra: vec![
             name_field(s, "Name", save),
             group(
@@ -172,7 +166,7 @@ fn save_choices(s: &State) -> Choices {
             note(s, &kept),
         ],
         ok: Some(ok_once_named(s, "Save", save)),
-        back: None,
+        ..Choices::empty(SAVE_AS_PRESET)
     }
 }
 

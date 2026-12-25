@@ -182,7 +182,6 @@ fn the_performance_test_times_and_compares() {
 #[ignore]
 fn real_bench() {
     use prism_ml::bench::BenchSpec;
-    use sha2::Digest;
     assert!(have_litert());
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
     let mut files = vec![("onnx", PathBuf::from(var("PRISM_BENCH_ONNX")))];
@@ -195,10 +194,7 @@ fn real_bench() {
     let mut cases = Vec::new();
     for (i, (format, path)) in files.iter().enumerate() {
         let bytes = std::fs::read(path).unwrap();
-        let sha: String = sha2::Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let name = path.file_name().unwrap().to_string_lossy();
         cases.push(format!(
             r#"{{"model":"IS-Net","id":"case{i}","name":"{name}","kind":"subject","format":"{format}",
@@ -248,14 +244,13 @@ fn real_tflite_model() {
     use prism_core::geom::Size;
     use prism_core::tool::CpuImage;
     use prism_tools::ai_mask::Quality;
-    use sha2::Digest;
     assert!(have_litert());
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
     let m: prism_ml::Manifest =
         serde_json::from_slice(&std::fs::read(var("PRISM_ML_MANIFEST")).unwrap()).unwrap();
     assert_eq!(m.format, prism_ml::Format::Tflite);
     let bytes = std::fs::read(var("PRISM_ML_MODEL")).unwrap();
-    let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let sha = prism_tools::sha256::sha256_of(&bytes);
     let dir = std::env::temp_dir().join(format!("prism-ml-{}-real-tflite", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let s = prism_ml::ModelStore::new(&dir);
@@ -271,14 +266,7 @@ fn real_tflite_model() {
     .unwrap();
     drop(bytes);
     let photo = image::open(var("PRISM_ML_PHOTO")).unwrap().to_rgb8();
-    let linear = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
+    let linear = |v: u8| prism_core::color::srgb_decode(f32::from(v) / 255.0);
     let img = CpuImage {
         size: Size::new(photo.width(), photo.height()),
         data: (photo.pixels())

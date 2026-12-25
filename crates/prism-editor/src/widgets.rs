@@ -11,7 +11,7 @@ use crate::{
 use prism_core::Params;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{Instance, InstanceId};
-use prism_core::geom::{Mat3, Pt, Rect, Size};
+use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
     Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg,
     RangeVal, WheelVal,
@@ -72,6 +72,11 @@ pub(crate) enum AxisMove {
 pub(crate) fn axis_down(s: &mut State, key: &str) {
     s.axis_lock.insert(key.to_string(), AxisLock::Undecided);
     s.panel_fling.stop();
+}
+
+fn leave_the_rest_of_the_press_alone(s: &mut State, key: &str, d: &mut Drag) {
+    s.axis_lock.insert(key.to_string(), AxisLock::Value);
+    d.data = f32::NAN;
 }
 
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> AxisMove {
@@ -675,8 +680,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                     let double_tap = s.slider_taps.press_is_a_double_tap(&key, now, d.x);
                     if on_thumb && double_tap {
                         set_param(s, id, &drag_path, default, Progress::Completed);
-                        d.data = f32::NAN;
-                        return;
+                        return leave_the_rest_of_the_press_alone(s, &key, d);
                     }
                     if !on_thumb && !in_track_zone(d.y, track_h) {
                         d.data = f32::NAN;
@@ -1079,19 +1083,11 @@ pub(crate) fn wheel_srgb(hue: f32, radius: f32) -> [f32; 3] {
     let sat = (table_lookup(&tables.sat, hue) * r.powf(WHEEL_SAT_POWER)).clamp(0.0, 1.0);
     let u = (r / WHEEL_VAL_RADIUS).min(1.0).powf(WHEEL_VAL_POWER);
     let val = (1.0 - table_lookup(&tables.val, hue) * u).clamp(0.0, 1.0);
-    hue_srgb(hue).map(|c| val * (1.0 - sat + sat * c))
+    prism_core::saturated_srgb_at_wheel_hue(hue).map(|c| val * (1.0 - sat + sat * c))
 }
 
 pub(crate) fn wheel_color(hue: f32, radius: f32) -> Color {
     color_from_srgb(wheel_srgb(hue, radius))
-}
-
-pub(crate) fn hue_srgb(hue: f32) -> [f32; 3] {
-    [0.0, 120.0, 240.0].map(|peak| {
-        let away = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
-        let near = |corner: f32| (1.0 - (away - corner).abs() * 4.0).max(0.0).powi(3);
-        (2.0 - away).clamp(0.0, 1.0) + (near(2.0) - near(1.0)) / 24.0
-    })
 }
 
 fn color_from_srgb([r, g, b]: [f32; 3]) -> Color {
@@ -1276,7 +1272,7 @@ fn hsl_track_pixels(
     h_px: u32,
 ) -> Pixels {
     let ramp = Ramp::HslTrack {
-        kind: kind as u8,
+        kind,
         prev_hue: prev_hue.round() as i32,
         cur_hue: cur_hue.round() as i32,
         next_hue: next_hue.round() as i32,
@@ -1649,12 +1645,7 @@ pub(crate) fn curve_hist_kind(key: &str, label: &str, periodic: bool) -> CurveHi
 }
 
 pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    if v <= 0.003_130_8 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    }
+    prism_core::color::srgb_encode(v.clamp(0.0, 1.0))
 }
 
 #[derive(Clone, Copy)]
@@ -2586,8 +2577,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, top: f32, pick: Option<El>) -
                             ParamValue::Range(default),
                             Progress::Completed,
                         );
-                        d.data = f32::NAN;
-                        return;
+                        return leave_the_rest_of_the_press_alone(s, &key, d);
                     }
                     if !on_handle && !in_track_zone(d.y, SLIDER_TRACK_H) {
                         d.data = f32::NAN;
@@ -2863,19 +2853,18 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
         a: 1.0,
     };
     let hsv = Hsv::from_color(linear);
-    let change_path = path.clone();
+    let sets_it = |progress| {
+        let path = path.clone();
+        move |s: &mut State, next: Hsv, _: &mut Tx| {
+            let c = next.to_color();
+            set_param_value(s, id, &path, ParamValue::Color([c.r, c.g, c.b]), progress);
+        }
+    };
     let picker = ColorPicker::new(hsv)
         .size(width, color_picker_height(width))
-        .on_change(move |s: &mut State, next: Hsv, _tx| {
-            let c = next.to_color();
-            set_param_value(
-                s,
-                id,
-                &change_path,
-                ParamValue::Color([c.r, c.g, c.b]),
-                Progress::GestureStep,
-            );
-        })
+        .on_change(sets_it(Progress::GestureStep))
+        .on_commit(sets_it(Progress::Completed))
+        .on_cancel(|s: &mut State, _: Hsv, _| s.take_back_the_gesture())
         .build(k);
     let reset_path = path.clone();
     col()
@@ -2991,7 +2980,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                 .role("slider")
                 .label(name.clone())
                 .child(
-                    text(matrix_format().always_signed().label(v as f32))
+                    text(matrix_format().always_signed().label(v))
                         .font(type_::LABEL)
                         .color(if modified { accent } else { t.text })
                         .a11y_hidden(),
@@ -3019,8 +3008,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                                     ParamValue::Matrix3(m),
                                     Progress::Completed,
                                 );
-                                d.data = f32::NAN;
-                                return;
+                                return leave_the_rest_of_the_press_alone(s, &cell_key, d);
                             }
                             s.matrix_taps.forget();
                             d.data = m.0[row_i][col_i] as f32;

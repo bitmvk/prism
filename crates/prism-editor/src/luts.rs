@@ -5,7 +5,7 @@ use crate::params::choose_with_blobs;
 use crate::session::SessionId;
 use crate::settings_ui::SubPage;
 use crate::settings_writer::SettingsFile;
-use crate::shelf::{ReadIndex, Shelf, ShelfId, ShelfKind, write_index};
+use crate::shelf::{ContentFiles, Shelf, ShelfId, ShelfKind, write_index};
 use crate::{State, ToastKind};
 use prism_core::edit::InstanceId;
 use prism_core::lut::{Lut3d, LutDomain, LutSpace, parse_cube};
@@ -26,6 +26,14 @@ const LARGEST_CUBE_FILE_BYTES: u64 = 640 << 20;
 pub(crate) const LUT_FILE: BlobFileKind = BlobFileKind {
     extension: "lut",
     called: "LUT",
+};
+const LUT_WITHOUT_A_NAME: &str = "LUT";
+const SAMPLES_FILES: ContentFiles<StoredLut> = ContentFiles {
+    kind: ShelfKind::Luts,
+    one_without_a_name: LUT_WITHOUT_A_NAME,
+    lost_with_the_index: "names, categories and color spaces",
+    list_again: luts_of_the_samples_in,
+    delete_those_off_the_shelf: delete_the_samples_no_lut_uses,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,21 +132,16 @@ pub(crate) struct Luts {
     imports: Background<ReadCubes>,
     pub(crate) adding: Option<Adding>,
     picked: Background<Picked>,
+    pub(crate) warning: Option<String>,
 }
 
 impl Luts {
     pub(crate) fn new(app_dir: Option<&Path>, wake: &AppWake) -> Self {
-        let dir = app_dir.map(|d| d.join(LUTS_DIR));
-        let shelf = match dir.as_deref().map(ReadIndex::from_dir) {
-            Some(ReadIndex::Read(shelf)) => {
-                delete_the_samples_no_lut_uses(dir.as_deref().expect("it was read"), &shelf);
-                shelf
-            }
-            Some(ReadIndex::SetAsideUnreadable) | None => Shelf::default(),
-        };
+        let opened = SAMPLES_FILES.open_shelf(app_dir.map(|d| d.join(LUTS_DIR)));
         Self {
-            dir,
-            shelf: shelf.with_built_in(built_in::on_the_shelf()),
+            dir: opened.dir,
+            shelf: opened.shelf.with_built_in(built_in::on_the_shelf()),
+            warning: opened.warning,
             imports: wake.background(),
             adding: None,
             picked: wake.background(),
@@ -175,16 +178,28 @@ pub(crate) fn samples(dir: Option<&Path>, samples: &BlobRef) -> Result<Blob, Str
 }
 
 fn delete_the_samples_no_lut_uses(dir: &Path, shelf: &Shelf<StoredLut>) {
-    let used: HashSet<PathBuf> = (shelf.added().iter())
-        .map(|i| LUT_FILE.file(dir, &i.content.samples))
-        .collect();
-    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    for path in files.map(|f| f.path()) {
-        let holds_samples = path.extension().is_some_and(|e| e == LUT_FILE.extension);
-        if holds_samples && !used.contains(&path) {
-            let _ = std::fs::remove_file(path);
+    let used: HashSet<&BlobRef> = (shelf.added().iter()).map(|i| &i.content.samples).collect();
+    for samples in LUT_FILE.names_in(dir).unwrap_or_default() {
+        if !used.contains(&samples) {
+            let _ = std::fs::remove_file(LUT_FILE.file(dir, &samples));
         }
     }
+}
+
+fn luts_of_the_samples_in(dir: &Path) -> std::io::Result<Vec<StoredLut>> {
+    let mut found = Vec::new();
+    for samples in LUT_FILE.names_in(dir)? {
+        if let Some(points) = LUT_FILE.width_of(dir, &samples)? {
+            found.push(StoredLut {
+                samples,
+                domain: LutDomain::default(),
+                points,
+                input: LutSpace::Srgb,
+                output: OutputSpace::SameAsInput,
+            });
+        }
+    }
+    Ok(found)
 }
 
 pub(crate) fn save_index(s: &mut State) {
@@ -216,6 +231,7 @@ pub(crate) fn import(s: &mut State, files: Vec<FileHandle>) {
         s.toast_what_happened("No app storage to keep LUTs in", ToastKind::Error);
         return;
     };
+    save_index(s);
     s.luts.imports.request(move || {
         let mut cubes = ReadCubes {
             read: Vec::new(),
@@ -263,7 +279,7 @@ fn name_of(file: &str) -> String {
         _ => base,
     };
     match stem.is_empty() {
-        true => "LUT".to_string(),
+        true => LUT_WITHOUT_A_NAME.to_string(),
         false => stem.to_string(),
     }
 }
@@ -318,6 +334,10 @@ pub(crate) fn pick(s: &mut State, instance: InstanceId, path: ParamPath, id: She
     };
     let dir = s.luts.dir.clone();
     let lut = lut.content.as_a_photo_holds_it();
+    if chosen(s, instance, &path).as_ref() == Some(&lut) {
+        s.luts.picked.cancel();
+        return;
+    }
     let session = s.session.id();
     s.luts.picked.request(move || Picked {
         samples: samples(dir.as_deref(), &lut.samples),

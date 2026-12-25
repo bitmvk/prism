@@ -237,13 +237,12 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     let Some(eng) = s.engine.cloned() else {
         return;
     };
-    let Some(rec) = s.session.doc.rec_with(id, eng.registry()) else {
+    let Some(rec) = s.session.doc.snapshot_with(id, eng.registry()) else {
         return;
     };
     let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight()) else {
         return;
     };
-    let rec = rec.clone();
     let (epochs, life) = (s.eyedropper.epoch.clone(), s.session.life());
     let job = Job {
         epoch: epochs.load(Ordering::SeqCst),
@@ -392,6 +391,7 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
                 s.engine_lost();
                 return true;
             }
+            Err(e) if current && e != crate::render::SUPERSEDED => {}
             _ => {
                 if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {
                     sample.previewed = None;
@@ -591,12 +591,9 @@ fn apply_hook(
     if let Some(msg) = picked.message {
         s.toast_what_happened(msg, ToastKind::Info);
     }
-    let changed: Vec<_> = (picked.writes.iter())
-        .filter(|(path, want)| crate::current_value(s, id, path) != Some(*want))
-        .map(|(path, want)| (path.clone(), want.clone()))
-        .collect();
-    if !changed.is_empty() {
-        crate::params::choose(s, id, changed, Progress::Completed);
+    let changes = crate::writes_that_change(s, id, picked.writes);
+    if !changes.is_empty() {
+        crate::choose(s, id, changes, Progress::Completed);
     }
 }
 
@@ -604,7 +601,7 @@ const DIFFUSE_WHITE: f32 = 1.0;
 const INDEX_AT_DIFFUSE_WHITE: f32 = 1.0;
 const SRGB_SLOPE_PER_STOP_AT_WHITE: f32 = 0.304_696;
 
-pub(crate) fn luminance_index(working: &WorkingSpace, rgb: [f32; 3], top: f32) -> f32 {
+fn luminance_index(working: &WorkingSpace, rgb: [f32; 3], top: f32) -> f32 {
     let y = working.to_xyz().0[1];
     let light = (0..3).map(|c| y[c] as f32 * rgb[c]).sum::<f32>().max(0.0);
     if light <= DIFFUSE_WHITE {

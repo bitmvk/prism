@@ -47,13 +47,13 @@ impl CanvasValue {
 impl Target {
     fn handles(&self, frame: Rect, img: StageRect) -> Vec<(usize, Pt)> {
         match (&self.kind, &self.value) {
-            (TargetKind::Point, ParamValue::Point(p)) => vec![(0, clamp_point(*p, frame))],
+            (TargetKind::Point, ParamValue::Point(p)) => vec![(0, p.clamped_to(frame))],
             (TargetKind::Rect, ParamValue::Rect(r)) => {
                 let corners = CropOutline::of_rect(clamp_rect(*r, frame)).corners;
                 corners.into_iter().enumerate().collect()
             }
             (TargetKind::Crop { corners }, _) => corners
-                .map(|c| clamp_point(c, frame))
+                .map(|c| c.clamped_to(frame))
                 .into_iter()
                 .enumerate()
                 .collect(),
@@ -122,7 +122,7 @@ pub(crate) fn on_canvas(
     inst: &Instance,
     def: &Arc<ToolDef>,
     specs: &[ParamSpec],
-    frame: Rect,
+    tool_ctx: Ctx,
     aspect: crate::geometry::Aspect,
     lines: &LineLayer,
     hide_visuals: bool,
@@ -134,7 +134,7 @@ pub(crate) fn on_canvas(
         return None;
     }
     let aspect = aspect.or_square_unless_usable();
-    let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
+    let frame = tool_ctx.frame;
     let uncropped = match def.crop_controls() {
         Some(_) => s.hook_value(def, def.uncropped(Caller::Gesture, inst.params())),
         None => None,
@@ -214,10 +214,7 @@ pub(crate) fn on_canvas(
                             d.data = -1.0;
                             return;
                         }
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
+                        s.take_the_press_from_the_photo();
                         s.hold_crop_tiles();
                         d.data = 0.0;
                         if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
@@ -237,10 +234,7 @@ pub(crate) fn on_canvas(
                         }
                         return;
                     };
-                    s.end_photo_gesture(
-                        crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                    );
-                    s.cancel_original_speculation();
+                    s.take_the_press_from_the_photo();
                     if is_geom_crop {
                         s.hold_crop_tiles();
                     }
@@ -393,12 +387,15 @@ pub(crate) fn on_canvas(
                         return;
                     };
                     let moved = CanvasValue::shown(s, id, target).as_ref() != Some(&cd.start_val);
-                    if d.cancelled() && is_geom_crop && s.session.view.crop.draft.is_some() {
-                        crate::crop_frame::orphan_crop_draft(s, tx.clock().max(s.clock));
+                    if d.cancelled()
+                        && is_geom_crop
+                        && let Some(draft) = &mut s.session.view.crop.draft
+                    {
+                        draft.orphaned_at_secs = Some(tx.clock().max(s.clock));
                         return;
                     }
                     let draft = (s.session.view.crop.draft.take())
-                        .map(|(_, shape)| CanvasValue::Crop(shape));
+                        .map(|draft| CanvasValue::Crop(draft.shape));
                     if d.cancelled() {
                         if moved
                             && let Some(now) = draft.or_else(|| CanvasValue::shown(s, id, target))
@@ -450,13 +447,11 @@ fn drag_point(cd: &CanvasDrag, by: StagePt, frame: Rect, img: StageRect) -> Opti
     if img.size.is_empty() {
         return None;
     }
-    Some(clamp_point(
-        Pt::new(
-            cd.start_pt.x + by.x / img.size.width * frame.width(),
-            cd.start_pt.y + by.y / img.size.height * frame.height(),
-        ),
-        frame,
-    ))
+    let dragged_to = Pt::new(
+        cd.start_pt.x + by.x / img.size.width * frame.width(),
+        cd.start_pt.y + by.y / img.size.height * frame.height(),
+    );
+    Some(dragged_to.clamped_to(frame))
 }
 
 fn crop_dragged_to(
@@ -470,12 +465,6 @@ fn crop_dragged_to(
     let CanvasValue::Crop(start) = &cd.start_val else {
         return None;
     };
-    let real_ctx = s
-        .engine
-        .get()
-        .zip(s.session.doc.rec())
-        .and_then(|(eng, rec)| eng.tool_ctx(Caller::Gesture, rec, id).ok());
-    let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let handle = CORNER_HANDLES.get(cd.comp).unwrap_or(&WHOLE_CROP_HANDLE);
     start
         .dragged(s, id, def, tool_ctx, handle, p)
@@ -691,16 +680,9 @@ pub(crate) fn handle_el(key: String, at: StagePt, counter: &Live<f32>) -> El {
         .a11y_hidden()
 }
 
-fn clamp_point(p: Pt, frame: Rect) -> Pt {
-    Pt::new(
-        p.x.clamp(frame.min.x, frame.max.x),
-        p.y.clamp(frame.min.y, frame.max.y),
-    )
-}
-
 fn clamp_rect(r: Rect, frame: Rect) -> Rect {
-    let a = clamp_point(r.min, frame);
-    let b = clamp_point(r.max, frame);
+    let a = r.min.clamped_to(frame);
+    let b = r.max.clamped_to(frame);
     Rect::new(
         Pt::new(a.x.min(b.x), a.y.min(b.y)),
         Pt::new(a.x.max(b.x), a.y.max(b.y)),

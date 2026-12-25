@@ -348,6 +348,13 @@ impl ColorPick {
     pub(crate) fn in_flight(&self) -> bool {
         self.area.in_flight()
     }
+
+    pub(crate) fn reset(&mut self) {
+        self.open_on = None;
+        self.selected = None;
+        self.area_is = AreaIs::default();
+        self.watched = None;
+    }
 }
 
 struct Shown {

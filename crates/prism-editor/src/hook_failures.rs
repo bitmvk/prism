@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 
 use prism_core::Registry;
+use prism_core::error::{EngineError, ToolFailure};
 use prism_core::tool::{Hook, HookFailure, HookFault, HookOutcome, ToolDef, ToolId};
 
+use crate::ToastKind;
+use crate::needs::Needs;
 use crate::state::State;
 use crate::tool_row::tool_label;
 
@@ -99,7 +102,36 @@ impl HookFailures {
     }
 }
 
+pub(crate) fn failed_hook(error: &EngineError) -> Option<(&ToolId, &HookFailure)> {
+    match error {
+        EngineError::Tool {
+            tool,
+            failure: ToolFailure::Hook(failure),
+        }
+        | EngineError::InstanceFailed {
+            tool,
+            failure: ToolFailure::Hook(failure),
+            ..
+        } => Some((tool, failure)),
+        _ => None,
+    }
+}
+
 impl State {
+    pub(crate) fn unless_a_hook_failed<T>(
+        &self,
+        registry: &Registry,
+        answer: Result<T, EngineError>,
+    ) -> Option<T> {
+        if let Err(error) = &answer
+            && let Some((tool, failure)) = failed_hook(error)
+            && let Some(def) = registry.tool(tool)
+        {
+            self.hook_failures.borrow_mut().note(def, failure);
+        }
+        answer.ok()
+    }
+
     pub(crate) fn hook_defined<T>(
         &self,
         def: &ToolDef,
@@ -117,6 +149,15 @@ impl State {
     pub(crate) fn hook_value<T>(&self, def: &ToolDef, outcome: HookOutcome<T>) -> Option<T> {
         self.hook_defined(def, outcome).flatten()
     }
+}
+
+pub(crate) fn poll(s: &mut State) -> Needs {
+    s.report_contexts_not_followed(Vec::new());
+    let unshown = s.hook_failures.borrow_mut().take_unshown();
+    if !unshown.is_empty() {
+        s.toast_what_happened(unshown.join("\n"), ToastKind::Error);
+    }
+    Needs::rebuild_if(!unshown.is_empty())
 }
 
 #[cfg(test)]

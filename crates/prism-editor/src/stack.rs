@@ -31,10 +31,7 @@ pub(crate) fn add_in_the_usual_order(
     rec.insert(place, at, StackEntry::Tool(added))
 }
 
-pub(crate) fn entries_rendered_before<'a>(
-    rec: &'a EditRecord,
-    id: InstanceId,
-) -> Vec<&'a StackEntry> {
+pub(crate) fn entries_rendered_before(rec: &EditRecord, id: InstanceId) -> Vec<&StackEntry> {
     let before = walk_entries(rec.stack(), |n, slot| {
         if n.id() == id {
             ControlFlow::Break(slot.entries_rendered_before())
@@ -199,16 +196,20 @@ pub(crate) fn reorder_entry(
     candidate.edit(eng.registry(), |candidate| {
         candidate.move_entry(id, place, to)
     });
-    let issues = eng.validate(&candidate);
-    if let Some(msg) = issues.iter().find_map(|i| match i {
+    apply_a_valid_move(s, &eng, candidate)
+}
+
+fn apply_a_valid_move(s: &mut State, eng: &Engine, moved: EditRecord) -> bool {
+    let refused = eng.validate(&moved).iter().find_map(|issue| match issue {
         Issue::Error { problem, .. } => Some(problem.to_string()),
         Issue::Advisory { .. } => None,
-    }) {
-        s.toast_what_happened(format!("Cannot move: {msg}"), ToastKind::Error);
+    });
+    if let Some(problem) = refused {
+        s.toast_what_happened(format!("Cannot move: {problem}"), ToastKind::Error);
         return false;
     }
     s.apply(Change::COMPLETED, |rec| {
-        rec.set_stack(candidate.stack().to_vec())
+        rec.set_stack(moved.stack().to_vec())
     });
     true
 }
@@ -243,9 +244,8 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
         }
         return;
     }
-    s.session.picks.forget(id);
-    s.session.jobs.curve_histograms.forget(id);
     s.apply(Change::COMPLETED, |rec| drop(rec.take(id)));
+    s.session.forget_what_is_kept_of(id);
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
@@ -341,7 +341,7 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
         .rec()
         .is_some_and(|r| masks::layer(r, id).is_some())
     {
-        return masks::open_layer(s, id);
+        return masks::select_layer(s, id);
     }
     s.open_the_committed_tool(id);
     s.close_the_panels_beside_the_tool();
@@ -433,15 +433,5 @@ pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) ->
     if !moved {
         return false;
     }
-    if let Some(msg) = eng.validate(&candidate).iter().find_map(|i| match i {
-        Issue::Error { problem, .. } => Some(problem.to_string()),
-        Issue::Advisory { .. } => None,
-    }) {
-        s.toast_what_happened(format!("Cannot move: {msg}"), ToastKind::Error);
-        return false;
-    }
-    s.apply(Change::COMPLETED, |rec| {
-        rec.set_stack(candidate.stack().to_vec())
-    });
-    true
+    apply_a_valid_move(s, &eng, candidate)
 }

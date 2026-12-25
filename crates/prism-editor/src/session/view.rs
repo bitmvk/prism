@@ -32,16 +32,24 @@ pub(crate) enum GestureStepped {
     AsBefore,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CropSettle {
+    Held,
+    At(f64),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CropFraming {
-    pub(crate) framed: Option<(
-        InstanceId,
-        crate::geometry::UvRect,
-        crate::geometry::StageSize,
-    )>,
-    pub(crate) settle: Option<f64>,
-    pub(crate) draft: Option<(InstanceId, crate::crop_frame::CropShape)>,
-    pub(crate) draft_orphaned_secs: Option<f64>,
+    pub(crate) framed: Option<InstanceId>,
+    pub(crate) settle: Option<CropSettle>,
+    pub(crate) draft: Option<CropDraft>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CropDraft {
+    pub(crate) instance: InstanceId,
+    pub(crate) shape: crate::crop_frame::CropShape,
+    pub(crate) orphaned_at_secs: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

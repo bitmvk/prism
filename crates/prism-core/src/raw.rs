@@ -11,8 +11,10 @@ use crate::io::{
     Cfa, CodePixel, CodePixels, GainMap, GainRows, IoError, LensInfo, LensWarp, LightReference,
     Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
 };
+use crate::jpeg::{START_OF_IMAGE_AND_NEXT_MARKER, colour_frame_size, length_to_end_of_image};
 use crate::noise::{MeasuredPixels, NoiseModel};
-use crate::util::fill_rows_in_parallel;
+use crate::parallel::fill_rows_in_parallel;
+pub use container::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;
@@ -228,7 +230,7 @@ fn upright_rgba(mut img: image::DynamicImage, orientation: Option<Orientation>) 
     if let Some(ori) = orientation
         && let Some(ori) = image::metadata::Orientation::from_exif(ori.to_u16() as u8)
     {
-        img.apply_orientation(ori);
+        crate::orientation::apply_orientation(&mut img, ori);
     }
     let rgba = img.into_rgba8();
     (Size::new(rgba.width(), rgba.height()), rgba.into_raw())
@@ -264,7 +266,7 @@ impl RawWithPreviews {
     fn smallest_jpeg_at_least(&self, min_px: u32) -> Option<JpegCutOut> {
         let jpeg = self.jpegs.iter().find(|j| j.long >= min_px)?;
         let onwards = &self.bytes[jpeg.start..];
-        let length = jpeg_length(onwards).unwrap_or(onwards.len());
+        let length = length_to_end_of_image(onwards).unwrap_or(onwards.len());
         Some(JpegCutOut {
             jpeg: onwards[..length].to_vec(),
             orientation: self.orientation(),
@@ -327,9 +329,10 @@ struct EmbeddedJpeg {
 }
 
 fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
-    let mut found: Vec<(usize, (u32, u32))> = memchr::memmem::find_iter(bytes, b"\xFF\xD8\xFF")
-        .filter_map(|start| Some((start, jpeg_size(&bytes[start..])?)))
-        .collect();
+    let mut found: Vec<(usize, (u32, u32))> =
+        memchr::memmem::find_iter(bytes, START_OF_IMAGE_AND_NEXT_MARKER)
+            .filter_map(|start| Some((start, colour_frame_size(&bytes[start..])?)))
+            .collect();
     let mut seen = std::collections::HashMap::<(u32, u32), usize>::new();
     for (_, size) in &found {
         *seen.entry(*size).or_default() += 1;
@@ -392,58 +395,6 @@ fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
     scaled().or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
 }
 
-fn no_colour_frame_can_follow(marker: u8) -> bool {
-    let lossless_or_arithmetic_frame =
-        matches!(marker, 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-    let scan_end_or_second_start = matches!(marker, 0xD0..=0xDA);
-    let lengthless_marker = matches!(marker, 0x00 | 0x01);
-    lossless_or_arithmetic_frame || scan_end_or_second_start || lengthless_marker
-}
-
-fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
-    let be16 = |at: usize| Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]));
-    if b.get(..2)? != [0xFF, 0xD8] {
-        return None;
-    }
-    let mut at = 2;
-    loop {
-        if *b.get(at)? != 0xFF {
-            return None;
-        }
-        while *b.get(at + 1)? == 0xFF {
-            at += 1;
-        }
-        let marker = *b.get(at + 1)?;
-        let len = be16(at + 2)? as usize;
-        match marker {
-            0xC0..=0xC2 => {
-                let (h, w, components) = (be16(at + 5)?, be16(at + 7)?, *b.get(at + 9)?);
-                return (w > 0 && h > 0 && components == 3).then_some((w as u32, h as u32));
-            }
-            m if no_colour_frame_can_follow(m) => return None,
-            _ if len < 2 => return None,
-            _ => at += 2 + len,
-        }
-    }
-}
-
-fn jpeg_length(b: &[u8]) -> Option<usize> {
-    const MARKER_BYTES: usize = 2;
-    let mut at = MARKER_BYTES;
-    loop {
-        at += memchr::memchr(0xFF, b.get(at..)?)?;
-        match *b.get(at + 1)? {
-            0xFF => at += 1,
-            0xD9 => return Some(at + MARKER_BYTES),
-            0x00 | 0x01 | 0xD0..=0xD8 => at += MARKER_BYTES,
-            _ => {
-                let segment = u16::from_be_bytes([*b.get(at + 2)?, *b.get(at + 3)?]);
-                at += MARKER_BYTES + segment as usize;
-            }
-        }
-    }
-}
-
 fn file_orientation(
     decoder: &dyn rawler::decoders::Decoder,
     src: &RawSource,
@@ -471,7 +422,7 @@ fn resolve_orientation(
     }
 }
 
-pub(crate) const QUICK_BIN_TARGET_LONG: u32 = 3200;
+const QUICK_BIN_TARGET_LONG: u32 = 3200;
 
 pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
     const MIN_LONG: u32 = 1600;
@@ -481,9 +432,6 @@ pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
         return None;
     }
     let mut n = period.max(2);
-    if !n.is_multiple_of(period) {
-        n = n.div_ceil(period) * period;
-    }
     while long.div_ceil(n + period) >= MIN_LONG && long.div_ceil(n) > QUICK_BIN_TARGET_LONG {
         n += period;
     }
@@ -2873,8 +2821,12 @@ mod tests {
         for jpeg in [quadrant_jpeg(40, 24), thumbnail_inside] {
             let mut in_a_file = jpeg.clone();
             in_a_file.extend_from_slice(b"\x00\xFF\xD9 what follows it in the file");
-            assert_eq!(jpeg_length(&in_a_file), Some(jpeg.len()));
-            assert_eq!(jpeg_length(&jpeg[..jpeg.len() - 2]), None, "cut off");
+            assert_eq!(length_to_end_of_image(&in_a_file), Some(jpeg.len()));
+            assert_eq!(
+                length_to_end_of_image(&jpeg[..jpeg.len() - 2]),
+                None,
+                "cut off"
+            );
         }
     }
 
@@ -2959,22 +2911,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn jpeg_size_reads_the_frame_header_and_rejects_the_rest() {
-        let j = quadrant_jpeg(40, 24);
-        assert_eq!(jpeg_size(&j), Some((40, 24)));
-        assert_eq!(jpeg_size(&j[..20]), None, "cut off before its frame");
-        assert_eq!(jpeg_size(b"\xFF\xD8\xFF\xE0\x00"), None);
-        assert_eq!(jpeg_size(b"not a jpeg"), None);
-        let lossless = [0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0];
-        assert_eq!(jpeg_size(&lossless), None);
-        let mut grey = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new(&mut grey)
-            .encode_image(&image::GrayImage::new(40, 24))
-            .unwrap();
-        assert_eq!(jpeg_size(&grey), None);
     }
 
     #[test]

@@ -21,7 +21,7 @@ impl<T: Serialize + ?Sized> ContentHash for T {
     }
 }
 
-pub(crate) fn content_hash_of_bytes(bytes: &[u8]) -> u64 {
+pub fn content_hash_of_bytes(bytes: &[u8]) -> u64 {
     let mut h = ContentHasher::with_seed(CONTENT_HASH_SEED);
     h.write(bytes);
     h.finish()
@@ -384,6 +384,12 @@ impl ser::SerializeStructVariant for Feed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_hash_to_the_published_xxh64_that_saved_photo_ids_hold() {
+        assert_eq!(content_hash_of_bytes(b""), 0xef46_db37_51d8_e999);
+        assert_eq!(content_hash_of_bytes(b"abc"), 0x44bc_2cf5_ad77_0999);
+    }
 
     #[test]
     fn floats_hash_by_bit_pattern() {

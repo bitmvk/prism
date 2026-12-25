@@ -2,12 +2,13 @@ use super::Develop;
 use crate::jobs::{AppWake, Job, Jobs, sort_by_key_of_the_job};
 use crate::library::{self, PhotoId, THUMB_BUCKETS};
 use crate::media::Thumb;
+use prism_core::poison;
 use rune::{Pixels, Tx};
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MAX_THUMB_KEYS_REMEMBERED: usize = 4000;
@@ -382,10 +383,6 @@ impl Thumbs {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 fn next_generation(generations: &Cell<u64>) -> u64 {
     let generation = generations.get() + 1;
     generations.set(generation);
@@ -495,7 +492,7 @@ impl Thumbs {
     }
 
     fn order_the_queues_by_distance_from_the_view(&self) {
-        let on_screen = lock(&self.on_screen);
+        let on_screen = poison::lock(&self.on_screen);
         let wait = |job: &JobKey| wait_of(job, &on_screen, &self.rows_in_view);
         self.jobs.sort_queue_by_key(wait);
         self.develops.sort_queue_by_key(wait);
@@ -559,7 +556,7 @@ impl Thumbs {
             return false;
         }
         let entries = self.entries.borrow();
-        let on_the_grid = lock(&self.on_screen)
+        let on_the_grid = poison::lock(&self.on_screen)
             .keys()
             .any(|k| entries.get(k).is_some_and(|e| e.its_retry_is_due(clock)));
         on_the_grid
@@ -587,7 +584,8 @@ impl Thumbs {
     }
 
     fn wants(&self, slot: Slot, key: &ThumbKey) -> bool {
-        self.starts_work() && (slot == Slot::Preview || lock(&self.on_screen).contains_key(key))
+        self.starts_work()
+            && (slot == Slot::Preview || poison::lock(&self.on_screen).contains_key(key))
     }
 
     fn drop_the_preview(&mut self) {
@@ -619,14 +617,14 @@ impl Thumbs {
         if std::mem::take(&mut demand.changed) {
             let now_on_screen = demand.since_the_view_build.clone();
             let came: Vec<ThumbKey> = {
-                let before = lock(&self.on_screen);
+                let before = poison::lock(&self.on_screen);
                 now_on_screen
                     .keys()
                     .filter(|key| !before.contains_key(key))
                     .cloned()
                     .collect()
             };
-            *lock(&self.on_screen) = now_on_screen;
+            *poison::lock(&self.on_screen) = now_on_screen;
             let entries = self.entries.get_mut();
             for key in came {
                 let Some(entry) = entries.get_mut(&key) else {
@@ -712,7 +710,7 @@ impl Thumbs {
             for j in new.into_iter().rev().chain(moved.into_iter().rev()) {
                 q.push_front(j);
             }
-            let on_screen = lock(&self.on_screen);
+            let on_screen = poison::lock(&self.on_screen);
             sort_by_key_of_the_job(q, |job| wait_of(job, &on_screen, &self.rows_in_view));
             let mut dropped = Vec::new();
             let is_a_load = |(k, _): &(JobKey, Job<Loaded>)| k.kind == JobKind::LoadsPixels;
@@ -733,7 +731,7 @@ impl Thumbs {
 
     fn owed_unasked(&mut self, clock: f64) -> Vec<ThumbKey> {
         let entries = self.entries.get_mut();
-        lock(&self.on_screen)
+        poison::lock(&self.on_screen)
             .keys()
             .filter(|k| entries.get(k).is_some_and(|e| e.owes_a_load_unasked(clock)))
             .cloned()
@@ -929,7 +927,7 @@ impl Thumbs {
         }
         let mut waiting = std::mem::take(&mut self.to_develop);
         {
-            let on_screen = lock(&self.on_screen);
+            let on_screen = poison::lock(&self.on_screen);
             waiting.sort_by_key(|(job, ..)| wait_of(job, &on_screen, &self.rows_in_view));
         }
         for (job, shown, f) in waiting {
@@ -947,7 +945,7 @@ impl Thumbs {
             self.develops.push_back(
                 job,
                 Box::new(move || {
-                    if !lock(&on_screen).contains_key(&key) {
+                    if !poison::lock(&on_screen).contains_key(&key) {
                         return Ok(Loaded::Skipped);
                     }
                     match (f(&d, bucket), shown) {
@@ -1000,7 +998,7 @@ impl Thumbs {
     }
 
     fn evict_until(&mut self, within_budget: impl Fn(&Self) -> bool) {
-        let on_screen = lock(&self.on_screen).clone();
+        let on_screen = poison::lock(&self.on_screen).clone();
         let mut kept_on_screen = Vec::new();
         while !within_budget(self)
             && let Some((used, key)) = self.recency.pop_first()
@@ -1115,7 +1113,7 @@ impl Thumbs {
             .with_queue(|q| q.retain(|(k, _)| !Cancel::Loads.cancels(k)));
         self.develops.clear();
         self.to_develop.clear();
-        lock(&self.on_screen).clear();
+        poison::lock(&self.on_screen).clear();
         *self.demand.get_mut() = Demand::default();
         *self.preview.get_mut() = None;
         for e in self.entries.get_mut().values_mut() {
@@ -1198,7 +1196,7 @@ mod tests {
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
             let wait = wait.clone();
             Some(Box::new(move || {
-                let _ = lock(&wait).recv();
+                let _ = poison::lock(&wait).recv();
                 Ok(Loaded::Skipped)
             }))
         });
@@ -1438,7 +1436,7 @@ mod tests {
     ) -> impl Fn(&ThumbKey, ThumbSize, ThumbSize) -> Option<Job<Loaded>> {
         let wait = Mutex::new(Some(wait));
         move |_, _, _| {
-            let wait = lock(&wait).take();
+            let wait = poison::lock(&wait).take();
             Some(Box::new(move || match wait {
                 Some(wait) => {
                     let _ = wait.recv();
@@ -1567,7 +1565,7 @@ mod tests {
                 match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                     0 => Box::new(|| Err("not yet".into())),
                     1 => {
-                        let wait = lock(&wait).take();
+                        let wait = poison::lock(&wait).take();
                         Box::new(move || {
                             let _ = wait.map(|w| w.recv());
                             Ok(Loaded::Done(thumb(5)))
@@ -1962,7 +1960,7 @@ mod tests {
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         assert_eq!(
-            lock(&t.on_screen).len(),
+            poison::lock(&t.on_screen).len(),
             many as usize,
             "more than a fixed count are on screen"
         );
@@ -1974,7 +1972,7 @@ mod tests {
         );
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         assert_eq!(
-            *lock(&t.on_screen),
+            *poison::lock(&t.on_screen),
             HashMap::from([(
                 ThumbKey::Library(PhotoId::for_test(many)),
                 TileSpot::AlwaysOnScreen
@@ -1983,7 +1981,7 @@ mod tests {
         t.a_view_build_begins();
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         assert!(
-            lock(&t.on_screen).is_empty(),
+            poison::lock(&t.on_screen).is_empty(),
             "a build that shows no thumbnail leaves none on screen"
         );
     }
@@ -2264,7 +2262,7 @@ mod tests {
         let job = |_: &ThumbKey, now: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             let b = now.bucket;
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let wait = lock(&wait).take();
+            let wait = poison::lock(&wait).take();
             Some(Box::new(move || {
                 if let Some(wait) = wait {
                     let _ = wait.recv();

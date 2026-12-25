@@ -1,11 +1,11 @@
-use super::{BLOCK_LEN, Block, HUFFMAN_CODE_LENGTHS, MARKER_PREFIX, ZIGZAG_TO_NATURAL};
+use super::{BLOCK_LEN, Block, HUFFMAN_CODE_LENGTHS, ZIGZAG_TO_NATURAL};
+use crate::jpeg::marker;
 
 const WORD_BITS: u32 = u32::BITS;
 const SYMBOLS: usize = 256;
 const LONGEST_ZERO_RUN: u32 = 15;
 const SIXTEEN_ZEROS_SYMBOL: u8 = 0xF0;
 const END_OF_BLOCK_SYMBOL: u8 = 0x00;
-const STUFFING_AFTER_A_MARKER_PREFIX: u8 = 0x00;
 const PADDING_BITS: u32 = 7;
 const PADDING: u32 = (1 << PADDING_BITS) - 1;
 
@@ -162,8 +162,8 @@ impl ScanStream {
         while self.queue.len >= u8::BITS {
             let byte = self.queue.pop(u8::BITS) as u8;
             self.out.push(byte);
-            if byte == MARKER_PREFIX {
-                self.out.push(STUFFING_AFTER_A_MARKER_PREFIX);
+            if byte == marker::PREFIX {
+                self.out.push(marker::STUFFED_ZERO);
             }
         }
     }

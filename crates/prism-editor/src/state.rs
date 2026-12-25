@@ -1,6 +1,7 @@
 use super::*;
 use crate::document::DrawnVersion;
 use crate::library::DevelopedWith;
+use crate::session::view::CropSettle;
 use prism_core::engine::HostDataKey;
 
 pub(crate) struct ByAStateApplier(());
@@ -119,7 +120,6 @@ pub struct State {
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available:
         RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
-    pub(crate) prefix_sig_cache: RefCell<HashMap<InstanceId, CachedPrefixSig>>,
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) photo_loader: crate::photo_loader::PhotoLoader,
     pub(crate) icons: crate::Icons,
@@ -264,7 +264,6 @@ impl State {
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
-            prefix_sig_cache: RefCell::default(),
             preview_asks: crate::preview::Preview::default(),
             photo_loader: crate::photo_loader::PhotoLoader::default(),
             icons,
@@ -278,8 +277,16 @@ impl State {
                 "Can't find the app's storage: photos, edits and settings won't be kept",
                 ToastKind::Error,
             );
-        } else if let Some(w) = s.lib.library.take_warning() {
-            s.toast_what_happened(w, ToastKind::Error);
+        }
+        let unread = [
+            s.luts.warning.take(),
+            s.presets.warning.take(),
+            s.sources.warning.take(),
+            s.app_data.warning.take(),
+            s.lib.library.take_warning(),
+        ];
+        for warning in unread.into_iter().flatten() {
+            s.toast_what_happened(warning, ToastKind::Error);
         }
         s
     }
@@ -289,7 +296,6 @@ impl State {
         self.curve_drag = None;
         self.canvas_drag = None;
         self.session.view.crop.draft = None;
-        self.session.view.crop.draft_orphaned_secs = None;
         self.session.guides.end_drags();
         self.drag_moved.clear();
         self.axis_lock.clear();
@@ -446,6 +452,7 @@ impl State {
         crate::photo_adjust::reset(self);
         rename::close(self);
         self.masks.reset();
+        self.color_pick.reset();
         eyedropper::disarm(self);
         eyedropper::drop_answers(self);
         self.instance_menu = false;
@@ -621,9 +628,9 @@ impl State {
     fn after_document_change(&mut self) {
         if matches!(crop_view(self), Some(CropView::Crop(_)))
             && self.effective_tile_zoom().is_zoomed()
-            && self.session.view.crop.settle != Some(f64::INFINITY)
+            && self.session.view.crop.settle != Some(CropSettle::Held)
         {
-            self.session.view.crop.settle = Some(self.clock + CROP_SETTLE_SECS);
+            self.session.view.crop.settle = Some(CropSettle::At(self.clock + CROP_SETTLE_SECS));
         }
         self.render_document();
     }

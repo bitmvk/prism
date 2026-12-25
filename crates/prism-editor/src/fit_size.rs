@@ -109,14 +109,15 @@ impl State {
     }
 
     pub(crate) fn drag_long_edge(&self) -> f32 {
-        let on_screen = self.fit_room().long_edge_on_screen(self.preview_aspect());
-        (on_screen * self.drag_detail().screen_share).max(1.0)
+        self.preview_detail().interactive_long_edge
     }
 
     pub(crate) fn preview_detail(&self) -> PreviewDetail {
+        let fit = self.fit_room();
+        let on_screen = fit.long_edge_on_screen(self.preview_aspect());
         PreviewDetail {
-            fit: self.fit_room(),
-            interactive_long_edge: self.drag_long_edge(),
+            fit,
+            interactive_long_edge: (on_screen * self.drag_detail().screen_share).max(1.0),
         }
     }
 
@@ -144,8 +145,7 @@ impl State {
             && self.base_is_current(crate::stage::crop_view(self))
             && !self.open_in_flight()
             && !self.session.shown.uses_binned_stage
-            && !self.session.jobs.rendered.is_pending()
-            && self.session.shown.render_in_flight.is_none()
+            && !self.session.jobs.rendered.in_flight()
             && !self.preview_asks.settle_is_pending()
     }
 
@@ -195,7 +195,7 @@ pub(crate) fn resize_the_fit_once_the_stage_settled(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::geometry::{StageInsets, StageSize};
+    use crate::geometry::StageSize;
     use crate::session::view::ViewTransform;
     use crate::stage::{FIT_MARGIN, StageGeometry};
 
@@ -207,7 +207,6 @@ pub(crate) mod tests {
         geometry.sync_layout(
             StageSize::new(with_margins(width), with_margins(height)),
             DISPLAY_SCALE,
-            StageInsets::NONE,
         );
         FitRoom::showing(ZoomView::of(geometry, ViewTransform::FIT))
     }

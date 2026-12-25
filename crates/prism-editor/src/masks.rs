@@ -117,7 +117,7 @@ pub(crate) struct LayerType {
 const FEATHER_TOOL: &str = "bitmvk.mask.feather";
 pub(crate) const OVERLAY_ALPHA: f32 = 0.5;
 pub(crate) const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
-pub(crate) const FLASH_SECS: f64 = 0.8;
+const FLASH_SECS: f64 = 0.8;
 const STROKE_POINT_GAP_PT: f32 = 1.0;
 const FULL_PRESSURE: f32 = 1.0;
 const STROKE_CANCEL_SECS: f64 = 0.3;
@@ -1009,7 +1009,7 @@ fn pick(s: &mut State, tool: &ToolId) {
     }
 }
 
-pub(crate) fn add_ai_layer(
+fn add_ai_layer(
     s: &mut State,
     ty: LayerType,
     join: Option<Combine>,
@@ -1160,7 +1160,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
 }
 
 pub(crate) fn cancel_gesture(s: &mut State) {
-    cancel_stroke(s);
+    take_back_the_stroke(s);
     cancel_handle(s);
 }
 
@@ -1185,10 +1185,6 @@ pub(crate) fn panel_view(s: &State, editors: PanelView) -> PanelView {
             }
         }
     }
-}
-
-pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
-    select_layer(s, id);
 }
 
 fn adjusting(s: &State) -> bool {
@@ -1665,11 +1661,19 @@ fn frame_in_points(eng: &Engine, rec: &EditRecord) -> Option<Rect> {
     Some(Rect::from_size(px.w as f32 / long, px.h as f32 / long))
 }
 
-fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<UvPt> {
+fn handles_of(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    id: InstanceId,
+) -> Vec<prism_core::engine::ScreenHandle> {
+    s.unless_a_hook_failed(eng.registry(), eng.handles(Caller::Gesture, rec, id))
+        .unwrap_or_default()
+}
+
+fn handles_centre(s: &State, eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<UvPt> {
     let frame_pt = frame_in_points(eng, rec)?;
-    let handles = eng
-        .handles(Caller::Gesture, rec, inst.id())
-        .unwrap_or_default();
+    let handles = handles_of(s, eng, rec, inst.id());
     let at = |id: &str| {
         handles
             .iter()
@@ -1774,7 +1778,7 @@ pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &Ma
     masks.into_iter()
 }
 
-fn pin_keys(s: &mut State) -> &[PinKey] {
+fn refresh_pin_keys(s: &mut State) {
     let session_id = s.session.id();
     let of = Some((
         s.session.doc.drawn_version(),
@@ -1790,7 +1794,6 @@ fn pin_keys(s: &mut State) -> &[PinKey] {
         };
         s.masks.pin_keys_of = of;
     }
-    &s.masks.pin_keys
 }
 
 fn pins_visible(s: &State) -> bool {
@@ -1809,11 +1812,22 @@ fn land_pin(s: &mut State, asked: Option<PinKey>, r: Result<Pin, String>) -> boo
             None => return false,
         },
     };
-    if !pin_keys(s).contains(&pin.key) {
+    refresh_pin_keys(s);
+    if !s.masks.pin_keys.contains(&pin.key) {
         return false;
     }
     s.masks.pins.insert(pin.key.mask, pin);
     true
+}
+
+fn keys_without_a_current_pin(s: &mut State) -> Vec<PinKey> {
+    refresh_pin_keys(s);
+    let (keys, pins) = (&s.masks.pin_keys, &mut s.masks.pins);
+    pins.retain(|mask, _| keys.iter().any(|k| k.mask == *mask));
+    keys.iter()
+        .filter(|k| pins.get(&k.mask).is_none_or(|pin| pin.key != **k))
+        .copied()
+        .collect()
 }
 
 fn poll_pins(s: &mut State) -> bool {
@@ -1825,20 +1839,18 @@ fn poll_pins(s: &mut State) -> bool {
     if !pins_visible(s) || s.session.doc.history().in_gesture() {
         return changed;
     }
-    let mut keys = pin_keys(s).to_vec();
+    let mut missing = keys_without_a_current_pin(s);
+    if missing.is_empty() {
+        return changed;
+    }
     let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return changed;
     };
     let selected = s.masks.open_mask();
-    keys.sort_by_key(|k| Some(k.mask) != selected);
-    let live: Vec<InstanceId> = keys.iter().map(|k| k.mask).collect();
-    s.masks.pins.retain(|id, _| live.contains(id));
+    missing.sort_by_key(|k| Some(k.mask) != selected);
     let mut found = Vec::new();
     let mut render = None;
-    for key in keys {
-        if s.masks.pins.get(&key.mask).is_some_and(|p| p.key == key) {
-            continue;
-        }
+    for key in missing {
         let Some(m) = top_masks(rec).find(|m| m.id() == key.mask) else {
             continue;
         };
@@ -1846,7 +1858,7 @@ fn poll_pins(s: &mut State) -> bool {
             None => found.push(Pin { key, at: None }),
             Some(PinSource::Handles(inst)) => found.push(Pin {
                 key,
-                at: handles_centre(&eng, rec, inst),
+                at: handles_centre(s, &eng, rec, inst),
             }),
             Some(PinSource::Centroid) if render.is_none() => render = Some(key),
             Some(PinSource::Centroid) => {}
@@ -1856,8 +1868,7 @@ fn poll_pins(s: &mut State) -> bool {
         s.masks.pins.insert(pin.key.mask, pin);
         changed = true;
     }
-    let idle = !s.session.jobs.rendered.is_pending()
-        && s.session.shown.render_in_flight.is_none()
+    let idle = !s.session.jobs.rendered.in_flight()
         && !s.masks.overlay_req.is_pending()
         && !s.masks.pin_req.is_pending();
     if let Some(key) = render
@@ -1927,21 +1938,15 @@ impl Mapping {
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
     }
 
-    fn handles(&self, eng: &Engine, img: StageRect) -> Vec<(String, StagePt)> {
-        let handles = eng
-            .handles(Caller::Gesture, &self.rec, self.id)
-            .unwrap_or_default();
-        handles
+    fn handles(&self, s: &State, eng: &Engine, img: StageRect) -> Vec<(String, StagePt)> {
+        handles_of(s, eng, &self.rec, self.id)
             .into_iter()
             .map(|h| (h.id, widgets::image_to_local(h.at, self.frame_pt, img)))
             .collect()
     }
 
-    fn handles_uv(&self, eng: &Engine) -> Vec<(String, UvPt)> {
-        let handles = eng
-            .handles(Caller::Gesture, &self.rec, self.id)
-            .unwrap_or_default();
-        handles
+    fn handles_uv(&self, s: &State, eng: &Engine) -> Vec<(String, UvPt)> {
+        handles_of(s, eng, &self.rec, self.id)
             .into_iter()
             .map(|h| (h.id, uv_in_frame(h.at, self.frame_pt)))
             .collect()
@@ -1981,7 +1986,7 @@ fn tool_length(
     let p = map.to_tool(eng, at, img)?;
     let x = map.to_tool(eng, StagePt::new(at.x + radius, at.y), img)?;
     let y = map.to_tool(eng, StagePt::new(at.x, at.y + radius), img)?;
-    Some((p.dist(x) * p.dist(y)).sqrt())
+    Some((p.dist(x) * p.dist(y)).sqrt()).filter(|length| length.is_finite())
 }
 
 fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
@@ -2017,7 +2022,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut 
                 .and_then(|v| v.stroke.as_ref())
                 .is_some_and(|st| now - st.began < STROKE_CANCEL_SECS);
             if d.cancelled() && early {
-                cancel_stroke(s);
+                take_back_the_stroke(s);
             } else {
                 stroke_point(s, prism_core::tool::Phase::End, at, stage, aspect);
                 end_stroke(s);
@@ -2063,15 +2068,17 @@ fn begin_stroke(
             .expect("the key holds this tool's strokes");
     }
     let radius = brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect);
-    if let Some(ParamKind::Float { max, .. }) =
+    if let Some(ParamKind::Float { min, max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        let _ = def.params.write_computed_value(
-            &mut scratch,
-            param_path!("size"),
-            ParamValue::Float(r.min(*max)),
-        );
+        def.params
+            .write_computed_value(
+                &mut scratch,
+                param_path!("size"),
+                ParamValue::Float(r.clamp(*min, *max)),
+            )
+            .expect("a size within the brush's range is one it takes");
     }
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
@@ -2122,10 +2129,8 @@ fn stroke_point(
         .callbacks
         .stroke(Caller::Gesture, &mut st.scratch, &st.ctx, ev);
     st.dirty = true;
-    if s.hook_value(&def, stroked).is_none()
-        && let Some(v) = &mut s.masks.view
-    {
-        v.stroke = None;
+    if s.hook_value(&def, stroked).is_none() {
+        take_back_the_stroke(s);
     }
 }
 
@@ -2196,15 +2201,21 @@ fn flush_stroke(s: &mut State) {
 }
 
 fn abandon_stroke(s: &mut State, refused: ChoiceRefused) {
-    let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
-        return;
-    };
-    let mut put_back = Ok(());
-    s.apply(Change::COMPLETED, |rec| {
-        put_back = put_back_stroke_start(rec, st.layer, st.start)
-    });
-    report_refusal_of(s, st.layer, Err(refused), Progress::Completed);
-    report_refusal_of(s, st.layer, put_back, Progress::Completed);
+    if let Some(layer) = take_back_the_stroke(s) {
+        report_refusal_of(s, layer, Err(refused), Progress::Completed);
+    }
+}
+
+fn take_back_the_stroke(s: &mut State) -> Option<InstanceId> {
+    let st = s.masks.view.as_mut()?.stroke.take()?;
+    if st.moved {
+        let mut put_back = Ok(());
+        s.apply(Change::COMPLETED, |rec| {
+            put_back = put_back_stroke_start(rec, st.layer, st.start)
+        });
+        report_refusal_of(s, st.layer, put_back, Progress::Completed);
+    }
+    Some(st.layer)
 }
 
 fn put_back_stroke_start(
@@ -2233,21 +2244,6 @@ fn end_stroke(s: &mut State) {
     });
     report_refusal_of(s, st.layer, written, Progress::Completed);
     report_refusal_of(s, st.layer, put_back, Progress::Completed);
-}
-
-fn cancel_stroke(s: &mut State) {
-    let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
-        return;
-    };
-    if st.moved
-        && let Some(eng) = s.engine.cloned()
-    {
-        let mut written = Ok(());
-        s.apply(Change::COMPLETED, |rec| {
-            written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[])
-        });
-        report_refusal_of(s, st.layer, written, Progress::Completed);
-    }
 }
 
 fn hit_handle(handles: &[(String, StagePt)], at: StagePt) -> Option<usize> {
@@ -2280,10 +2276,7 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx
                 return;
             }
             d.data = 1.0;
-            s.end_photo_gesture(
-                crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-            );
-            s.cancel_original_speculation();
+            s.take_the_press_from_the_photo();
         }
         _ if d.data < 0.0 => crate::handle_photo_drag(s, d, aspect, tx),
         Phase::Move => {
@@ -2318,7 +2311,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     let img = s
         .zoom()
         .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
-    let handles = map.handles(&eng, img);
+    let handles = map.handles(s, &eng, img);
     let hit = hit_handle(&handles, StagePt::at_drag(d));
     let place = s
         .masks

@@ -1,6 +1,7 @@
 use prism_core::Engine;
 use prism_core::host::{LensProfile, LensProfiles};
 use prism_core::io::LensInfo;
+use prism_core::poison;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -415,7 +416,7 @@ impl LensProfileSource {
 
     pub fn profile(&self, info: &LensInfo) -> Option<Profile> {
         let query = ProfileQuery::of(info);
-        let memo = || self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        let memo = || poison::lock(&self.memo);
         if let Some(known) = memo().get(&query) {
             return known.clone();
         }

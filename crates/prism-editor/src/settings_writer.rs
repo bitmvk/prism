@@ -260,7 +260,7 @@ mod tests {
         toggle_keep_location(&mut s);
         assert!(
             s.in_flight()
-                .any(|f| f == crate::render::InFlight::SettingsWrite),
+                .any(|f| f == crate::app_poll::InFlight::SettingsWrite),
             "an unsaved setting is owed work"
         );
         assert!(s.app_data.writer.flush(0.0).is_empty());

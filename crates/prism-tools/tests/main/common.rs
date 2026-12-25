@@ -3,13 +3,16 @@
 use prism_core::RenderScale;
 use prism_core::Size;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
+#[allow(unused_imports)]
+pub use prism_core::color::{srgb_decode, srgb_encode};
 use prism_core::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
 use prism_core::lut::{Lut3d, LutDomain, LutSpace};
 use prism_core::render::{Encoded, Render};
 #[allow(unused_imports)]
 pub use prism_core::testing::{
-    Photo, add_photo, flat_source, gpu, in_the_working_space, mosaic_of_rgb, mosaic_source,
-    mosaic_texels_source, rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
+    Photo, add_photo, flat_source, gpu, gpu_whose_driver_never_swaps_a_running_shader,
+    in_the_working_space, mosaic_of_rgb, mosaic_source, mosaic_texels_source, rgb_source,
+    rgba_texels_source, temp_dir, with_camera_white_balance,
 };
 use prism_core::tool::{Blob, Caller, PerspectiveCrop};
 use prism_core::{
@@ -41,7 +44,11 @@ pub fn registry() -> Registry {
 }
 
 pub fn engine() -> Engine {
-    keyed_engine().engine
+    engine_on(gpu())
+}
+
+pub fn engine_on(gpu: prism_core::GpuContext) -> Engine {
+    prism_core::engine::KeyedEngine::new(gpu, registry()).engine
 }
 
 pub fn keyed_engine() -> prism_core::engine::KeyedEngine {
@@ -52,22 +59,6 @@ pub fn reopen(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let saved = serde_json::to_value(rec).expect("a record serializes");
     eng.admit(prism_core::edit::SavedRecord::from_value(saved))
         .expect("a saved record opens")
-}
-
-pub fn srgb_decode(v: f32) -> f32 {
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-pub fn srgb_encode(l: f32) -> f32 {
-    if l <= 0.0031308 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    }
 }
 
 pub fn uv_ramp(size: Size) -> impl Fn(u32, u32) -> [f32; 3] {

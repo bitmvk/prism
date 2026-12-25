@@ -150,6 +150,16 @@ pub(crate) fn write_param(
     choose(s, id, vec![(schema.clone(), value)], progress);
 }
 
+pub(crate) fn writes_that_change(
+    s: &State,
+    id: InstanceId,
+    writes: prism_core::params::ParamWrites,
+) -> Vec<(ParamPath, ParamValue)> {
+    (writes.into_iter())
+        .filter(|(path, value)| current_value(s, id, path) != Some(value))
+        .collect()
+}
+
 pub(crate) fn choose(
     s: &mut State,
     id: InstanceId,

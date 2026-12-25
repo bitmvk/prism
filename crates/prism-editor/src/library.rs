@@ -1,15 +1,17 @@
 use crate::document::ContentVersion;
 use crate::jobs::Jobs;
+use crate::kept_file::{KeptFile, an_earlier_one_was_set_aside};
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
 pub(crate) use edit_files::EditFiles;
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
+use prism_core::files::{Durability, StagedWrite, write_atomic};
 use prism_core::io::IoError;
+use prism_core::poison;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -461,11 +463,11 @@ struct LiveThumbs {
 
 impl LiveThumbs {
     fn now(&self) -> MutexGuard<'_, ThumbsByPhoto> {
-        lock(&self.by_photo)
+        poison::lock(&self.by_photo)
     }
 
     fn on_a_worker_changing_the_files(&self) -> MutexGuard<'_, ()> {
-        lock(&self.one_worker_at_the_files)
+        poison::lock(&self.one_worker_at_the_files)
     }
 
     fn holds(&self, id: PhotoId) -> bool {
@@ -521,10 +523,6 @@ impl LiveThumbs {
             }
         }
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 pub(crate) const RETRY_A_FAILED_SAVE_AFTER_SECS: f64 = 5.0;
@@ -619,19 +617,19 @@ impl LibraryStore {
 
     fn queue(&self, key: &SourceId, change: QueuedChange) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.not_on_disk_yet).insert(key.0.clone(), Queued { seq, change });
+        poison::lock(&self.not_on_disk_yet).insert(key.0.clone(), Queued { seq, change });
         seq
     }
 
     fn held(&self) -> Vec<(SourceId, QueuedChange)> {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .iter()
             .map(|(key, q)| (SourceId(key.clone()), q.change.clone()))
             .collect()
     }
 
     fn holds_a_save(&self) -> bool {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .values()
             .any(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
@@ -640,14 +638,14 @@ impl LibraryStore {
         if self.disk.is_none() {
             return;
         }
-        let mut pending = lock(&self.not_on_disk_yet);
+        let mut pending = poison::lock(&self.not_on_disk_yet);
         if pending.get(source).is_some_and(|q| q.seq == seq) {
             pending.remove(source);
         }
     }
 
     fn held_removals(&self) -> Vec<SourceId> {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .iter()
             .filter(|(_, q)| matches!(q.change, QueuedChange::Removal))
             .map(|(key, _)| SourceId(key.clone()))
@@ -655,7 +653,7 @@ impl LibraryStore {
     }
 
     fn holds_unwritten(&self, key: &SourceId) -> bool {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .get(&key.0)
             .is_some_and(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
@@ -673,7 +671,10 @@ impl LibraryStore {
         whole: impl FnOnce(SavedRecord) -> T,
         read: impl FnOnce(&EditFiles) -> Result<Option<T>, IoError>,
     ) -> Result<Option<T>, IoError> {
-        match lock(&self.not_on_disk_yet).get(&id.0).map(|q| &q.change) {
+        match poison::lock(&self.not_on_disk_yet)
+            .get(&id.0)
+            .map(|q| &q.change)
+        {
             Some(QueuedChange::Save { rec, .. }) => {
                 return Ok(Some(whole(SavedRecord::current(EditRecord::clone(rec)))));
             }
@@ -786,7 +787,7 @@ impl ThumbWriter {
         }
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
         let len = jpeg.len() as u64;
-        let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
+        let staged = StagedWrite::beside(&path, &jpeg, Durability::LeftToTheSystem)
             .map_err(|e| e.to_string())?;
         {
             let _turn = self.live.on_a_worker_changing_the_files();
@@ -806,7 +807,7 @@ impl ThumbWriter {
                 .files_were_written(self.id, self.generation, picture);
         }
         let scan_the_folder = {
-            let mut disk_use = lock(&self.disk_use);
+            let mut disk_use = poison::lock(&self.disk_use);
             disk_use.wrote(len, bucket > THUMB_BUCKETS[0]);
             disk_use.a_check_is_due() && disk_use.may_need_trimming(THUMB_DISK_CAP_BYTES)
         };
@@ -1024,14 +1025,14 @@ fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64, trimmed_to: u64) -> Trim {
 }
 
 fn trim_thumbs(dir: &Path, cap: u64, trimmed_to: u64, disk_use: &Mutex<ThumbDiskUse>) {
-    let written_before = lock(disk_use).written;
+    let written_before = poison::lock(disk_use).written;
     crate::test_seam::note(crate::test_seam::Seen::ThumbFolderScanned);
     let thumbs = cleanup::entries(dir)
         .iter()
         .filter_map(ThumbOnDisk::of)
         .collect();
     let trim = thumbs_to_trim(thumbs, cap, trimmed_to);
-    lock(disk_use).scanned(trim.left, written_before);
+    poison::lock(disk_use).scanned(trim.left, written_before);
     for path in trim.paths {
         remove_file(&path);
     }
@@ -1046,14 +1047,16 @@ impl Plan {
         disk_use: Arc<Mutex<ThumbDiskUse>>,
     ) {
         self.then(move |plan| {
-            let written_before = lock(&disk_use).written;
+            let written_before = poison::lock(&disk_use).written;
             let seen = Arc::new(Mutex::new(Vec::new()));
             let tally = seen.clone();
-            plan.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+            plan.then_for_each_entry_of(dir, move |e| {
+                poison::lock(&tally).extend(ThumbOnDisk::of(&e))
+            });
             plan.then(move |plan| {
-                let seen = std::mem::take(&mut *lock(&seen));
+                let seen = std::mem::take(&mut *poison::lock(&seen));
                 let trim = thumbs_to_trim(seen, cap, trimmed_to);
-                lock(&disk_use).scanned(trim.left, written_before);
+                poison::lock(&disk_use).scanned(trim.left, written_before);
                 plan.then_remove_each(trim.paths);
             });
         });
@@ -1061,7 +1064,7 @@ impl Plan {
 }
 
 fn mark(path: &Path, what: &str) {
-    if let Err(e) = write_atomic(path, b"") {
+    if let Err(e) = write_atomic(path, b"", Durability::SyncedToDisk) {
         eprintln!("prism: can't mark {what}: {e}");
     }
 }
@@ -1174,27 +1177,19 @@ impl Library {
         };
         let dir = app_dir.join(LIBRARY_DIR);
         let path = dir.join(LIBRARY_FILE);
-        let read = std::fs::read(&path).map_err(|e| (e.kind(), e.to_string()));
-        let parsed = match read {
-            Err((std::io::ErrorKind::NotFound, _)) => Ok(None),
-            Err((_, e)) => Err(e),
-            Ok(bytes) => serde_json::from_slice::<LibraryFile>(&bytes)
-                .map(Some)
-                .map_err(|e| e.to_string()),
-        };
-        match parsed {
-            Ok(None) => {
+        match KeptFile::<LibraryFile>::read(&path) {
+            KeptFile::Missing => {
                 let lib = Self::new(wake, Some(dir), LibraryFile::empty(), None);
                 lib.clean_old_thumbs();
                 lib
             }
-            Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
+            KeptFile::Read(f) if f.version <= LIBRARY_VERSION => {
                 let lib = Self::new(wake, Some(dir), f, None);
                 lib.clean_old_thumbs();
                 lib.sweep();
                 lib
             }
-            Ok(Some(f)) => {
+            KeptFile::Read(f) => {
                 eprintln!(
                     "prism: library.json is version {}, newer than this app's {LIBRARY_VERSION}; not touching it",
                     f.version
@@ -1209,23 +1204,10 @@ impl Library {
                     ),
                 )
             }
-            Err(e) => {
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let aside = dir.join(format!("{LIBRARY_FILE}.corrupt-{stamp}"));
-                eprintln!(
-                    "prism: library.json can't be read ({e}); moving it to {}",
-                    aside.display()
-                );
-                let warning = match std::fs::rename(&path, &aside) {
-                    Ok(()) => format!(
-                        "Your library couldn't be read, so a new one was started (the old one is kept as {})",
-                        aside.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    Err(_) => "Your library couldn't be read, so a new one was started".into(),
-                };
-                Self::new(wake, Some(dir), LibraryFile::empty(), Some(warning))
+            KeptFile::Unread(unread) => {
+                let warning = Some(unread.warning("library"));
+                let dir = unread.a_new_one_may_take_its_place().then_some(dir);
+                Self::new(wake, dir, LibraryFile::empty(), warning)
             }
         }
     }
@@ -1590,11 +1572,14 @@ impl Library {
             .iter()
             .filter_map(|photo| Self::copy_name(&photo.uri))
             .map(|name| originals_dir.join(name));
-        lock(&self.copies_to_delete).extend(copies);
+        poison::lock(&self.copies_to_delete).extend(copies);
     }
 
     fn delete_the_removed_copies_after_the_last_queued_save(&self) {
-        let held: Vec<PathBuf> = lock(&self.copies_to_delete).iter().cloned().collect();
+        let held: Vec<PathBuf> = poison::lock(&self.copies_to_delete)
+            .iter()
+            .cloned()
+            .collect();
         if held.is_empty() {
             return;
         }
@@ -1608,7 +1593,7 @@ impl Library {
             }
             let _turn = live.on_a_worker_changing_the_files();
             remove_file(&path);
-            lock(&still_held).remove(&path);
+            poison::lock(&still_held).remove(&path);
         });
         self.queue_cleanup(
             WriterJob::RemovedCopies,
@@ -1903,7 +1888,7 @@ impl Library {
     }
 
     pub(crate) fn holds_removals(&self) -> bool {
-        !self.store.held_removals().is_empty() || !lock(&self.copies_to_delete).is_empty()
+        !self.store.held_removals().is_empty() || !poison::lock(&self.copies_to_delete).is_empty()
     }
 
     pub(crate) fn retry_records_not_on_disk(&mut self, clock: f64) -> Option<Duration> {
@@ -1947,7 +1932,7 @@ impl Library {
     }
 
     pub(crate) fn records_not_on_disk_yet(&self) -> usize {
-        lock(&self.store.not_on_disk_yet).len()
+        poison::lock(&self.store.not_on_disk_yet).len()
     }
 
     fn write_held_records_again(&self) {
@@ -2026,7 +2011,8 @@ impl Library {
             WriterJob::Library,
             Box::new(move || {
                 let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-                write_atomic(&path, &bytes).map_err(|e| format!("can't save the library: {e}"))?;
+                write_atomic(&path, &bytes, Durability::SyncedToDisk)
+                    .map_err(|e| format!("can't save the library: {e}"))?;
                 last_save_on_disk.store(this_save, Ordering::SeqCst);
                 Ok(Written::Library)
             }),
@@ -2121,16 +2107,18 @@ impl Library {
             THUMB_DISK_TRIMMED_TO_BYTES,
             self.thumb_disk_use.clone(),
         );
-        plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let older_than_this_launch = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t < started);
-            if older_than_this_launch && !copies.contains(&name) {
-                remove_file(&e.path());
-            }
-        });
+        if !an_earlier_one_was_set_aside(&dir.join(LIBRARY_FILE)) {
+            plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let older_than_this_launch = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t < started);
+                if older_than_this_launch && !copies.contains(&name) {
+                    remove_file(&e.path());
+                }
+            });
+        }
         let (bucketed, picks) = (
             dir.join(PICKS_BUCKETED_MARK),
             dir.join(PICKER_DECODED_THUMBS_DIR),
@@ -2173,84 +2161,6 @@ fn remove_unless_gone(path: &Path) -> std::io::Result<()> {
 fn remove_file(path: &Path) {
     if let Err(e) = remove_unless_gone(path) {
         eprintln!("prism: can't delete {}: {e}", path.display());
-    }
-}
-
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    StagedWrite::beside(path, bytes, Durability::SyncedToDisk)?.put_in_place()
-}
-
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    match std::fs::File::open(dir)?.sync_all() {
-        Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),
-        synced => synced,
-    }
-}
-
-fn this_storage_syncs_no_folders(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Durability {
-    SyncedToDisk,
-    Regenerable,
-}
-
-struct StagedWrite {
-    tmp: PathBuf,
-    path: PathBuf,
-    durability: Durability,
-}
-
-impl StagedWrite {
-    fn beside(path: &Path, bytes: &[u8], durability: Durability) -> std::io::Result<Self> {
-        static TMP: AtomicU64 = AtomicU64::new(0);
-        let dir = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(
-            ".{}.{}-{}.tmp",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id(),
-            TMP.fetch_add(1, Ordering::SeqCst)
-        ));
-        let written = (|| {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(bytes)?;
-            if durability == Durability::SyncedToDisk {
-                f.sync_all()?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        Ok(Self {
-            tmp,
-            path: path.to_path_buf(),
-            durability,
-        })
-    }
-
-    fn put_in_place(self) -> std::io::Result<()> {
-        if let Err(e) = std::fs::rename(&self.tmp, &self.path) {
-            self.discard();
-            return Err(e);
-        }
-        if self.durability == Durability::SyncedToDisk
-            && let Some(dir) = self.path.parent()
-        {
-            let _ = sync_dir(dir);
-        }
-        Ok(())
-    }
-
-    fn discard(self) {
-        let _ = std::fs::remove_file(&self.tmp);
     }
 }
 
@@ -2324,7 +2234,7 @@ pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> 
     StagedWrite::beside(
         path,
         &encode_thumb(width, height, rgba)?,
-        Durability::Regenerable,
+        Durability::LeftToTheSystem,
     )
     .and_then(StagedWrite::put_in_place)
     .map_err(|e| e.to_string())
@@ -3300,7 +3210,7 @@ pub(crate) mod tests {
         plan.then_for_each(
             lib.photos.iter().map(|p| p.id).collect::<Vec<_>>(),
             move |_| {
-                let _ = lock(&cleanup_may_end).recv();
+                let _ = poison::lock(&cleanup_may_end).recv();
             },
         );
         lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
@@ -3883,6 +3793,22 @@ pub(crate) mod tests {
             uris(&Library::load(Some(&dir), &crate::jobs::AppWake::default())),
             ["a"]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_copied_originals_of_a_library_that_could_not_be_read_are_never_deleted() {
+        let dir = temp_dir("corrupt-copies");
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
+        std::fs::create_dir_all(&originals).unwrap();
+        std::fs::write(originals.join("a.jpg"), b"the only copy").unwrap();
+        std::fs::write(dir.join(LIBRARY_DIR).join(LIBRARY_FILE), b"{\"ver").unwrap();
+        let mut lib = start();
+        lib.import(&[pair("b")], 0, OncePlaced::Nothing);
+        lib.flush();
+        start().flush();
+        assert!(originals.join("a.jpg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

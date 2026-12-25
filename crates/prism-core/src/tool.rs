@@ -3,6 +3,7 @@ use crate::host::{HostData, MlRun, MlSetting, MlSettingValue};
 use crate::params::{
     OptionKey, ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
 };
+use crate::poison;
 use crate::util::ContentHash;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -1178,9 +1179,7 @@ impl StalledHooks {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Hook, HookError>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        poison::lock(&self.0)
     }
 }
 

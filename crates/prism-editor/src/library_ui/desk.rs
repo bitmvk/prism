@@ -1,6 +1,7 @@
 use super::*;
 use crate::library::{Meta, TagId};
 use crate::settings::TileSize;
+use prism_core::raw::is_raw_name;
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
 use std::path::MAIN_SEPARATOR;
 
@@ -25,9 +26,7 @@ const RECENT_HOURS: i64 = 7 * 24;
 const META_QUEUED_AT_MOST: usize = 48;
 const META_QUEUED_REFILLED_BELOW: usize = META_QUEUED_AT_MOST / 4;
 const META_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
-const RAW_EXTENSIONS: [&str; 12] = [
-    "nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw", "nrw", "raw",
-];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Collection {
     #[default]
@@ -64,7 +63,7 @@ impl Chip {
             Chip::All => true,
             Chip::Edited => p.edited,
             Chip::Unedited => !p.edited,
-            Chip::Raw => is_raw(&p.name),
+            Chip::Raw => is_raw_name(&p.name),
         }
     }
 }
@@ -240,14 +239,6 @@ impl Desk {
     }
 }
 
-fn is_raw(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        RAW_EXTENSIONS
-            .iter()
-            .any(|x| extension.eq_ignore_ascii_case(x))
-    })
-}
-
 fn folder_prefix(folder: &str) -> String {
     let mut f = folder.trim_end_matches(MAIN_SEPARATOR).to_string();
     f.push(MAIN_SEPARATOR);
@@ -368,7 +359,7 @@ fn queue_meta_to_read(s: &mut State) {
     if !s.lib.library.has_meta_to_read() {
         return;
     }
-    let queued = s.lib.desk.meta_jobs.with_queue(|q| q.len());
+    let queued = s.lib.desk.meta_jobs.queued();
     if queued > META_QUEUED_REFILLED_BELOW {
         return;
     }
@@ -659,30 +650,36 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_raw_file_is_known_by_its_extension_in_either_case() {
-        for name in ["a.dng", "a.DNG", "a.b.Cr3"] {
-            assert!(is_raw(name), "{name}");
-        }
-        for name in ["a.jpg", "dng", "a.dng.jpg", "adng"] {
-            assert!(!is_raw(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_info_panels_preview_of_a_very_tall_photo_keeps_its_own_shape_limit() {
-        let tall = Photo {
+    fn photo_named(name: &str) -> Photo {
+        Photo {
             id: PhotoId::for_test(1),
-            uri: "fake:tall".into(),
-            name: "tall.jpg".into(),
+            uri: format!("fake:{name}"),
+            name: name.into(),
             added: 0,
             source: None,
             edited: false,
             opened_as: None,
             key: None,
-            aspect: Some(0.1),
+            aspect: None,
             meta: None,
             tags: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_raw_chip_keeps_every_kind_of_raw_the_app_opens() {
+        for name in ["a.dng", "a.CR3", "a.crw", "a.3fr", "a.iiq", "a.x3f"] {
+            assert_eq!(media::MediaKind::of("", name), media::MediaKind::Raw);
+            assert!(Chip::Raw.keeps(&photo_named(name)), "{name}");
+        }
+        assert!(!Chip::Raw.keeps(&photo_named("a.jpg")));
+    }
+
+    #[test]
+    fn the_info_panels_preview_of_a_very_tall_photo_keeps_its_own_shape_limit() {
+        let tall = Photo {
+            aspect: Some(0.1),
+            ..photo_named("tall.jpg")
         };
         let (w, h) = info_preview_box(&tall);
         assert_eq!(

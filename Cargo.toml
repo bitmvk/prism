@@ -10,6 +10,9 @@ version = "0.10.199+looks"
 [workspace.lints.rust]
 unconditional_recursion = "deny"
 
+[workspace.lints.clippy]
+all = "deny"
+
 [workspace.metadata.android]
 ndk = "29.0.14206865"
 min_api = 26

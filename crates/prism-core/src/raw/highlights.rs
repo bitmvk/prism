@@ -1,6 +1,6 @@
 use crate::geom::Size;
 use crate::io::{Cfa, GainMap, GainRows};
-use crate::util::fill_rows_in_parallel;
+use crate::parallel::fill_rows_in_parallel;
 use clip_limits::ClipLimits;
 use colour_lines::ColourLines;
 use inward_fill::{Anchor, Anchors, Field};

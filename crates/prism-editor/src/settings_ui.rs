@@ -1154,7 +1154,6 @@ fn general_page(s: &State) -> Vec<El> {
 
 fn photo_drag_choices(s: &State) -> Choices {
     Choices {
-        title: "Drag on the photo",
         message: Some("With a tool open, one finger on the photo adjusts its sliders and two fingers pan. Choose whether one finger still adjusts once zoomed in, or pans.".into()),
         key: crate::settings_ui::keys::SETTING_GESTURE,
         options: (PhotoDrag::ALL.iter().enumerate())
@@ -1167,9 +1166,7 @@ fn photo_drag_choices(s: &State) -> Choices {
                 )
             })
             .collect(),
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..Choices::empty("Drag on the photo")
     }
 }
 
@@ -1195,7 +1192,6 @@ fn editing_page(s: &State) -> Vec<El> {
 
 fn guides_choices(s: &State) -> Choices {
     Choices {
-        title: "Unapplied guides",
         message: Some("Guided Upright aligns the photo when you tap Done. Leaving its panel before that can ask, or always apply or discard the new guides.".into()),
         key: keys::SETTING_GUIDES,
         options: (UnappliedGuides::ALL.iter().enumerate())
@@ -1208,9 +1204,7 @@ fn guides_choices(s: &State) -> Choices {
                 )
             })
             .collect(),
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..Choices::empty("Unapplied guides")
     }
 }
 
@@ -1457,8 +1451,6 @@ fn export_choices_of<T: Copy + PartialEq + 'static>(
     f: fn(&mut ExportChoice, T),
 ) -> Choices {
     Choices {
-        title,
-        message: None,
         key,
         options: items
             .into_iter()
@@ -1468,9 +1460,7 @@ fn export_choices_of<T: Copy + PartialEq + 'static>(
                 })
             })
             .collect(),
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..Choices::empty(title)
     }
 }
 
@@ -1744,13 +1734,10 @@ fn location_choices(s: &State) -> Choices {
         )
     });
     Choices {
-        title: "Export location",
         message: Some("A name already there gets a number added.".into()),
         key: crate::settings_ui::keys::SETTING_EXPORT_WHERE,
         options,
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..Choices::empty("Export location")
     }
 }
 
@@ -1868,24 +1855,34 @@ fn about_page(s: &State) -> Vec<El> {
                 Some("Crash reasons and recent activity for debugging".into()),
                 Tone::Plain,
                 Some(Rc::new(|s: &mut State, _tx: &mut Tx| {
-                    let text = crate::diag::snapshot(s.lib.media.as_ref());
-                    if s.lib.media.share_text("Prism diagnostic log", &text) {
-                        s.toast_what_happened("Opened share sheet", ToastKind::Info);
-                    } else if let Some(path) = crate::diag::log_path() {
-                        let export = path.with_file_name("diag-export.txt");
-                        let _ = std::fs::write(&export, &text);
-                        s.toast_what_happened(
-                            format!("Diagnostic log saved to {}", export.display()),
-                            ToastKind::Info,
-                        );
-                    } else {
-                        s.toast_what_happened("No diagnostic log available", ToastKind::Info);
-                    }
+                    share_the_diagnostic_log(s, crate::diag::log_path())
                 })),
             )],
         ),
         note(s, "Each AI model's licence is listed with it in AI masks."),
     ]
+}
+
+fn share_the_diagnostic_log(s: &mut State, log: Option<std::path::PathBuf>) {
+    let text = crate::diag::snapshot(s.lib.media.as_ref());
+    let (said, kind) = if s.lib.media.share_text("Prism diagnostic log", &text) {
+        ("Opened share sheet".to_string(), ToastKind::Info)
+    } else if let Some(log) = log {
+        let export = log.with_file_name("diag-export.txt");
+        match std::fs::write(&export, &text) {
+            Ok(()) => (
+                format!("Diagnostic log saved to {}", export.display()),
+                ToastKind::Info,
+            ),
+            Err(e) => (
+                format!("Can't save the diagnostic log: {e}"),
+                ToastKind::Error,
+            ),
+        }
+    } else {
+        ("No diagnostic log available".to_string(), ToastKind::Info)
+    };
+    s.toast_what_happened(said, kind);
 }
 
 pub(crate) mod keys {
@@ -1978,6 +1975,20 @@ pub(crate) mod keys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diagnostic_log_that_could_not_be_saved_is_not_called_saved() {
+        let dir = crate::library::tests::temp_dir("diag-export");
+        let mut s = State::new::<crate::app_tests::PhoneTest>();
+        share_the_diagnostic_log(&mut s, Some(dir.join("gone").join("diag.log")));
+        let said = crate::app_tests::toast_text(&s);
+        assert!(said.starts_with("Can't save the diagnostic log"), "{said}");
+        s.toasts.dismiss_all();
+        share_the_diagnostic_log(&mut s, Some(dir.join("diag.log")));
+        let said = crate::app_tests::toast_text(&s);
+        assert!(said.starts_with("Diagnostic log saved to"), "{said}");
+        assert!(dir.join("diag-export.txt").exists());
+    }
 
     #[test]
     fn closing_the_size_dialog_ends_only_its_own_entry() {

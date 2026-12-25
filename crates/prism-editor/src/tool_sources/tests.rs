@@ -737,7 +737,11 @@ fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
     let src = s.sources.source(DEFAULT_SOURCE).unwrap();
     let entry = src.tools().iter().find(|e| e.id == "bitmvk.grain").unwrap();
     let status = status(s, src, entry);
-    assert!(status.package.is_some(), "the package is kept");
+    let store = s.sources.store.as_ref().unwrap();
+    assert!(
+        store.get(BUILTIN_NAMESPACE, "bitmvk.grain").is_some(),
+        "the package is kept"
+    );
     assert_eq!(status.have, Have::BuiltIn, "the built-in is what runs");
     assert_eq!(
         tool_name_loaded(s, "bitmvk.grain").as_deref(),
@@ -862,4 +866,80 @@ fn the_source_page_and_the_update_dot_read_the_installed_tools_from_memory() {
         Have::Installed(2),
         "the files are not looked at again until something changes them"
     );
+}
+
+fn an_install_ends_without_an_engine_that_can_start(asked_while_it_starts: bool) {
+    let mut rt = app();
+    with_sources(&mut rt, &format!("no-gpu-{asked_while_it_starts}"), web());
+    rt.update(|s, _| check_due(s));
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
+    rt.state.engine.lose();
+    let ask = |rt: &mut Rt| rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
+    if asked_while_it_starts {
+        ask(&mut rt);
+    }
+    rt.update(|s, _| s.gpu_arrived(prism_core::testing::gpu(), false));
+    if !asked_while_it_starts {
+        ask(&mut rt);
+    }
+    assert!(rt.state.sources.installing.is_empty());
+    assert_eq!(
+        crate::app_tests::toast_text(&rt.state),
+        crate::state::THE_GPU_IS_UNAVAILABLE
+    );
+}
+
+#[test]
+fn an_install_asked_for_after_the_engine_could_not_start_says_so() {
+    an_install_ends_without_an_engine_that_can_start(false);
+}
+
+#[test]
+fn an_install_waiting_for_an_engine_that_can_not_start_ends_and_says_so() {
+    an_install_ends_without_an_engine_that_can_start(true);
+}
+
+fn the_sources_are_kept_when_their_file(name: &str, is_damaged_by: fn(&Path)) {
+    let mut rt = app();
+    let dir = with_sources(&mut rt, &format!("lost-{name}"), web());
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(SOURCES_FILE);
+    is_damaged_by(&file);
+    rt.update(|s, _| {
+        s.app_data = crate::app_data::AppData::load(Some(&dir), &s.wake);
+        s.sources = ToolSources::new(Some(&dir), &s.wake);
+        set_on(s, DEFAULT_SOURCE, false);
+    });
+    let failed = rt.state.app_data.writer.flush(0.0);
+    assert!(failed.is_empty(), "{failed:?}");
+    let reads_the_new_one = ToolSources::new(Some(&dir), &rt.state.wake);
+    assert!(!reads_the_new_one.sources[0].on);
+    let aside: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.to_string_lossy().contains("tool-sources.json.corrupt-"))
+        .collect();
+    let [aside] = &aside[..] else {
+        panic!("one file set aside: {aside:?}");
+    };
+    let holds = match aside.is_dir() {
+        true => aside.join("sources"),
+        false => aside.clone(),
+    };
+    assert_eq!(std::fs::read(holds).unwrap(), b"the sources");
+}
+
+#[test]
+fn a_damaged_sources_file_is_set_aside_before_a_new_one_is_written() {
+    the_sources_are_kept_when_their_file("damaged", |file| {
+        std::fs::write(file, b"the sources").unwrap();
+    });
+}
+
+#[test]
+fn a_sources_file_that_can_not_be_read_is_set_aside_before_a_new_one_is_written() {
+    the_sources_are_kept_when_their_file("unreadable", |file| {
+        std::fs::create_dir(file).unwrap();
+        std::fs::write(file.join("sources"), b"the sources").unwrap();
+    });
 }

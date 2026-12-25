@@ -1,5 +1,5 @@
 use super::{COLOURS, ReadRow, SensorFrame};
-use crate::util::for_each_row_in_parallel;
+use crate::parallel::for_each_row_in_parallel;
 
 const CLIPPED_SHARE_OF_LIMIT: f32 = 0.985;
 const NOMINAL_WHITE: f32 = 1.0;

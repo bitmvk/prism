@@ -56,6 +56,7 @@ pub(crate) struct Nudge {
     id: InstanceId,
     path: Field,
     scale: SliderScale,
+    wrote: f32,
     last_clock: f64,
 }
 
@@ -72,8 +73,9 @@ pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     let Some(n) = s.desk.pointer_nudge.take() else {
         return Needs::NOTHING;
     };
-    if let Some(v) = current_scalar(s, n.id, &n.path) {
-        set_param(s, n.id, &n.path, n.scale.snap(v), Progress::Completed);
+    if current_scalar(s, n.id, &n.path) == Some(n.wrote) {
+        let settled = n.scale.snap(n.wrote);
+        set_param(s, n.id, &n.path, settled, Progress::Completed);
     }
     Needs::REBUILD
 }
@@ -233,6 +235,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                 id,
                 path: wheel_path.clone(),
                 scale,
+                wrote: current_scalar(s, id, &wheel_path).unwrap_or(next),
                 last_clock: tx.clock(),
             });
             tx.wake_after(NUDGE_SETTLE);

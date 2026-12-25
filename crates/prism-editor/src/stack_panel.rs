@@ -247,6 +247,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         let inner = Place::Mask(id);
         let sub_drag = drag_in(sub);
         let m = sub.len();
+        let sub_pitches = pitches_of(sub);
         let holds = cross.is_some_and(|(d, _)| sub.iter().any(|e| d.is(e.id())));
         let base = if holds { 0.0 } else { shift(id) };
         let mut group = col()
@@ -261,7 +262,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                 DragRow::Entry(sub_id),
                 i,
                 m - 1,
-                pitches_of(sub),
+                sub_pitches.clone(),
                 &entry_label(s, eng, rec, e),
                 Some(cross_fn(sub_id)),
                 move |s, d| match d.cross {
@@ -311,11 +312,6 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                     .a11y_hidden(),
             );
         }
-        let demosaic_name = eng
-            .registry()
-            .tool(raw.demosaic.tool())
-            .map(|d| d.name.clone())
-            .unwrap_or_else(|| raw.demosaic.tool().0.clone());
         let raw_row = row()
             .key(crate::stack_panel::keys::ENTRY_RAW)
             .w_full()
@@ -330,7 +326,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             .opacity(0.85)
             .child(icon(s, UiIcon::Raw, 18.0))
             .child(
-                text(format!("RAW · {demosaic_name}"))
+                text(format!("RAW · {}", demosaic_name(eng, raw)))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .grow(1.0),
@@ -391,6 +387,38 @@ pub(crate) fn entry_label(s: &State, eng: &Engine, rec: &EditRecord, entry: &Sta
     }
 }
 
+pub(crate) fn demosaic_name(eng: &Engine, raw: &RawBlock) -> String {
+    let id = raw.demosaic.tool();
+    (eng.registry().tool(id)).map_or_else(|| id.0.clone(), |d| d.name.clone())
+}
+
+pub(crate) fn row_name(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    entry: &StackEntry,
+) -> (String, bool) {
+    let flag = match entry {
+        StackEntry::Tool(inst) => crate::tool_sources_ui::row_flag(s, eng, inst),
+        StackEntry::Masked(_) => None,
+    };
+    let missing = (flag.as_ref()).is_some_and(crate::tool_sources_ui::RowFlag::skipped);
+    let name = flag.map_or_else(
+        || entry_label(s, eng, rec, entry),
+        crate::tool_sources_ui::RowFlag::into_label,
+    );
+    (name, missing)
+}
+
+pub(crate) fn open_row(s: &mut State, id: InstanceId, missing: bool) {
+    if missing {
+        s.session.drags.stack = None;
+        crate::tool_sources_ui::open_missing(s, id);
+    } else {
+        open_entry(s, id);
+    }
+}
+
 pub(crate) fn stack_row(
     s: &State,
     eng: &Engine,
@@ -399,16 +427,7 @@ pub(crate) fn stack_row(
     handle: El,
 ) -> El {
     let id = entry.id();
-    let flag = match entry {
-        StackEntry::Tool(inst) => crate::tool_sources_ui::row_flag(s, eng, inst),
-        StackEntry::Masked(_) => None,
-    };
-    let missing = flag
-        .as_ref()
-        .is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-    let name = flag
-        .map(crate::tool_sources_ui::RowFlag::into_label)
-        .unwrap_or_else(|| entry_label(s, eng, rec, entry));
+    let (name, missing) = row_name(s, eng, rec, entry);
     let delete_label = format!("Delete {name}");
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
         StackEntry::Tool(inst) => (
@@ -431,14 +450,7 @@ pub(crate) fn stack_row(
         ),
     };
     let row_btn = |key: String, ic: UiIcon, label: &str| entry_button(s, key, ic, label);
-    let edit = move |s: &mut State| {
-        if missing {
-            s.session.drags.stack = None;
-            crate::tool_sources_ui::open_missing(s, id);
-        } else {
-            open_entry(s, id);
-        }
-    };
+    let edit = move |s: &mut State| open_row(s, id, missing);
     entry_row(
         crate::stack_panel::keys::entry(id),
         s.open_committed_tool() == Some(id),

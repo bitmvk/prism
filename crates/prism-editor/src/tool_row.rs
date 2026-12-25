@@ -200,7 +200,7 @@ pub(crate) fn toggle_pin(s: &mut State, id: &str) {
 
 fn pin_at(s: &mut State, id: &str, to: usize) {
     let Some(eng) = s.engine.cloned() else { return };
-    let shown = shown_pins(s, &eng);
+    let shown = shown_pins(s, &offered(s, &eng));
     let mut p = pins(s);
     p.retain(|x| x != id);
     let at = match shown.get(to) {
@@ -214,8 +214,7 @@ fn pin_at(s: &mut State, id: &str, to: usize) {
     save_pins(s, p);
 }
 
-fn shown_pins(s: &State, eng: &Engine) -> Vec<String> {
-    let offered = offered(s, eng);
+fn shown_pins(s: &State, offered: &[Cell]) -> Vec<String> {
     pins(s)
         .into_iter()
         .filter(|id| offered.iter().any(|c| c.id() == id))
@@ -224,7 +223,7 @@ fn shown_pins(s: &State, eng: &Engine) -> Vec<String> {
 
 fn move_pin(s: &mut State, from: usize, to: usize) {
     let Some(eng) = s.engine.cloned() else { return };
-    let shown = shown_pins(s, &eng);
+    let shown = shown_pins(s, &offered(s, &eng));
     if from >= shown.len() {
         return;
     }
@@ -681,7 +680,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         ));
     }
     let offered = offered(s, eng);
-    let shown = shown_pins(s, eng);
+    let shown = shown_pins(s, &offered);
     let n = shown.len();
     let editing = editing(s);
     for (i, id) in shown.iter().enumerate() {
@@ -753,7 +752,10 @@ fn row_geom(s: &State) -> RowGeom {
         .doc
         .rec()
         .map_or(0, |rec| LeadCells::of(s, rec).len());
-    let shown = s.engine.get().map_or(0, |eng| shown_pins(s, eng).len());
+    let shown = s
+        .engine
+        .get()
+        .map_or(0, |eng| shown_pins(s, &offered(s, eng)).len());
     let room = usize::from(s.pins.drag.as_ref().is_some_and(PinDrag::widens_row));
     let [x, y, w, _] = reports.viewport;
     RowGeom {
@@ -939,8 +941,9 @@ fn category_tab(key: String, label: &str, selected: bool, category: Option<Categ
 fn unpinned_list(s: &State, eng: &Engine) -> El {
     let t = tok::theme(true);
     let pinned = pins(s);
-    let n = shown_pins(s, eng).len();
-    let mut cells: Vec<Cell> = offered(s, eng)
+    let offered = offered(s, eng);
+    let n = shown_pins(s, &offered).len();
+    let mut cells: Vec<Cell> = offered
         .into_iter()
         .filter(|c| !pinned.iter().any(|p| p == c.id()))
         .collect();

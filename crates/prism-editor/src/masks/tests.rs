@@ -222,8 +222,11 @@ fn strokes(s: &State) -> Vec<prism_core::shared::Shared<Stroke>> {
 
 pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     let s = &rt.state;
-    let handles =
-        mapping_of(s).handles(s.engine.get().unwrap(), StageRect::of_xywh(photo_rect(rt)));
+    let handles = mapping_of(s).handles(
+        s,
+        s.engine.get().unwrap(),
+        StageRect::of_xywh(photo_rect(rt)),
+    );
     let p = handles
         .into_iter()
         .find(|(h, _)| h == id)
@@ -237,7 +240,7 @@ fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let eng = s.engine.get().unwrap();
     let map = Mapping::new(eng, s.session.doc.snapshot().unwrap(), id).unwrap();
     let p = map
-        .handles(eng, StageRect::of_xywh(photo_rect(rt)))
+        .handles(s, eng, StageRect::of_xywh(photo_rect(rt)))
         .into_iter()
         .find(|(h, _)| h == "center")
         .expect("handle")
@@ -798,6 +801,41 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     assert!((r * z - 0.03).abs() < 2e-3, "{r} at zoom {z}");
 }
 
+#[test]
+fn a_brush_too_small_for_the_zoom_paints_at_the_smallest_size_it_has() {
+    const SMALL_AT_FIT: f32 = 0.005;
+    const SMALLEST: f32 = 0.001;
+    let mut rt = opened();
+    let id = add(&mut rt, "bitmvk.mask.brush");
+    rt.update(|s, _| {
+        crate::set_param_value(
+            s,
+            id,
+            param_path!("size"),
+            prism_core::ParamValue::Float(SMALL_AT_FIT),
+            Progress::Completed,
+        );
+        let (aspect, frame) = (s.preview_aspect(), s.session.shown.frame_px);
+        let mut by_hand = s.zoom();
+        by_hand.zoom_at(8.0, by_hand.stage_size().centre(), aspect, frame);
+        s.set_view(
+            by_hand.transform(),
+            crate::session::view::How::ComesToRestAndRenders,
+        );
+    });
+    settled(&mut rt);
+    let zoom = rt.state.zoom().zoom;
+    assert!(
+        SMALL_AT_FIT / zoom < SMALLEST,
+        "zoom {zoom} asks for less than the smallest size"
+    );
+    let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
+    let centre = (preview[0] + preview[2] * 0.5, preview[1] + preview[3] * 0.5);
+    tap_at(&mut rt, centre);
+    settled(&mut rt);
+    assert_eq!(strokes(&rt.state)[0].radius, SMALLEST);
+}
+
 pub(crate) fn tap_at(rt: &mut Rt, p: (f32, f32)) {
     rt.pointer_down(p.0, p.1);
     rt.frame(1.0 / 60.0);
@@ -982,6 +1020,14 @@ fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
     rt.update(|s, _| crate::history::gesture_settled(s));
 }
 
+fn replace_a_tool(rt: &mut Rt, tool: prism_core::tool::ToolDef) {
+    let open = rt.state.engine.cloned().expect("an engine");
+    let mut registry = prism_core::registry::Registry::new(open.registry().limits());
+    registry.install(&prism_tools::Builtins).unwrap();
+    registry.replace_tool(tool).unwrap();
+    crate::app_tests::land_a_tool_reload(rt, open.with_registry(registry));
+}
+
 fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::ToolDef {
     let mut brush = crate::app_tests::builtin_variant("bitmvk.mask.brush");
     brush
@@ -1006,13 +1052,10 @@ fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::To
 #[test]
 fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back() {
     let mut rt = opened();
-    let open = rt.state.engine.cloned().expect("an engine");
-    let mut registry = prism_core::registry::Registry::new(open.registry().limits());
-    registry.install(&prism_tools::Builtins).unwrap();
-    registry
-        .replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size())
-        .unwrap();
-    crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
+    replace_a_tool(
+        &mut rt,
+        a_brush_whose_stroke_hook_draws_a_stroke_of_no_size(),
+    );
     add(&mut rt, "bitmvk.mask.brush");
     settled(&mut rt);
     let layer = layer_of(&rt.state);
@@ -1055,6 +1098,94 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
         rt.state.session.doc.history().len(Dir::Undo),
         steps_before,
         "a refused stroke leaves no undo step"
+    );
+}
+
+#[test]
+fn a_stroke_hook_that_fails_halfway_puts_the_layer_back_and_leaves_no_gesture_open() {
+    const STEPS: usize = 12;
+    let far_along = 0.5;
+    let mut brush = crate::app_tests::builtin_variant("bitmvk.mask.brush");
+    brush
+        .callbacks
+        .set_stroke(std::sync::Arc::new(move |_, params, _, ev| {
+            if ev.at.x > far_along {
+                return Err("no paint left".to_string().into());
+            }
+            let painted = Stroke {
+                points: vec![prism_core::params::StrokePoint {
+                    at: ev.at,
+                    pressure: 1.0,
+                }],
+                radius: 0.05,
+                hardness: 0.5,
+                flow: 1.0,
+                erase: false,
+            };
+            params.set("strokes", vec![painted]);
+            Ok(())
+        }));
+    let mut rt = opened();
+    replace_a_tool(&mut rt, brush);
+    add(&mut rt, "bitmvk.mask.brush");
+    settled(&mut rt);
+    let layer = layer_of(&rt.state);
+    let at_start = rt.state.find_instance(layer).unwrap().clone();
+    let steps_before = rt.state.session.doc.history().len(Dir::Undo);
+    let (a, b) = (on_photo(&rt, [0.2, 0.5]), on_photo(&rt, [0.9, 0.5]));
+    let mut painted_before_the_failure = false;
+    rt.pointer_down(a.0, a.1);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=STEPS {
+        rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / STEPS as f32, a.1);
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+        painted_before_the_failure |= rt.state.find_instance(layer) != Some(&at_start);
+    }
+    rt.pointer_up(b.0, b.1);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert!(
+        painted_before_the_failure,
+        "the first half of the stroke is painted"
+    );
+    assert_eq!(
+        rt.state.find_instance(layer),
+        Some(&at_start),
+        "the layer is back at its params from the stroke's start"
+    );
+    assert!(
+        !rt.state.session.doc.history().in_gesture(),
+        "the next edit is a step of its own"
+    );
+    assert_eq!(
+        rt.state.session.doc.history().len(Dir::Undo),
+        steps_before,
+        "a failed stroke leaves no undo step"
+    );
+}
+
+#[test]
+fn a_gradient_whose_handles_hook_fails_says_so() {
+    let mut gradient = crate::app_tests::builtin_variant("bitmvk.mask.linear");
+    gradient
+        .callbacks
+        .set_handles(std::sync::Arc::new(|_, _, _| {
+            Err("no idea where they are".to_string().into())
+        }));
+    let mut rt = opened();
+    replace_a_tool(&mut rt, gradient);
+    add(&mut rt, "bitmvk.mask.linear");
+    settled(&mut rt);
+    let reason = (rt.state.hook_failures.borrow())
+        .latest_reason(
+            &ToolId::new("bitmvk.mask.linear"),
+            Hook::Handles,
+            prism_core::tool::HookFault::Errored,
+        )
+        .map(str::to_string);
+    assert!(
+        reason.is_some_and(|r| r.contains("no idea where they are")),
+        "the failure is reported"
     );
 }
 
@@ -2067,7 +2198,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
             .unwrap()
             .long_edge() as f32;
         let req = RenderRequest::full(RenderScale::new(
-            (crate::HISTOGRAM_LONG_EDGE / long).min(1.0),
+            (crate::curve_histograms::HISTOGRAM_LONG_EDGE / long).min(1.0),
         ))
         .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
         let (px, _) = eng
@@ -2150,7 +2281,7 @@ fn masked_luma(
     curve: &Instance,
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let hist = crate::render_curve_histogram(
+    let hist = crate::curve_histograms::render_curve_histogram(
         eng,
         rec,
         curve,
@@ -2171,7 +2302,7 @@ fn masked_luma(
         .unwrap()
         .long_edge() as f32;
     let req = RenderRequest::full(RenderScale::new(
-        (crate::HISTOGRAM_LONG_EDGE / long).min(1.0),
+        (crate::curve_histograms::HISTOGRAM_LONG_EDGE / long).min(1.0),
     ))
     .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
     let (px, _) = eng
@@ -2334,7 +2465,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
     });
     assert!(refused, "geometry inside a mask is an error in the record");
     assert!(
-        crate::render_curve_histogram(
+        crate::curve_histograms::render_curve_histogram(
             &eng,
             &rec,
             &curve,
@@ -2444,7 +2575,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
     let before = center(&rt);
     let r = photo_rect(&rt);
     let eng = rt.state.engine.cloned().unwrap();
-    let handles = mapping_of(&rt.state).handles(&eng, StageRect::of_xywh(r));
+    let handles = mapping_of(&rt.state).handles(&rt.state, &eng, StageRect::of_xywh(r));
     let at = handles.iter().find(|(h, _)| h == "center").unwrap().1;
     drag(&mut rt, (at.x, at.y), (at.x + 40.0, at.y + 10.0));
     settled(&mut rt);
@@ -3855,7 +3986,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert_eq!(rt.state.session.original.generation(), generation);
-    assert!(rt.state.session.original.in_flight().is_none());
+    assert!(!rt.state.session.original.in_flight());
     rt.frame(1.0);
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);

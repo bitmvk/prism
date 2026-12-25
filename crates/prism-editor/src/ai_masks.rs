@@ -1,6 +1,9 @@
 use crate::DialogTone;
 use crate::UiIcon;
 use crate::Unavailable;
+use crate::bakes::{
+    STATUS_BUTTON_H, STATUS_ERROR_H, STATUS_NOTE_H, STATUS_PAD, status_error, status_note,
+};
 use crate::document::Change;
 use crate::jobs::Jobs;
 use crate::settings::Refine;
@@ -12,6 +15,7 @@ use crate::{choose_in_record, report_refusal_of};
 use prism_core::edit::InstanceId;
 use prism_core::host::{MlSettings, ModelId};
 use prism_core::params::ParamValue;
+use prism_core::poison;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
@@ -72,9 +76,15 @@ struct Back {
     popup: Popup,
 }
 
-pub(crate) type Download = Result<(), prism_ml::InstallError>;
+type Download = Result<(), prism_ml::InstallError>;
 
-const GPU_HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_millis(180);
+const SECS_TO_WAKE_THE_APP_AND_SHOW_ITS_LAST_SMOOTH_FRAME: f32 = 0.03;
+
+fn wait_out_the_spinners_smooth_stop_before_the_gpu_stalls_drawing() {
+    let secs =
+        crate::spinner::SMOOTH_STOP_SECS + SECS_TO_WAKE_THE_APP_AND_SHOW_ITS_LAST_SMOOTH_FRAME;
+    std::thread::sleep(std::time::Duration::from_secs_f32(secs));
+}
 
 pub(crate) struct AiMasks {
     pub(crate) store: Option<Arc<ModelStore>>,
@@ -105,7 +115,7 @@ impl AiMasks {
             store.set_before_gpu_inference(Some(Arc::new(move || {
                 if handoff.swap(false, Ordering::AcqRel) {
                     wake_on_gpu.wake();
-                    std::thread::sleep(GPU_HANDOFF_WAIT);
+                    wait_out_the_spinners_smooth_stop_before_the_gpu_stalls_drawing();
                 }
             })));
             store
@@ -141,11 +151,11 @@ impl AiMasks {
         self.installed.iter().find(|m| m.manifest.id == *id)
     }
 
-    pub(crate) fn download_progress(&self, id: &ModelId) -> Option<Option<f32>> {
+    fn download_progress(&self, id: &ModelId) -> Option<Option<f32>> {
         if !self.cancels.contains_key(id) {
             return None;
         }
-        let p = self.progress.lock().unwrap_or_else(|p| p.into_inner());
+        let p = poison::lock(&self.progress);
         Some(
             p.get(id)
                 .filter(|(_, total)| *total > 0)
@@ -265,7 +275,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut rune::Tx) -> crate::needs
     }
     for (id, r) in s.ai.downloads.take_done() {
         s.ai.cancels.remove(&id);
-        (s.ai.progress.lock().unwrap_or_else(|p| p.into_inner())).remove(&id);
+        poison::lock(&s.ai.progress).remove(&id);
         match r {
             Ok(Ok(())) => replace_the_installed_models(s),
             Ok(Err(e)) if matches!(e.cause(), prism_ml::MlError::Cancelled) => {}
@@ -320,8 +330,7 @@ fn download(s: &mut State, entry: CatalogEntry) {
         Box::new(move || {
             let last_redrawn_percent = std::sync::atomic::AtomicU64::new(u64::MAX);
             let report = |done: u64, total: u64| {
-                (progress.lock().unwrap_or_else(|p| p.into_inner()))
-                    .insert(key.clone(), (done, total));
+                poison::lock(&progress).insert(key.clone(), (done, total));
                 let percent_or_mib = (done * 100).checked_div(total).unwrap_or(done >> 20);
                 if last_redrawn_percent.swap(percent_or_mib, Ordering::Relaxed) != percent_or_mib {
                     wake.wake();
@@ -482,7 +491,6 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
 fn default_choices(s: &State) -> crate::settings_ui::Choices {
     let current = default_model(s);
     crate::settings_ui::Choices {
-        title: "Default model",
         message: Some("The model new Subject and Background masks use.".into()),
         key: crate::ai_masks::keys::SETTINGS_AI_DEFAULT,
         options: (default_candidates(s).into_iter())
@@ -496,9 +504,7 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
                 )
             })
             .collect(),
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..crate::settings_ui::Choices::empty("Default model")
     }
 }
 
@@ -596,7 +602,6 @@ impl EdgeChoice {
     fn settings_dialog(self) -> crate::settings_ui::Choices {
         let key = self.settings_key;
         crate::settings_ui::Choices {
-            title: self.title,
             message: Some(self.about.into()),
             key,
             options: (self.options.into_iter())
@@ -609,9 +614,7 @@ impl EdgeChoice {
                     )
                 })
                 .collect(),
-            extra: Vec::new(),
-            ok: None,
-            back: None,
+            ..crate::settings_ui::Choices::empty(self.title)
         }
     }
 
@@ -840,7 +843,7 @@ fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::S
     give_the_engine_a_changed_choice_of_models(s);
 }
 
-pub(crate) fn matting_choice(s: &State) -> Option<ModelId> {
+fn matting_choice(s: &State) -> Option<ModelId> {
     let models: Vec<ai_mask::MattingModel> =
         (prism_ml::matting_files_gpu_ones_first(&s.ai.installed).into_iter())
             .map(|m| ai_mask::MattingModel {
@@ -998,32 +1001,56 @@ fn note(s: &str) -> El {
         .wrap()
 }
 
-fn models_menu(s: &State, id: InstanceId, on: Surface) -> Option<[El; 2]> {
-    if crate::dropdown::opens_anchored(s) {
-        return models_dropdown(s, id, on);
+struct ModelChoice {
+    id: ModelId,
+    name: String,
+    is_current: bool,
+    is_default: bool,
+    can_run: bool,
+}
+
+impl ModelChoice {
+    fn all_for(s: &State, layer: InstanceId) -> Option<Vec<Self>> {
+        let current = layer_model(s, s.find_instance(layer)?);
+        let default = default_model(s);
+        let choices = (s.ai.subject_models().into_iter()).map(|m| Self {
+            is_current: current.as_ref() == Some(&m.manifest.id),
+            is_default: default.as_ref() == Some(&m.manifest.id),
+            can_run: m.manifest.can_run(),
+            id: m.manifest.id.clone(),
+            name: m.manifest.name.clone(),
+        });
+        Some(choices.collect())
     }
-    let inst = s.find_instance(id)?;
-    let t = tok::theme(true);
-    let current = layer_model(s, inst);
-    let default = default_model(s);
-    let mut list = col()
-        .key("ai-models-list")
-        .w_full()
-        .gap(crate::STACK_ROW_GAP)
-        .role("radiogroup")
-        .label("Models");
-    let installed = s.ai.subject_models();
-    if installed.is_empty() {
-        list = list.child(note("No subject model is installed yet."));
+
+    fn row(self, s: &State, layer: InstanceId, drops_down: bool) -> El {
+        let shell_key = format!("ai-model-row-{}", self.id);
+        let (shell, option) = match drops_down {
+            true => (
+                crate::dropdown::row_shell(shell_key, self.is_current),
+                self.option_in_a_dropdown(s),
+            ),
+            false => (
+                crate::entry_row(shell_key, self.is_current),
+                self.option_in_a_sheet(),
+            ),
+        };
+        let more = self.can_run.then(|| self.more(s, layer, drops_down));
+        shell.child(self.chosen_by(option, layer)).children(more)
     }
-    for m in installed {
-        let mid = m.manifest.id.clone();
-        let name = m.manifest.name.clone();
-        let is_current = current.as_ref() == Some(&mid);
-        let runs = m.manifest.can_run();
-        let is_default = default.as_ref() == Some(&mid);
-        let mut option = row()
-            .key(keys::ai_model_option(&mid))
+
+    fn option_in_a_dropdown(&self, s: &State) -> El {
+        use crate::dropdown;
+        dropdown::row_body(keys::ai_model_option(&self.id))
+            .child(dropdown::row_name(self.name.clone(), self.can_run))
+            .children(self.is_default.then(|| dropdown::badge("Default")))
+            .child(dropdown::mark(s, self.is_current))
+    }
+
+    fn option_in_a_sheet(&self) -> El {
+        let t = tok::theme(true);
+        let option = row()
+            .key(keys::ai_model_option(&self.id))
             .grow(1.0)
             .min_w(0.0)
             .h(crate::STACK_ROW_H)
@@ -1031,125 +1058,86 @@ fn models_menu(s: &State, id: InstanceId, on: Surface) -> Option<[El; 2]> {
             .gap(8.0)
             .center_y()
             .radius(12.0)
-            .role("radio")
-            .checked(is_current)
-            .child(crate::entry_name(name.clone(), runs).a11y_hidden())
-            .children(is_default.then(|| {
+            .child(crate::entry_name(self.name.clone(), self.can_run).a11y_hidden())
+            .children(self.is_default.then(|| {
                 text("Default")
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .pr(4.0)
                     .a11y_hidden()
             }));
-        option = if runs {
-            let chosen = mid.clone();
-            option
-                .hover(t.hover)
-                .press(t.press)
-                .label(if is_default {
-                    format!("{name}, default")
-                } else {
-                    name.clone()
-                })
-                .on_press(move |s: &mut State| {
-                    s.ai.popup = None;
-                    if !is_current {
-                        choose(s, id, Some(chosen.clone()), None);
-                    }
-                })
-        } else {
-            option.unavailable().label(format!("{name}: {CANT_RUN}"))
-        };
-        let more = runs.then(|| {
-            let mid = mid.clone();
-            crate::entry_button(
-                s,
-                keys::ai_model_more(&mid),
-                UiIcon::More,
-                &format!("More for {name}"),
-            )
-            .has_popup(rune::HasPopup::Menu)
-            .on_press(move |s: &mut State| s.ai.popup = Some(Popup::More(id, mid.clone())))
-        });
-        list = list.child(
-            crate::entry_row(format!("ai-model-row-{mid}"), is_current)
-                .child(option)
-                .children(more),
-        );
+        match self.can_run {
+            true => option.hover(t.hover).press(t.press),
+            false => option,
+        }
     }
-    let body = col().w_full().gap(8.0).child(list).child(note(
-        "More models can be downloaded in the Library's Settings.",
-    ));
-    Some(card(s, "ai-models-menu", "Model".into(), None, body, on))
+
+    fn more(&self, s: &State, layer: InstanceId, drops_down: bool) -> El {
+        let (key, label) = (
+            keys::ai_model_more(&self.id),
+            format!("More for {}", self.name),
+        );
+        let button = match drops_down {
+            true => crate::dropdown::icon_button(s, key, UiIcon::More, &label),
+            false => crate::entry_button(s, key, UiIcon::More, &label),
+        };
+        let popup = Popup::More(layer, self.id.clone());
+        button
+            .has_popup(rune::HasPopup::Menu)
+            .on_press(move |s: &mut State| s.ai.popup = Some(popup.clone()))
+    }
+
+    fn chosen_by(self, option: El, layer: InstanceId) -> El {
+        let option = option.role("radio").checked(self.is_current);
+        if !self.can_run {
+            let label = format!("{}: {CANT_RUN}", self.name);
+            return option.unavailable().label(label);
+        }
+        let label = match self.is_default {
+            true => format!("{}, default", self.name),
+            false => self.name,
+        };
+        let (model, is_current) = (self.id, self.is_current);
+        option.label(label).on_press(move |s: &mut State| {
+            s.ai.popup = None;
+            if !is_current {
+                choose(s, layer, Some(model.clone()), None);
+            }
+        })
+    }
 }
 
-fn models_dropdown(s: &State, id: InstanceId, on: Surface) -> Option<[El; 2]> {
-    use crate::dropdown;
-    let inst = s.find_instance(id)?;
-    let current = layer_model(s, inst);
-    let default = default_model(s);
-    let mut list = col()
+fn models_menu(s: &State, id: InstanceId, on: Surface) -> Option<[El; 2]> {
+    let drops_down = crate::dropdown::opens_anchored(s);
+    let say: fn(&str) -> El = match drops_down {
+        true => crate::dropdown::message,
+        false => note,
+    };
+    let choices = ModelChoice::all_for(s, id)?;
+    let none = choices
+        .is_empty()
+        .then(|| say("No subject model is installed yet."));
+    let rows = choices.into_iter().map(|m| m.row(s, id, drops_down));
+    let list = col()
         .key("ai-models-list")
         .w_full()
         .role("radiogroup")
-        .label("Models");
-    let installed = s.ai.subject_models();
-    if installed.is_empty() {
-        list = list.child(dropdown::message("No subject model is installed yet."));
-    }
-    for m in installed {
-        let mid = m.manifest.id.clone();
-        let name = m.manifest.name.clone();
-        let is_current = current.as_ref() == Some(&mid);
-        let runs = m.manifest.can_run();
-        let is_default = default.as_ref() == Some(&mid);
-        let option = dropdown::row_body(keys::ai_model_option(&mid))
-            .role("radio")
-            .checked(is_current)
-            .child(dropdown::row_name(name.clone(), runs))
-            .children(is_default.then(|| dropdown::badge("Default")))
-            .child(dropdown::mark(s, is_current));
-        let option = if runs {
-            let chosen = mid.clone();
-            option
-                .label(if is_default {
-                    format!("{name}, default")
-                } else {
-                    name.clone()
-                })
-                .on_press(move |s: &mut State| {
-                    s.ai.popup = None;
-                    if !is_current {
-                        choose(s, id, Some(chosen.clone()), None);
-                    }
-                })
-        } else {
-            option.unavailable().label(format!("{name}: {CANT_RUN}"))
-        };
-        let more = runs.then(|| {
-            let mid = mid.clone();
-            dropdown::icon_button(
-                s,
-                keys::ai_model_more(&mid),
-                UiIcon::More,
-                &format!("More for {name}"),
-            )
-            .has_popup(rune::HasPopup::Menu)
-            .on_press(move |s: &mut State| s.ai.popup = Some(Popup::More(id, mid.clone())))
-        });
-        list = list.child(
-            dropdown::row_shell(format!("ai-model-row-{mid}"), is_current)
-                .child(option)
-                .children(more),
-        );
-    }
-    let body = col()
-        .w_full()
-        .child(list)
-        .child(dropdown::separator())
-        .child(dropdown::message(
-            "More models can be downloaded in the Library's Settings.",
-        ));
+        .label("Models")
+        .children(none)
+        .children(rows);
+    let where_more_are = say("More models can be downloaded in the Library's Settings.");
+    let body = match drops_down {
+        true => col()
+            .w_full()
+            .child(list)
+            .child(crate::dropdown::separator())
+            .child(where_more_are),
+        false => col()
+            .w_full()
+            .gap(8.0)
+            .child(list.gap(crate::STACK_ROW_GAP))
+            .child(where_more_are),
+    };
     Some(card(s, "ai-models-menu", "Model".into(), None, body, on))
 }
 
@@ -1386,7 +1374,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         )
 }
 
-fn status_note(s: &State, id: InstanceId) -> Option<&'static str> {
+fn problem_of(s: &State, id: InstanceId) -> Option<&'static str> {
     let model = s.find_instance(id).and_then(|i| layer_model(s, i));
     if model.is_none() {
         Some("No model: download one in Settings")
@@ -1402,35 +1390,17 @@ fn failed(s: &State, id: InstanceId) -> bool {
 }
 
 pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
-    let t = tok::theme(true);
     let mut c = col()
         .key(crate::ai_masks::keys::ai_status(id))
         .w_full()
         .py(STATUS_PAD)
         .child(model_picker(s, id));
-    if let Some(note) = status_note(s, id) {
-        c = c.child(
-            row().w_full().h(NOTE_H).center_y().child(
-                text(note.to_string())
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .min_w(0.0)
-                    .truncate(),
-            ),
-        );
+    if let Some(note) = problem_of(s, id) {
+        c = c.child(status_note(text(note)));
     }
     if let Some(e) = s.bakes.failed(id) {
-        c = c.child(
-            col().w_full().min_w(0.0).h(ERROR_H).clip_soft(0.0).child(
-                text(e.to_string())
-                    .key(format!("ai-error-{}", id.number()))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .min_w(0.0)
-                    .wrap(),
-            ),
-        );
+        let key = format!("ai-error-{}", id.number());
+        c = c.child(status_error(key, e.to_string()));
     }
     let make = crate::value_entry::dialog_button(
         crate::Look::of(s),
@@ -1448,20 +1418,12 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
 }
 
 pub(crate) fn status_h(s: &State, id: InstanceId) -> f32 {
-    let note = if status_note(s, id).is_some() {
-        NOTE_H
-    } else {
-        0.0
-    };
-    let error = if failed(s, id) { ERROR_H } else { 0.0 };
-    2.0 * STATUS_PAD + MODEL_ROW_H + note + error + MAKE_H
+    let note = problem_of(s, id).map_or(0.0, |_| STATUS_NOTE_H);
+    let error = if failed(s, id) { STATUS_ERROR_H } else { 0.0 };
+    2.0 * STATUS_PAD + MODEL_ROW_H + note + error + STATUS_BUTTON_H
 }
 
-const STATUS_PAD: f32 = 6.0;
 const MODEL_ROW_H: f32 = 48.0;
-const NOTE_H: f32 = 32.0;
-const ERROR_H: f32 = 54.0;
-const MAKE_H: f32 = 48.0;
 const RUN_SPINNER_WIDTH: f32 = 152.0;
 
 pub(crate) fn cancel_run(s: &mut State) -> bool {

@@ -233,6 +233,45 @@ fn a_superseded_fit_refresh_leaves_the_zoomed_look_to_be_asked_for_again() {
     the_published_look_is_of_the_drawn_version(&rt);
 }
 
+const LOOK_FAILED: &str = "the look can't be read";
+
+fn zoomed_with_a_failed_look() -> Runtime<State> {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    settle(&mut rt, "on the desktop", idle);
+    zoom_to_200_percent(&mut rt);
+    rt.state.session.published.look = None;
+    let wanted = crate::readback::ReadbacksWanted::Look(
+        crate::desktop::scopes::preview_consumers(&rt.state).shown,
+    );
+    let drawn = rt.state.session.doc.drawn_version();
+    let look = &mut rt.state.session.jobs.look_while_zoomed;
+    look.asked_for = Some((drawn, wanted));
+    look.job.request(|| Err(LOOK_FAILED.to_string()));
+    settle(&mut rt, "the failed look landed", idle);
+    assert!(crate::app_tests::toast_text(&rt.state).ends_with(LOOK_FAILED));
+    rt
+}
+
+#[test]
+fn a_zoomed_look_that_failed_is_not_asked_for_again_while_nothing_changes() {
+    let mut rt = zoomed_with_a_failed_look();
+    for _ in 0..30 {
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    assert!(rt.state.session.published.look.is_none());
+}
+
+#[test]
+fn a_zoomed_look_that_failed_is_asked_for_again_once_the_photo_is_zoomed_into_again() {
+    let mut rt = zoomed_with_a_failed_look();
+    rt.update(|s, _| s.clear_zoom());
+    settle(&mut rt, "the whole photo", idle);
+    rt.state.session.published.look = None;
+    zoom_to_200_percent(&mut rt);
+    the_published_look_is_of_the_drawn_version(&rt);
+}
+
 fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();

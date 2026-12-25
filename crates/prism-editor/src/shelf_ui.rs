@@ -269,13 +269,10 @@ pub(crate) fn ok_once_named(s: &State, label: &str, press: fn(&mut State)) -> El
 
 fn field_dialog(s: &State, title: &'static str, ok: &str, submit: fn(&mut State)) -> Choices {
     Choices {
-        title,
-        message: None,
         key: keys::NAME,
-        options: Vec::new(),
         extra: vec![name_field(s, "Name", submit)],
         ok: Some(ok_once_named(s, ok, submit)),
-        back: None,
+        ..Choices::empty(title)
     }
 }
 
@@ -299,11 +296,8 @@ fn rename_category_choices(s: &State) -> Choices {
 
 fn delete_choices(s: &State) -> Choices {
     Choices {
-        title: "Delete it?",
         message: Some("Photos that use it keep it. This can't be undone.".into()),
         key: keys::DELETE,
-        options: Vec::new(),
-        extra: Vec::new(),
         ok: Some(
             dialog_button(Look::of(s), keys::OK, "Delete", DialogTone::Danger).on_press(
                 |s: &mut State| {
@@ -316,7 +310,7 @@ fn delete_choices(s: &State) -> Choices {
                 },
             ),
         ),
-        back: None,
+        ..Choices::empty("Delete it?")
     }
 }
 

@@ -166,7 +166,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         inst,
         &std::sync::Arc::new(def.clone()),
         &def.params,
-        frame,
+        Ctx::new(1.0, prism_core::Size::new(1, 1), frame),
         crate::geometry::Aspect::of_ratio(1.0),
         &widgets::LineLayer::at_rest(
             crate::geometry::StageSize::new(200.0, 200.0),
@@ -216,7 +216,11 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             inst,
             &std::sync::Arc::new(def.clone()),
             &def.params,
-            Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
+            Ctx::new(
+                1.0,
+                prism_core::Size::new(1, 1),
+                Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
+            ),
             crate::geometry::Aspect::of_ratio(1.0),
             &widgets::LineLayer::at_rest(
                 crate::geometry::StageSize::new(200.0, 200.0),
@@ -712,7 +716,7 @@ fn wheel_hue_ramp_is_the_applied_tint() {
         });
         let [_, a, b] = rendered(&rec);
         let applied = (b - base_b).atan2(a - base_a).to_degrees();
-        let drawn = oklab_hue(widgets::hue_srgb(hue));
+        let drawn = oklab_hue(prism_core::saturated_srgb_at_wheel_hue(hue));
         assert!(
             hue_difference(applied, drawn).abs() < 0.1,
             "at {hue}° the wheel shows {drawn:.2}° and the tool applies {applied:.2}°"
@@ -727,7 +731,7 @@ fn wheel_rim_stays_near_the_applied_tint() {
     for degrees in 0..360 {
         let hue = degrees as f32;
         let rim = widgets::wheel_srgb(hue, 1.0);
-        let ramp = widgets::hue_srgb(hue);
+        let ramp = prism_core::saturated_srgb_at_wheel_hue(hue);
         assert!(
             hue_difference(hsv_hue(rim), hsv_hue(ramp)).abs() < 0.01,
             "the fitted shaping changed the HSV hue at {hue}°"
@@ -757,7 +761,7 @@ fn wheel_has_no_ridges_at_the_hue_corners() {
             })
             .fold(0.0, f32::max)
     };
-    let ramp = sharpest(&widgets::hue_srgb);
+    let ramp = sharpest(&prism_core::saturated_srgb_at_wheel_hue);
     assert!(ramp < 0.0015, "the hue ramp bends by {ramp} per degree²");
     for radius in [0.25, 0.5, 0.75, 1.0] {
         let disc = sharpest(&|hue| widgets::wheel_srgb(hue, radius));
@@ -4334,4 +4338,128 @@ fn a_runtime_built_from_a_test_spec_shows_the_popup_menus_the_app_asks_for() {
         rt.state.desk.popup_request.is_some(),
         "the popup menu reached the app's popup hook"
     );
+}
+
+fn instances_held_by_the_caches_of_the_session(s: &State) -> HashSet<InstanceId> {
+    let contexts = s.session.tool_ctx.borrow();
+    let signatures = s.session.prefix_sigs.borrow();
+    contexts.keys().chain(signatures.keys()).copied().collect()
+}
+
+#[test]
+fn a_removed_tool_and_a_dropped_pending_one_leave_nothing_in_the_caches_of_the_session() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
+    let committed = rt.state.open_committed_tool().expect("it is in the stack");
+    settle(&mut rt, "the curve is in", idle);
+    assert!(instances_held_by_the_caches_of_the_session(&rt.state).contains(&committed));
+    rt.update(|s, _| crate::stack::remove_entry(s, committed));
+    settle(&mut rt, "the curve is gone", idle);
+    assert!(!instances_held_by_the_caches_of_the_session(&rt.state).contains(&committed));
+
+    rt.update(|s, _| open_tool(s, &ToolId::new("bitmvk.tone_curve")));
+    let pending = rt.state.session.doc.pending().expect("it is pending").id();
+    settle(&mut rt, "the pending curve", idle);
+    assert!(instances_held_by_the_caches_of_the_session(&rt.state).contains(&pending));
+    rt.update(|s, _| s.close_panels());
+    settle(&mut rt, "the pending curve is dropped", idle);
+    assert!(!instances_held_by_the_caches_of_the_session(&rt.state).contains(&pending));
+}
+
+fn every_kind_open(id: InstanceId) -> Runtime<State> {
+    let spec = AppSpec {
+        init: State::new::<PhoneTest>,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..phone_app()
+    };
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
+    rt.update(|s, _| {
+        s.engine.put(keyed_engine_with(vec![every_kind_tool()]));
+        s.session
+            .doc
+            .open(record_of_every_kind(id, Pt::new(25.0, 75.0), rect));
+    });
+    rt.frame(1.0);
+    rt
+}
+
+fn drag_in_the_color_square(rt: &mut Runtime<State>, to: [f32; 2]) {
+    let [x, y, w, h] = element_rect(rt, "square");
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + w * to[0], y + h * to[1]);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn each_drag_in_the_color_picker_is_one_undo_step_that_ends_with_the_drag() {
+    let id = InstanceId::for_test(1);
+    let mut rt = every_kind_open(id);
+    let color = |rt: &Runtime<State>| current_value(&rt.state, id, param_path!("color")).cloned();
+    let steps = |rt: &Runtime<State>| rt.state.session.doc.history().len(history::Dir::Undo);
+    let [x, y, w, h] = element_rect(&rt, "square");
+    for (drag, to) in [[0.2, 0.3], [0.7, 0.8]].into_iter().enumerate() {
+        drag_in_the_color_square(&mut rt, to);
+        rt.pointer_up(x + w * to[0], y + h * to[1]);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(steps(&rt), drag + 1);
+    }
+    let kept = color(&rt);
+    drag_in_the_color_square(&mut rt, [0.9, 0.1]);
+    assert_ne!(color(&rt), kept);
+    rt.cancel_pointer();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(color(&rt), kept, "a cancelled drag puts the color back");
+    assert_eq!(steps(&rt), 2, "and leaves no step");
+    drag_in_the_color_square(&mut rt, [0.3, 0.4]);
+    rt.pointer_up(x + w * 0.3, y + h * 0.4);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(steps(&rt), 3);
+}
+
+#[test]
+fn a_finger_that_moves_after_a_double_tap_scrolls_nothing() {
+    let id = InstanceId::for_test(1);
+    let mut rt = every_kind_open(id);
+    let slider = element_rect(&rt, &param_key(id, param_path!("float")));
+    let thumb_x =
+        slider[0] + 0.3 * (slider[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
+    let range = element_rect(
+        &rt,
+        &widgets::keys::bar(&param_key(id, param_path!("range"))),
+    );
+    let track = widgets::RangeTrack::of(range[2], prism_core::params::RANGE_TOP_AT_DIFFUSE_WHITE);
+    let cell = element_rect(&rt, &format!("{}-0", param_key(id, param_path!("matrix"))));
+    for (control, [x, y]) in [
+        ("slider", [thumb_x, slider[1] + slider[3] * 0.5]),
+        (
+            "range",
+            [range[0] + track.x_of(0.4), range[1] + range[3] * 0.5],
+        ),
+        ("matrix", [cell[0] + cell[2] * 0.5, cell[1] + cell[3] * 0.5]),
+    ] {
+        rt.frame(1.0);
+        rt.update(|s, _| {
+            s.panel_scroll.set(crate::chrome::PanelScroll {
+                offset: 50.0,
+                max: 100.0,
+            })
+        });
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 0.02);
+        rt.frame(1.0 / 60.0);
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.1);
+        for step in 1..=6 {
+            let time = 0.1 + f64::from(step) / 60.0;
+            rt.touch(1, rune::TouchPhase::Moved, x, y - 8.0 * step as f32, time);
+            rt.frame(1.0 / 60.0);
+        }
+        let pans = |lock: &widgets::AxisLock| matches!(lock, widgets::AxisLock::Pan { .. });
+        assert!(!rt.state.axis_lock.values().any(pans), "{control}");
+        rt.touch(1, rune::TouchPhase::Ended, x, y - 48.0, 0.21);
+        rt.frame(1.0 / 60.0);
+    }
 }

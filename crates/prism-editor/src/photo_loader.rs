@@ -39,7 +39,7 @@ fn opening_in_flight(s: &State) -> bool {
     s.open_in_flight()
         || (s.session.doc.rec().is_some()
             && s.session.shown.open_stage < OpenStage::Full
-            && (s.session.shown.render_in_flight.is_some()
+            && (s.the_fit_of_the_current_ask_is_rendering()
                 || s.session.jobs.proxy_upgrade.in_flight()))
 }
 

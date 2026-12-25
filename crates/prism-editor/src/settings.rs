@@ -209,9 +209,7 @@ impl Settings {
             framing_lines_shown: stored(p, FRAMING_LINES_SHOWN).unwrap_or(d.framing_lines_shown),
             framing_lines: stored(p, FRAMING_LINES).unwrap_or(d.framing_lines),
             default_model: stored(p, DEFAULT_MODEL),
-            ai_refine: (stored::<String>(p, AI_REFINE))
-                .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
-                .unwrap_or(d.ai_refine),
+            ai_refine: stored(p, AI_REFINE).unwrap_or(d.ai_refine),
             ai_matting: stored(p, AI_MATTING),
             ai_targets: stored::<BTreeMap<String, Targets>>(p, AI_TARGETS)
                 .map(targets_of_prefs_keys)
@@ -286,7 +284,7 @@ impl Settings {
             }
         }
         if self.ai_refine != stored.ai_refine {
-            w.set(AI_REFINE, &refine_key(self.ai_refine).to_string());
+            w.set(AI_REFINE, &self.ai_refine);
         }
         if self.ai_targets != stored.ai_targets {
             w.set(AI_TARGETS, &targets_by_prefs_key(&self.ai_targets));
@@ -441,7 +439,8 @@ impl PresetTools {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Refine {
     #[default]
     Off,
@@ -451,28 +450,12 @@ pub(crate) enum Refine {
 }
 
 impl Refine {
-    pub(crate) const ALL: [Refine; 4] = [
-        Refine::Off,
-        Refine::TwoPass,
-        Refine::Matting,
-        Refine::TwoPassMatting,
-    ];
-
     pub(crate) fn two_pass(self) -> bool {
         matches!(self, Self::TwoPass | Self::TwoPassMatting)
     }
 
     pub(crate) fn matting(self) -> bool {
         matches!(self, Self::Matting | Self::TwoPassMatting)
-    }
-}
-
-fn refine_key(r: Refine) -> &'static str {
-    match r {
-        Refine::Off => "off",
-        Refine::TwoPass => "two_pass",
-        Refine::Matting => "matting",
-        Refine::TwoPassMatting => "two_pass_matting",
     }
 }
 
@@ -670,7 +653,12 @@ mod tests {
 
     #[test]
     fn edge_refinement_round_trips_under_its_key() {
-        for r in Refine::ALL {
+        for r in [
+            Refine::Off,
+            Refine::TwoPass,
+            Refine::Matting,
+            Refine::TwoPassMatting,
+        ] {
             let mut p = Prefs::memory();
             let mut s = Settings::load(&p);
             s.ai_refine = r;

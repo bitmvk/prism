@@ -30,12 +30,27 @@ struct Selected {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Detail {
+    QuickUnderTheFinger,
+    LongEdge(f32),
+}
+
+impl Detail {
+    fn long_edge(self) -> f32 {
+        match self {
+            Self::QuickUnderTheFinger => masks::PICK_PREVIEW_LONG_EDGE_PX,
+            Self::LongEdge(px) => px,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct OverlayKey {
     session: SessionId,
     tool: InstanceId,
     drawn: DrawnVersion,
     selected: Selected,
-    long_edge: f32,
+    detail: Detail,
 }
 
 pub(super) struct AreaOverlay {
@@ -85,13 +100,13 @@ fn wanted(s: &State) -> Option<OverlayKey> {
             color: color.color,
             tolerance: color.tolerance,
         },
-        long_edge: if shown.follows_the_finger {
-            masks::PICK_PREVIEW_LONG_EDGE_PX
+        detail: if shown.follows_the_finger {
+            Detail::QuickUnderTheFinger
         } else if s.session.doc.history().in_gesture() {
-            s.drag_long_edge()
+            Detail::LongEdge(s.drag_long_edge())
         } else {
-            s.fit_room()
-                .develop_long_edge_of(s.session.shown.base_frame_px)
+            let frame = s.session.shown.base_frame_px;
+            Detail::LongEdge(s.fit_room().develop_long_edge_of(frame))
         },
     })
 }
@@ -133,7 +148,8 @@ fn render_area(
     });
     let mask = mask.map_err(|e| e.to_string())?;
     let overlay = masks::overlay_of(mask);
-    masks::render_at(eng, &rec, overlay, key.long_edge, fit, binned, stale)
+    let long_edge = key.detail.long_edge();
+    masks::render_at(eng, &rec, overlay, long_edge, fit, binned, stale)
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
@@ -142,7 +158,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
         Some(id) => react_to_a_change_of_the_selected(s, id),
         None => s.color_pick.watched.take().is_some(),
     };
-    if let Some((key, area)) = s.color_pick.area.req.take() {
+    if let Some((key, area)) = s.color_pick.area.req.take()
+        && key.session == s.session.id()
+    {
         changed = true;
         match area {
             Ok(image) => {
@@ -203,8 +221,10 @@ fn hide_after_a_while(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn secs_until_the_finger_may_ask_again(s: &State, key: OverlayKey) -> Option<f64> {
-    let is_under_the_finger = key.long_edge == masks::PICK_PREVIEW_LONG_EDGE_PX;
-    let last = (s.color_pick.area.last_start_under_the_finger).filter(|_| is_under_the_finger)?;
+    if key.detail != Detail::QuickUnderTheFinger {
+        return None;
+    }
+    let last = s.color_pick.area.last_start_under_the_finger?;
     let wait = MIN_SECS_BETWEEN_PREVIEW_STARTS - (s.clock - last);
     (wait > 0.0).then_some(wait)
 }
@@ -216,7 +236,9 @@ fn request(s: &mut State, key: OverlayKey) {
     };
     let (life, fit) = (s.session.life(), s.fit_room());
     let binned = s.session.shown.uses_binned_stage;
-    s.color_pick.area.last_start_under_the_finger = Some(s.clock);
+    if key.detail == Detail::QuickUnderTheFinger {
+        s.color_pick.area.last_start_under_the_finger = Some(s.clock);
+    }
     s.color_pick.area.req.request(move || {
         let area = guard(
             move || render_area(&eng, (*rec).clone(), key, fit, binned, &|| life.ended()),

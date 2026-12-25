@@ -1,36 +1,38 @@
-"""Writes `matting.tflite`: a tiny stand-in for FBA's tile files, with the same I/O names and
-layout at a 64 px tile:
-  input  `dist`  [1,2,64,64]  distance to the nearest sure background (0) and foreground (1)
-  input  `image` [1,3,64,64]  RGB 0..1
-  output `matte` [1,4,64,64]  alpha = d_bg / (d_bg + d_fg), then the image as F
-The inputs are in the opposite order to FBA's files, so the app must feed them by name.
+import sys
 
-    ~/.cache/prism-ben2/venv/bin/python make_matting_tflite.py
-(the venv models/export/ben2_litert.py sets up: torch, litert_torch, ai_edge_litert, flatbuffers)
-"""
+try:
+    import flatbuffers
+    import litert_torch
+    import torch
+    from ai_edge_litert import schema_py_generated as S
+except ImportError as missing:
+    sys.exit(f"{missing}\nrun this in the venv that models/export/ben2_litert.py says how to set up")
 
-import flatbuffers
-import litert_torch
-import torch
-from ai_edge_litert import schema_py_generated as S
-
-T = 64
+TILE = 64
+DISTANCES_TO_SURE_BACKGROUND_AND_FOREGROUND = 2
+RGB = 3
+INPUT_NAME_BY_CHANNELS = {DISTANCES_TO_SURE_BACKGROUND_AND_FOREGROUND: b"dist", RGB: b"image"}
 
 
 class Matting(torch.nn.Module):
     def forward(self, dist, image):
         alpha = dist[:, :1] / (dist[:, :1] + dist[:, 1:] + 1e-6)
-        return torch.cat([alpha, image], dim=1)
+        foreground = image
+        return torch.cat([alpha, foreground], dim=1)
 
 
-litert_torch.convert(Matting().eval(), (torch.rand(1, 2, T, T), torch.rand(1, 3, T, T))).export("raw.tflite")
+def write_like_fba_but_with_the_inputs_swapped_so_they_must_be_fed_by_name():
+    dist = torch.rand(1, DISTANCES_TO_SURE_BACKGROUND_AND_FOREGROUND, TILE, TILE)
+    image = torch.rand(1, RGB, TILE, TILE)
+    litert_torch.convert(Matting().eval(), (dist, image)).export("raw.tflite")
+    name_tensors()
 
 
 def name_tensors():
     buf = bytearray(open("raw.tflite", "rb").read())
     m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
     g = m.subgraphs[0]
-    names = {i: {2: b"dist", 3: b"image"}[int(g.tensors[i].shape[1])] for i in g.inputs}
+    names = {i: INPUT_NAME_BY_CHANNELS[int(g.tensors[i].shape[1])] for i in g.inputs}
     names[g.outputs[0]] = b"matte"
     for i, n in names.items():
         g.tensors[i].name = n
@@ -42,4 +44,4 @@ def name_tensors():
     open("matting.tflite", "wb").write(b.Output())
 
 
-name_tensors()
+write_like_fba_but_with_the_inputs_swapped_so_they_must_be_fed_by_name()

@@ -682,16 +682,14 @@ fn add_button(s: &State, label: &str) -> El {
 fn confirm_choices(s: &State, address: &Address, ix: &Index) -> Choices {
     let trust = format!("{WARNING} {TRUST_ONLY}");
     Choices {
-        title: CONFIRM_TITLE,
-        message: None,
         key: keys::SETTINGS_SOURCES_ADD,
-        options: Vec::new(),
         extra: vec![
             callout(s, Callout::Caution, callout_text(s, trust)),
             preview_card(s, address, ix),
         ],
         ok: Some(add_button(s, "Add source")),
         back: Some(ts::back_to_preview),
+        ..Choices::empty(CONFIRM_TITLE)
     }
 }
 
@@ -741,13 +739,10 @@ pub(crate) fn add_choices(s: &State) -> Choices {
         }
     };
     Choices {
-        title: ADD_TITLE,
-        message: None,
         key: keys::SETTINGS_SOURCES_ADD,
-        options: Vec::new(),
         extra,
         ok: Some(ok),
-        back: None,
+        ..Choices::empty(ADD_TITLE)
     }
 }
 

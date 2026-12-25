@@ -1,8 +1,10 @@
+use crate::sha256::sha256_of;
 use crate::sources::{Entry, released_after_the_bundled_tools};
+use prism_core::files::{Durability, move_into_place, write_atomic};
 use prism_core::package::{PackageAge, PackageError};
+use prism_core::poison;
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
 use prism_core::tool::{ToolDef, ToolId};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,7 @@ pub const MAX_UNPACKED_BYTES: u64 = 4 << 20;
 
 const CURRENT_REV_FILE: &str = "current";
 const RELEASED_FILE: &str = ".released";
+const REVERTED_WITHOUT_STALLING_THE_UI: Durability = Durability::LeftToTheSystem;
 
 pub fn is_builtin(id: &str) -> bool {
     static IDS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
@@ -62,11 +65,7 @@ fn verified(entry: &Entry, zip: &[u8]) -> Result<(Files, ValidatedTool), Install
     if zip.len() as u64 != entry.bytes {
         return Err(InstallError::Checksum);
     }
-    let got: String = Sha256::digest(zip)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if !got.eq_ignore_ascii_case(&entry.sha256) {
+    if !sha256_of(zip).eq_ignore_ascii_case(&entry.sha256) {
         return Err(InstallError::Checksum);
     }
     let files = unzip(zip)?;
@@ -163,9 +162,7 @@ fn loaded_by_rev_dir() -> std::sync::MutexGuard<'static, LoadedByRevDir> {
     static LOADED: std::sync::OnceLock<std::sync::Mutex<LoadedByRevDir>> =
         std::sync::OnceLock::new();
     let loaded = LOADED.get_or_init(Default::default);
-    loaded
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    poison::lock(loaded)
 }
 
 fn load_rev_dir(dir: &Path, id: &str) -> Result<ValidatedTool, String> {
@@ -252,22 +249,22 @@ impl Store {
         let tmp = dir.join(format!(".{}.part", entry.rev));
         let _ = std::fs::remove_dir_all(&tmp);
         for (name, bytes) in &files {
-            let path = tmp.join(name);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(path, bytes)?;
+            write_atomic(&tmp.join(name), bytes, Durability::SyncedToDisk)?;
         }
         if let Some(released) = &entry.released {
-            std::fs::write(tmp.join(RELEASED_FILE), released)?;
+            write_atomic(
+                &tmp.join(RELEASED_FILE),
+                released.as_bytes(),
+                Durability::SyncedToDisk,
+            )?;
         }
         let target = dir.join(entry.rev.to_string());
         let _ = std::fs::remove_dir_all(&target);
         loaded_by_rev_dir().remove(&target);
-        std::fs::rename(&tmp, &target)?;
+        move_into_place(&tmp, &target, Durability::SyncedToDisk)?;
         loaded_by_rev_dir().insert(target, tool);
         let before = read_rev(&dir.join(CURRENT_REV_FILE));
-        write_rev_atomically(&dir, entry.rev)?;
+        make_current(&dir, entry.rev, Durability::SyncedToDisk)?;
         for r in revs(&dir) {
             if r != entry.rev && Some(r) != before {
                 let _ = std::fs::remove_dir_all(dir.join(r.to_string()));
@@ -279,7 +276,11 @@ impl Store {
     pub fn revert(&self, namespace: &str, id: &str) -> Result<u32, InstallError> {
         let previous = (self.get(namespace, id).and_then(|p| p.previous))
             .ok_or_else(|| InstallError::Io(format!("`{id}` has no earlier version kept")))?;
-        write_rev_atomically(&self.tool_dir(namespace, id), previous)?;
+        make_current(
+            &self.tool_dir(namespace, id),
+            previous,
+            REVERTED_WITHOUT_STALLING_THE_UI,
+        )?;
         Ok(previous)
     }
 
@@ -336,11 +337,9 @@ fn read_rev(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-fn write_rev_atomically(dir: &Path, rev: u32) -> Result<(), InstallError> {
-    let tmp = dir.join(".current.tmp");
-    std::fs::write(&tmp, rev.to_string())?;
-    std::fs::rename(&tmp, dir.join(CURRENT_REV_FILE))?;
-    Ok(())
+fn make_current(dir: &Path, rev: u32, durability: Durability) -> std::io::Result<()> {
+    let current = dir.join(CURRENT_REV_FILE);
+    write_atomic(&current, rev.to_string().as_bytes(), durability)
 }
 
 pub fn registry(
@@ -375,10 +374,7 @@ pub fn pack(files: &Files) -> (Vec<u8>, String) {
         w.write_all(bytes).expect("zip write");
     }
     let zip = w.finish().expect("zip").into_inner();
-    let sha = Sha256::digest(&zip)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha = sha256_of(&zip);
     (zip, sha)
 }
 

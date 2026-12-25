@@ -1,5 +1,6 @@
 use crate::{Pixels, png_pixels, svg_pixels};
 use prism_core::Instance;
+use prism_core::poison;
 use prism_core::tool::{Icon, ToolDef, ToolId};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -38,7 +39,6 @@ ui_icons! {
     Close => "x.svg",
     Raw => "sliders-horizontal.svg",
     Chevron => "chevron-down.svg",
-    ChevronUp => "chevron-up.svg",
     Mask => "circle-dashed.svg",
     Back => "arrow-left.svg",
     Undo => "undo-2.svg",
@@ -48,7 +48,6 @@ ui_icons! {
     Invert => "contrast.svg",
     MaskBackground => "mask-background.svg",
     MaskOverlay => "mask-overlay.svg",
-    MaskLayers => "mask-layers.svg",
     More => "ellipsis-vertical.svg",
     Check => "check.svg",
     Settings => "settings.svg",
@@ -57,8 +56,6 @@ ui_icons! {
     Alert => "circle-alert.svg",
     Select => "list-checks.svg",
     Grid => "layout-grid.svg",
-    Pin => "pin.svg",
-    PinOff => "pin-off.svg",
     Info => "info.svg",
     ChevronRight => "chevron-right.svg",
     Adjust => "sliders-horizontal.svg",
@@ -129,17 +126,14 @@ fn raster_cached(icon: &Icon) -> Option<Pixels> {
     }
     let key = hasher.finish();
     let cache = RASTER.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(found) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+    if let Some(found) = poison::lock(cache).get(&key) {
         return found.clone();
     }
     let built = match icon {
         Icon::Svg(svg) => svg_pixels(svg),
         Icon::Raster(png) => png_pixels(png),
     };
-    cache
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(key, built.clone());
+    poison::lock(cache).insert(key, built.clone());
     built
 }
 

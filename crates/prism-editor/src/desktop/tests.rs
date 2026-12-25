@@ -1783,3 +1783,46 @@ fn lens_profiles_unfold_inside_the_raw_section() {
     assert!(shown(&rt, crate::raw_panel::keys::LENS_PROFILES_EMPTY));
     assert!(shown(&rt, crate::raw_panel::keys::RAW_VIGNETTE));
 }
+
+#[test]
+fn a_wheel_nudge_leaves_alone_a_value_that_undo_or_typing_set_since() {
+    let mut rt = desk();
+    open_tone(&mut rt);
+    let crate::PanelView::Tool(id) = crate::panel_view(&rt.state) else {
+        panic!("Tone opens")
+    };
+    let path = param_path!("tone.contrast");
+    let slider = crate::param_key(id, path);
+    let contrast = |rt: &Rt| crate::current_scalar(&rt.state, id, path).unwrap();
+    let type_in = |rt: &mut Rt, value: &str| {
+        tap(rt, &crate::widgets::keys::value(&slider));
+        crate::app_tests::type_value(rt, value);
+        rt.key(KeyEvent::from(Key::Enter));
+        rt.frame(1.0 / 60.0);
+    };
+    let wheel = |rt: &mut Rt| {
+        let (x, y) = rt.find(&slider).unwrap();
+        rt.wheel_xy(x, y, 0.0, 100.0);
+        rt.frame(1.0 / 60.0);
+    };
+    let wait_out_the_nudge = |rt: &mut Rt| {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        settle(rt, "idle", crate::app_tests::idle);
+    };
+    type_in(&mut rt, "25.375");
+    wait_out_the_nudge(&mut rt);
+    wheel(&mut rt);
+    assert_ne!(contrast(&rt), 25.375);
+    rt.update(crate::editor::undo);
+    assert_eq!(contrast(&rt), 25.375);
+    wait_out_the_nudge(&mut rt);
+    assert_eq!(contrast(&rt), 25.375, "undone");
+
+    wheel(&mut rt);
+    type_in(&mut rt, "31.625");
+    assert_eq!(contrast(&rt), 31.625);
+    wait_out_the_nudge(&mut rt);
+    assert_eq!(contrast(&rt), 31.625, "typed");
+}

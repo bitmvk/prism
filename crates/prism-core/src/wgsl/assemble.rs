@@ -289,9 +289,9 @@ fn validate_tool_unit(
                 .to_string(),
         ));
     }
-    let declarable = |space: naga::AddressSpace| match (space, workgroup_memory) {
-        (naga::AddressSpace::Private, _) => true,
-        (naga::AddressSpace::WorkGroup, WorkgroupMemory::UpToTheWebGpuMinimum) => true,
+    let declarable = |space: naga::AddressSpace| match space {
+        naga::AddressSpace::Private => true,
+        naga::AddressSpace::WorkGroup => workgroup_memory == WorkgroupMemory::UpToTheWebGpuMinimum,
         _ => false,
     };
     if let Some((_, g)) =

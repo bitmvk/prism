@@ -1,6 +1,6 @@
 use super::*;
 use crate::fit_size::{FitRoom, PreviewDetail};
-use crate::geometry::{Aspect, ImageSize, StageInsets, StagePt, StageSize};
+use crate::geometry::{Aspect, ImageSize, StagePt, StageSize};
 use crate::session::view::ViewTransform;
 use crate::stage::{StageGeometry, ZoomView};
 use prism_core::RenderScale;
@@ -42,7 +42,7 @@ struct Bench {
 
 fn phone_stage() -> StageGeometry {
     let mut stage = StageGeometry::default();
-    stage.sync_layout(PHONE_STAGE, PHONE_DPI_SCALE, StageInsets::NONE);
+    stage.sync_layout(PHONE_STAGE, PHONE_DPI_SCALE);
     stage
 }
 
@@ -115,24 +115,22 @@ impl Bench {
     }
 
     fn refresh_the_fit(&self, room: FitRoom) {
-        crate::render::render_preview_with(
-            &self.eng,
-            &self.rec,
-            crate::render::Shown::Edit,
-            1,
-            Quality::Final,
-            None,
-            crate::document::DrawnVersion::next(),
-            false,
-            &|| false,
-            None,
-            PreviewDetail {
+        let photo = crate::render::WholePhoto {
+            rec: self.rec.clone(),
+            shown: crate::render::Shown::Edit,
+            generation: 1,
+            quality: Quality::Final,
+            crop_view: None,
+            edit_rev: crate::document::DrawnVersion::next(),
+            binned: false,
+            live: None,
+            detail: PreviewDetail {
                 fit: room,
                 interactive_long_edge: crate::render::PREVIEW_LONG_EDGE,
             },
-            crate::render::Priority::Visible,
-        )
-        .expect("the fit renders");
+            priority: crate::render::Priority::Visible,
+        };
+        (photo.render(&self.eng, prism_core::render::NEVER_STALE)).expect("the fit renders");
     }
 
     fn margin_rings(&self, z: &Zoomed) -> Vec<TileRange> {
@@ -339,7 +337,7 @@ fn fifty_megapixel_mosaic() -> SourceImage {
 #[test]
 #[ignore]
 fn perf_zoomed_tiles_develop_at_levels_one_and_two() {
-    let keyed = crate::render::make_engine(prism_core::testing::gpu()).expect("an engine");
+    let keyed = crate::engine_host::make_engine(prism_core::testing::gpu()).expect("an engine");
     let eng = Arc::new(keyed.engine);
     eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     let (_source, mut rec) = eng

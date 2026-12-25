@@ -81,6 +81,10 @@ impl StagePt {
     pub(crate) fn length(self) -> f32 {
         self.x.hypot(self.y)
     }
+
+    pub(crate) fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 impl std::ops::Add for StagePt {
@@ -200,27 +204,6 @@ impl StageRect {
 
     pub(crate) fn scaled(self, by: f32) -> Self {
         Self::of_xywh(self.to_xywh().map(|v| v * by))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct StageInsets {
-    pub(crate) top: f32,
-    pub(crate) right: f32,
-    pub(crate) bottom: f32,
-    pub(crate) left: f32,
-}
-
-impl StageInsets {
-    pub(crate) const NONE: Self = Self {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    };
-
-    pub(crate) fn to_array(self) -> [f32; 4] {
-        [self.top, self.right, self.bottom, self.left]
     }
 }
 

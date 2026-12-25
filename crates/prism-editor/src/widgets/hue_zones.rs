@@ -1,14 +1,12 @@
 use super::wheel_disc::{WheelFrame, turning_dial, wheel_face, whole_hue};
+use super::wheel_panel::{POINTER_WHEEL_MAX_PT, SIDE_COLUMN_MIN_W, SIDE_GAP};
 use super::*;
 use crate::option_dropdown::PILL_ROW_H;
 use crate::tool_panel::ParamItem;
 use prism_core::params::{HueZones, HueZonesShape};
 
-const POINTER_WHEEL_MAX_PT: f32 = 224.0;
 const BESIDE_WHEEL_MIN_PT: f32 = 120.0;
 const BESIDE_WHEEL_MAX_PT: f32 = 200.0;
-const BESIDE_GAP: f32 = 12.0;
-const COLUMN_MIN_W: f32 = 162.0;
 const BEST_FIT_H: f32 = 36.0;
 const BEST_FIT_ROW_H: f32 = BEST_FIT_H + 8.0;
 const OUTSIDE_THE_ZONES: Color = Color {
@@ -59,7 +57,7 @@ impl PhotoHues {
                 let hue = Self::degrees_of(step);
                 let nearest = (zones.zones())
                     .map(|zone| {
-                        let from_center = degrees_apart(hue, zone.center_degrees);
+                        let from_center = hue_delta(hue, zone.center_degrees).abs();
                         let outside = (from_center - zone.width_degrees * 0.5).max(0.0);
                         outside
                             + from_center
@@ -79,10 +77,6 @@ impl PhotoHues {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(0.0, |(angle, _)| angle)
     }
-}
-
-fn degrees_apart(a: f32, b: f32) -> f32 {
-    ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs()
 }
 
 pub(crate) fn shape_name(shape: HueZonesShape) -> &'static str {
@@ -133,13 +127,13 @@ impl<'a> HueZonesWheel<'a> {
             return std::iter::once(wheel).chain(rows(self.ctl)).collect();
         }
         let size = (room.min(BESIDE_WHEEL_MAX_PT))
-            .min(width - COLUMN_MIN_W - BESIDE_GAP)
+            .min(width - SIDE_COLUMN_MIN_W - SIDE_GAP)
             .max(BESIDE_WHEEL_MIN_PT);
-        let column = self.ctl.sized(width - size - BESIDE_GAP, self.ctl.fit);
+        let column = self.ctl.sized(width - size - SIDE_GAP, self.ctl.fit);
         vec![
             row()
                 .w_full()
-                .gap(BESIDE_GAP)
+                .gap(SIDE_GAP)
                 .child(self.wheel(size))
                 .child(col().w(column.width).children(rows(&column))),
         ]
@@ -354,7 +348,7 @@ mod tests {
     fn hues_around(centers: &[f32]) -> PhotoHues {
         PhotoHues(std::array::from_fn(|step| {
             let hue = PhotoHues::degrees_of(step);
-            let near = |center: &f32| degrees_apart(hue, *center) < 8.0;
+            let near = |center: &f32| hue_delta(hue, *center).abs() < 8.0;
             f32::from(u8::from(centers.iter().any(near)))
         }))
     }
@@ -367,7 +361,10 @@ mod tests {
             (HueZonesShape::RightAngle, &[350.0, 80.0], 350.0),
         ] {
             let angle = hues_around(centers).best_angle_for(shape);
-            assert!(degrees_apart(angle, expected) <= 6.0, "{shape:?}: {angle}");
+            assert!(
+                hue_delta(angle, expected).abs() <= 6.0,
+                "{shape:?}: {angle}"
+            );
         }
     }
 

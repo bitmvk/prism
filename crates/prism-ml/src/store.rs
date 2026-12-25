@@ -6,13 +6,15 @@ use crate::manifest::{
 };
 use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
+use prism_core::files::{Durability, write_whole_file_or_none};
 use prism_core::geom::Size;
 use prism_core::host::ModelId;
+use prism_core::poison;
 use prism_core::tool::CpuImage;
 use prism_tools::ai_mask::{
     InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality,
 };
-use sha2::{Digest, Sha256};
+use prism_tools::sha256::RunningSha256;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -75,7 +77,7 @@ impl Session {
         match self {
             #[cfg(not(target_os = "android"))]
             Session::Ort(_) => None,
-            Session::LiteRt(model) => Some(lock(model).fully_accelerated),
+            Session::LiteRt(model) => Some(poison::lock(model).fully_accelerated),
         }
     }
 }
@@ -170,14 +172,14 @@ impl ModelStore {
     }
 
     pub fn set_before_gpu_inference(&self, hook: Option<BeforeGpuInference>) {
-        *lock(&self.before_gpu_inference) = hook;
+        *poison::lock(&self.before_gpu_inference) = hook;
     }
 
     pub(crate) fn inferring_on(&self, accelerator: Accelerator) -> Inferring<'_> {
         let on_the_gpu = (accelerator == Accelerator::Gpu).then(|| {
             let prev = self.inferences_on_the_gpu.fetch_add(1, Ordering::AcqRel);
             if prev == 0
-                && let Some(hook) = lock(&self.before_gpu_inference).clone()
+                && let Some(hook) = poison::lock(&self.before_gpu_inference).clone()
             {
                 hook();
             }
@@ -187,18 +189,18 @@ impl ModelStore {
     }
 
     pub fn set_targets(&self, file: ModelFile, targets: Vec<Accelerator>) {
-        lock(&self.targets).insert(file, targets);
+        poison::lock(&self.targets).insert(file, targets);
     }
 
     pub fn set_cancel(&self, token: Arc<AtomicBool>) {
-        lock(&self.running).token = Some(token);
+        poison::lock(&self.running).token = Some(token);
     }
 
     pub fn cancel(&self, token: &Arc<AtomicBool>) {
         cancel_now(token);
         #[cfg(not(target_os = "android"))]
         {
-            let r = lock(&self.running);
+            let r = poison::lock(&self.running);
             if r.token.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
                 && let Some(opts) = &r.ort_options_of_run_in_flight
             {
@@ -220,18 +222,18 @@ impl ModelStore {
     }
 
     pub fn installed(&self) -> Vec<Installed> {
-        read(&self.installed).clone()
+        poison::read(&self.installed).clone()
     }
 
     pub fn get(&self, id: &ModelId) -> Option<Installed> {
-        read(&self.installed)
+        poison::read(&self.installed)
             .iter()
             .find(|i| i.manifest.id == *id)
             .cloned()
     }
 
     pub fn close_the_kept_sessions(&self) {
-        let forgotten = lock(&self.sessions).forget_where(|_| true);
+        let forgotten = poison::lock(&self.sessions).forget_where(|_| true);
         self.close_outside_the_locks(forgotten);
     }
 
@@ -247,7 +249,7 @@ impl ModelStore {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn sessions_kept(&self) -> usize {
-        lock(&self.sessions).least_recently_used_first.len()
+        poison::lock(&self.sessions).least_recently_used_first.len()
     }
 
     fn change_the_installed_model<T>(
@@ -255,7 +257,7 @@ impl ModelStore {
         id: &ModelId,
         change_on_disk: impl FnOnce(&Path) -> T,
     ) -> T {
-        let mut installed = write(&self.installed);
+        let mut installed = poison::write(&self.installed);
         let folder = self.folder(id);
         let changed = change_on_disk(&folder);
         installed.retain(|i| i.manifest.id != *id);
@@ -269,8 +271,8 @@ impl ModelStore {
 
     #[must_use = "the forgotten sessions are closed outside the locks"]
     fn forget_what_was_known_of(&self, id: &ModelId) -> Vec<Session> {
-        let forgotten = lock(&self.sessions).forget_where(|kept| kept == id);
-        lock(&self.unsupported).retain(|(model, _), _| model != id);
+        let forgotten = poison::lock(&self.sessions).forget_where(|kept| kept == id);
+        poison::lock(&self.unsupported).retain(|(model, _), _| model != id);
         forgotten
     }
 
@@ -360,12 +362,12 @@ impl ModelStore {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             });
-        lock(&self.targets).retain(|file, _| file.id != *id);
+        poison::lock(&self.targets).retain(|file, _| file.id != *id);
         removed
     }
 
     pub(crate) fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = poison::lock(&self.sessions);
         if let Some(open) = sessions.take_out(&m.id, accelerator) {
             return Ok(open);
         }
@@ -374,7 +376,7 @@ impl ModelStore {
         drop(sessions);
         self.close_outside_the_locks(closed_to_make_room);
         let opened = self.open(m, accelerator)?;
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = poison::lock(&self.sessions);
         if sessions.forgotten == forgotten_before_the_open {
             let over_the_cap = sessions.keep(m.id.clone(), accelerator, opened.clone());
             drop(sessions);
@@ -436,7 +438,7 @@ impl ModelStore {
 
     fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<Session> {
         let key = (m.id.clone(), accel);
-        if let Some(e) = lock(&self.unsupported).get(&key) {
+        if let Some(e) = poison::lock(&self.unsupported).get(&key) {
             return Err(MlError::Runtime(e.clone()));
         }
         let forgotten_before_the_open = self.sessions_forgotten();
@@ -456,7 +458,7 @@ impl ModelStore {
     }
 
     fn sessions_forgotten(&self) -> u64 {
-        lock(&self.sessions).forgotten
+        poison::lock(&self.sessions).forgotten
     }
 
     fn note_unsupported(
@@ -465,14 +467,14 @@ impl ModelStore {
         e: &MlError,
         forgotten_before_the_open: u64,
     ) {
-        let mut unsupported = lock(&self.unsupported);
+        let mut unsupported = poison::lock(&self.unsupported);
         if self.sessions_forgotten() == forgotten_before_the_open {
             unsupported.insert(key, reason(e));
         }
     }
 
     fn targets_of(&self, m: &Manifest) -> Vec<Accelerator> {
-        if let Some(t) = lock(&self.targets).get(&m.file()) {
+        if let Some(t) = poison::lock(&self.targets).get(&m.file()) {
             return t.clone();
         }
         (m.targets().into_iter())
@@ -535,7 +537,10 @@ impl ModelStore {
         let fed_distance_maps = match session {
             #[cfg(not(target_os = "android"))]
             Session::Ort(_) => true,
-            Session::LiteRt(model) => lock(model).input_names().iter().any(|n| n == MATTING_DIST),
+            Session::LiteRt(model) => poison::lock(model)
+                .input_names()
+                .iter()
+                .any(|n| n == MATTING_DIST),
         };
         let name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
         let (shape, values) = if fed_distance_maps {
@@ -556,7 +561,7 @@ impl ModelStore {
         session: &Session,
         inputs: &[(&str, &[f32])],
     ) -> Result<(Vec<usize>, Vec<f32>)> {
-        let token = lock(&self.running).token.clone();
+        let token = poison::lock(&self.running).token.clone();
         match session {
             #[cfg(not(target_os = "android"))]
             Session::Ort(_) => Err(MlError::Runtime(format!(
@@ -564,7 +569,7 @@ impl ModelStore {
                 m.name
             ))),
             Session::LiteRt(model) => {
-                let mut model = lock(model);
+                let mut model = poison::lock(model);
                 model.set_cancel(token);
                 let _inferring = self.inferring_on(model.accelerator);
                 model.run_named(inputs, m.output.index)
@@ -603,12 +608,12 @@ impl ModelStore {
         size: Size,
         data: &[f32],
     ) -> Result<(Vec<usize>, Vec<f32>)> {
-        let token = lock(&self.running).token.clone();
+        let token = poison::lock(&self.running).token.clone();
         match session {
             #[cfg(not(target_os = "android"))]
             Session::Ort(sess) => self.run_ort(m, sess, size, data),
             Session::LiteRt(model) => {
-                let mut model = lock(model);
+                let mut model = poison::lock(model);
                 model.set_cancel(token);
                 let _inferring = self.inferring_on(model.accelerator);
                 model.run(data, m.output.index)
@@ -630,7 +635,7 @@ impl ModelStore {
             crate::Layout::Nhwc => vec![1, h, w, 3],
         };
         let input = ort::value::TensorRef::from_array_view((shape, data))?;
-        let mut sess = lock(sess);
+        let mut sess = poison::lock(sess);
         let in_name = match &m.input.name {
             Some(n) => n.clone(),
             None => sess
@@ -662,7 +667,7 @@ impl ModelStore {
                     }
                 })
         };
-        lock(&self.running).ort_options_of_run_in_flight = None;
+        poison::lock(&self.running).ort_options_of_run_in_flight = None;
         let outputs = outputs?;
         let out = outputs
             .get(&out_name)
@@ -679,7 +684,7 @@ impl ModelStore {
         &self,
         opts: &Arc<ort::session::RunOptions>,
     ) -> Option<Arc<AtomicBool>> {
-        let mut r = lock(&self.running);
+        let mut r = poison::lock(&self.running);
         r.ort_options_of_run_in_flight = Some(opts.clone());
         r.token.clone()
     }
@@ -932,9 +937,8 @@ pub(crate) fn download_to_part(
     progress: &dyn Fn(u64),
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let written = (|| {
-        let mut file = std::fs::File::create(part)?;
-        let mut hash = Sha256::new();
+    write_whole_file_or_none(part, Durability::SyncedToDisk, |file| {
+        let mut hash = RunningSha256::default();
         let mut buf = vec![0u8; 1 << 16];
         let mut done = 0u64;
         loop {
@@ -947,22 +951,16 @@ pub(crate) fn download_to_part(
             if n == 0 {
                 break;
             }
-            hash.update(&buf[..n]);
+            hash.add(&buf[..n]);
             file.write_all(&buf[..n])?;
             done += n as u64;
             progress(done);
         }
-        file.sync_all()?;
-        let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        match got.eq_ignore_ascii_case(sha256) {
+        match hash.in_lowercase_hex().eq_ignore_ascii_case(sha256) {
             true => Ok(()),
             false => Err(MlError::Checksum),
         }
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(part);
-    }
-    written
+    })
 }
 
 pub fn cancel_now(flag: &AtomicBool) {
@@ -1036,18 +1034,6 @@ fn remove_what_an_interrupted_install_left(dir: &Path) {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn read<T>(m: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    m.read().unwrap_or_else(|p| p.into_inner())
-}
-
-fn write<T>(m: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    m.write().unwrap_or_else(|p| p.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1063,10 +1049,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let manifest: Manifest = serde_json::from_str(
             r#"{"id":"test.matting","name":"Matting","kind":"matting","format":"tflite",
                 "input":{"name":"image","sizes":[64]},"output":{"channel":0}}"#,
@@ -1149,10 +1132,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let ids = ["test.first", "test.second", "test.third"].map(|id| {
             let manifest: Manifest = serde_json::from_str(&format!(
                 r#"{{"id":"{id}","name":"{id}","kind":"subject","input":{{"name":"input","sizes":[32]}},"output":{{"activation":"sigmoid"}}}}"#
@@ -1189,12 +1169,12 @@ mod tests {
         }
         assert_eq!(sessions_opened() - before, 2, "each model was opened once");
         assert_eq!(
-            lock(&store.sessions).kept(),
+            poison::lock(&store.sessions).kept(),
             [(first, Cpu), (second.clone(), Cpu)]
         );
         store.remove(&second).unwrap();
         assert_eq!(
-            lock(&store.sessions).kept().len(),
+            poison::lock(&store.sessions).kept().len(),
             1,
             "removing a model closes its session"
         );
@@ -1242,7 +1222,7 @@ mod tests {
             "the peak is the cap"
         );
         assert_eq!(
-            lock(&store.sessions).kept(),
+            poison::lock(&store.sessions).kept(),
             [(ids[1].clone(), Cpu), (ids[2].clone(), Cpu)]
         );
         let _ = std::fs::remove_dir_all(store.dir());
@@ -1257,12 +1237,12 @@ mod tests {
             store.get(&second).unwrap().manifest,
         );
         store.session(&first, Cpu).unwrap();
-        let mut sessions = lock(&store.sessions);
+        let mut sessions = poison::lock(&store.sessions);
         let forgotten_before_an_open = sessions.forgotten;
         drop(sessions);
         store.close_the_kept_sessions();
         assert_eq!(store.sessions_kept(), 0, "the kept sessions are closed");
-        sessions = lock(&store.sessions);
+        sessions = poison::lock(&store.sessions);
         assert_ne!(
             sessions.forgotten, forgotten_before_an_open,
             "an open that began before the close is not kept"
@@ -1283,10 +1263,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         store
             .install_from(
                 &entry.manifest,
@@ -1299,12 +1276,12 @@ mod tests {
             .unwrap();
         store.note_unsupported((id.clone(), Gpu), &failure, forgotten_before_the_open);
         assert!(
-            lock(&store.unsupported).is_empty(),
+            poison::lock(&store.unsupported).is_empty(),
             "the failure was of the model the install replaced"
         );
         store.note_unsupported((id.clone(), Gpu), &failure, store.sessions_forgotten());
         assert_eq!(
-            lock(&store.unsupported).len(),
+            poison::lock(&store.unsupported).len(),
             1,
             "a failure of the installed model is noted"
         );

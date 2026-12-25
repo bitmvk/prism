@@ -446,13 +446,7 @@ fn reference_bilinear(
 }
 
 fn srgb8(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    let e = if v <= 0.0031308 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    (e * 255.0).round() / 255.0
+    (srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round() / 255.0
 }
 
 type EdgeRule = fn(i32, u32) -> u32;
@@ -752,6 +746,8 @@ fn dehazed_after(eng: &Engine, name: &str, tool: &str, set: impl FnOnce(&mut Par
     rec
 }
 
+type BuildPhoto<'a> = &'a dyn Fn(&Engine) -> Photo;
+
 fn untiled_and_tiled(
     max_tile: u32,
     build: impl Fn(&Engine) -> Photo,
@@ -780,8 +776,7 @@ fn a_probe_below_a_tool_with_a_halo_is_not_limited_by_the_source_it_does_not_rea
             set_field(p, "geometry", "rotate", 3.0f32)
         })
     };
-    let builds: [(&str, &dyn Fn(&Engine) -> Photo); 2] =
-        [("sharpen", &sharpened), ("rotate", &rotated)];
+    let builds: [(&str, BuildPhoto); 2] = [("sharpen", &sharpened), ("rotate", &rotated)];
     let scale = RenderScale::new(1.0 / SOURCE_PX_PER_PROBE_PX as f32);
     let fit = Render::preview(RenderRequest::full(scale), prism_core::render::NEVER_STALE);
     for (name, build) in builds {

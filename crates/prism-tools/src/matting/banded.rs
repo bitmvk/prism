@@ -1,9 +1,10 @@
 use super::{
     BG, FG, HARD_AT, NO_SITE, Tile, UNKNOWN, band_radius, bands_unsure_subject, dilate_ellipse,
     felzenszwalb_huttenlocher_1d, is_unsure, margin, ramp, refused_as_smaller_than_the_tile,
-    rows_per_worker, tile_grid,
+    tile_grid,
 };
 use prism_core::geom::Size;
+use prism_core::parallel::for_each_row_band;
 
 pub trait MaskRows {
     fn size(&self) -> Size;
@@ -320,20 +321,10 @@ impl ColumnDistances {
     }
 
     fn rows_distances(&self, first_row: usize, columns: Area, out: &mut [f32]) {
-        let per_worker = rows_per_worker(out.len() / columns.w);
-        std::thread::scope(|scope| {
-            for (chunk, out) in out.chunks_mut(per_worker * columns.w).enumerate() {
-                scope.spawn(move || {
-                    let mut scratch = RowScratch::of(self.rows.w);
-                    for (j, out) in out.chunks_mut(columns.w).enumerate() {
-                        self.row_distances(
-                            first_row + chunk * per_worker + j,
-                            columns,
-                            &mut scratch,
-                            out,
-                        );
-                    }
-                });
+        for_each_row_band(out, columns.w, |first_in_out, band| {
+            let mut scratch = RowScratch::of(self.rows.w);
+            for (y, out) in (first_row + first_in_out..).zip(band.chunks_mut(columns.w)) {
+                self.row_distances(y, columns, &mut scratch, out);
             }
         });
     }

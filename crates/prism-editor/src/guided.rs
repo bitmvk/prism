@@ -1,14 +1,15 @@
 use super::*;
 use crate::UiIcon;
-use crate::geometry::{StagePt, StageRect, StageSize};
+use crate::geometry::{Aspect, StagePt, StageRect, StageSize};
+use crate::widgets::LineLayer;
 use crate::{ButtonFeel, IntoButton};
 use prism_core::tool::Caller;
 
-pub(crate) const GUIDE_FLASH_SECS: f64 = 0.6;
+const GUIDE_FLASH_SECS: f64 = 0.6;
 
-pub(crate) const GUIDE_EXTENSION_DASH_PT: f32 = 6.0;
+const GUIDE_EXTENSION_DASH_PT: f32 = 6.0;
 
-pub(crate) const GUIDE_EXTENSION_GAP_PT: f32 = 5.0;
+const GUIDE_EXTENSION_GAP_PT: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Guide {
@@ -19,8 +20,23 @@ pub(crate) struct Guide {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum GuideTarget {
-    New,
-    Endpoint(usize, usize),
+    New { start: Pt },
+    Endpoint(usize, GuideEnd),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuideEnd {
+    Start,
+    End,
+}
+
+impl Guide {
+    fn end_mut(&mut self, end: GuideEnd) -> &mut Pt {
+        match end {
+            GuideEnd::Start => &mut self.start,
+            GuideEnd::End => &mut self.end,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,7 +116,6 @@ pub(crate) struct GuideDrag {
     pub(crate) target: GuideTarget,
     pub(crate) guides: Vec<Guide>,
     pub(crate) params_at_down: Params,
-    pub(crate) new_guide_start: Pt,
     pub(crate) endpoint_from_finger: StagePt,
     pub(crate) past_touch_slop: bool,
     pub(crate) img_rect: StageRect,
@@ -327,7 +342,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     PanelParts::new(header, list).with_footer(pending_guides::done_button(s, id))
 }
 
-pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
+fn add_guide(s: &mut State, id: InstanceId) {
     let room = s
         .find_instance(id)
         .is_some_and(|i| pending_guides::shown(s, i).len() < guides_at_most(s, i));
@@ -351,7 +366,7 @@ pub(crate) fn line_guides<'a>(s: &'a State, inst: &Instance) -> Option<&'a LineG
     s.engine.get()?.registry().tool(inst.tool())?.line_guides()
 }
 
-pub(crate) fn guides_at_most(s: &State, inst: &Instance) -> usize {
+fn guides_at_most(s: &State, inst: &Instance) -> usize {
     line_guides(s, inst).map_or(0, |g| g.at_most)
 }
 
@@ -390,7 +405,7 @@ pub(crate) fn instance_guides(s: &State, inst: &Instance) -> Vec<Guide> {
         .collect()
 }
 
-pub(crate) fn guides_value(guides: &[Guide]) -> ParamValue {
+fn guides_value(guides: &[Guide]) -> ParamValue {
     ParamValue::List(
         guides
             .iter()
@@ -424,21 +439,26 @@ pub(crate) fn guide_screen_segments(
     img: StageRect,
     forward: impl Fn(Pt) -> Option<Pt>,
 ) -> Vec<Option<GuideSegment>> {
-    guides
-        .iter()
+    (guides.iter())
         .map(|guide| {
-            let (a, b) = guide
-                .enabled
-                .then(|| Some((forward(guide.start)?, forward(guide.end)?)))??;
-            Some((
-                widgets::image_to_local(a, out_frame, img),
-                widgets::image_to_local(b, out_frame, img),
-            ))
+            let line = guide.enabled.then(|| line_in_output(guide, &forward))??;
+            Some(line_on_stage(line, out_frame, img))
         })
         .collect()
 }
 
-pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f32)> {
+fn line_in_output(guide: &Guide, forward: impl Fn(Pt) -> Option<Pt>) -> Option<(Pt, Pt)> {
+    Some((forward(guide.start)?, forward(guide.end)?))
+}
+
+fn line_on_stage((start, end): (Pt, Pt), out_frame: Rect, img: StageRect) -> GuideSegment {
+    (
+        widgets::image_to_local(start, out_frame, img),
+        widgets::image_to_local(end, out_frame, img),
+    )
+}
+
+fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f32)> {
     let d = b - a;
     if d.length() < 1e-3 || r.size.is_empty() {
         return None;
@@ -463,14 +483,11 @@ pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f
     (t0 <= t1).then_some((t0, t1))
 }
 
-pub(crate) fn handle_on_stage(p: StagePt, stage: StageSize) -> bool {
-    p.x.is_finite()
-        && p.y.is_finite()
-        && (0.0..=stage.width).contains(&p.x)
-        && (0.0..=stage.height).contains(&p.y)
+fn handle_on_stage(p: StagePt, stage: StageSize) -> bool {
+    p.is_finite() && (0.0..=stage.width).contains(&p.x) && (0.0..=stage.height).contains(&p.y)
 }
 
-pub(crate) fn clip_rect(a: StageRect, b: StageRect) -> StageRect {
+fn clip_rect(a: StageRect, b: StageRect) -> StageRect {
     let x0 = a.origin.x.max(b.origin.x);
     let y0 = a.origin.y.max(b.origin.y);
     let x1 = a.right().min(b.right());
@@ -494,7 +511,7 @@ pub(crate) fn guide_extensions(a: StagePt, b: StagePt, img: StageRect) -> Vec<Gu
     out
 }
 
-pub(crate) const MAX_DASHES: f32 = 200.0;
+const MAX_DASHES: f32 = 200.0;
 
 pub(crate) fn dashes(from: StagePt, to: StagePt, dash: f32, gap: f32) -> Vec<GuideSegment> {
     let len = (to - from).length();
@@ -514,7 +531,7 @@ pub(crate) fn dashes(from: StagePt, to: StagePt, dash: f32, gap: f32) -> Vec<Gui
     out
 }
 
-pub(crate) fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
+fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
     if len2 <= 1e-6 {
@@ -524,7 +541,7 @@ pub(crate) fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
     ((p.x - (a.x + t * dx)).powi(2) + (p.y - (a.y + t * dy)).powi(2)).sqrt()
 }
 
-pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -> Option<usize> {
+fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -> Option<usize> {
     segments
         .iter()
         .enumerate()
@@ -537,24 +554,24 @@ pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -
         .map(|(i, _)| i)
 }
 
-pub(crate) fn nearest_guide_endpoint(
+fn nearest_guide_endpoint(
     segments: &[Option<GuideSegment>],
     stage: StageSize,
     x: f32,
     y: f32,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, GuideEnd, StagePt)> {
     segments
         .iter()
         .enumerate()
         .filter_map(|(i, seg)| seg.map(|(a, b)| (i, a, b)))
-        .flat_map(|(i, a, b)| [(i, 0, a), (i, 1, b)])
+        .flat_map(|(i, a, b)| [(i, GuideEnd::Start, a), (i, GuideEnd::End, b)])
         .filter(|&(_, _, at)| handle_on_stage(at, stage))
-        .filter_map(|(i, endpoint, at)| {
+        .filter_map(|(i, end, at)| {
             let d = ((at.x - x).powi(2) + (at.y - y).powi(2)).sqrt();
-            (d <= widgets::HIT_R).then_some((i, endpoint, d))
+            (d <= widgets::HIT_R).then_some((d, (i, end, at)))
         })
-        .min_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(i, endpoint, _)| (i, endpoint))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, nearest)| nearest)
 }
 
 pub(crate) fn screen_to_output(x: f32, y: f32, img: StageRect, out_frame: Rect) -> Option<Pt> {
@@ -567,11 +584,117 @@ pub(crate) fn screen_to_output(x: f32, y: f32, img: StageRect, out_frame: Rect) 
     ))
 }
 
-pub(crate) fn clamp_to_frame(p: Pt, frame: Rect) -> Pt {
-    Pt::new(
-        p.x.clamp(frame.min.x, frame.max.x),
-        p.y.clamp(frame.min.y, frame.max.y),
-    )
+struct GuideMapping {
+    tool: Arc<ToolDef>,
+    ctx: Ctx,
+}
+
+impl GuideMapping {
+    fn output_frame(&self, s: &State, params: &Params) -> Option<Rect> {
+        let bounds =
+            (self.tool.callbacks).bounds(Caller::Gesture, params, &self.ctx, self.ctx.frame);
+        let frame = s
+            .hook_defined(&self.tool, bounds)?
+            .map(|r| Rect::from_size(r.width().max(1e-4), r.height().max(1e-4)));
+        Some(frame.unwrap_or(self.ctx.frame))
+    }
+
+    fn to_output(&self, s: &State, params: &Params, at: Pt) -> Option<Pt> {
+        let forward = (self.tool.callbacks).forward(Caller::Gesture, params, &self.ctx, at);
+        s.hook_value(&self.tool, forward)
+    }
+
+    fn back_from_output(&self, s: &State, params: &Params, at: Pt) -> Option<Pt> {
+        let inverse = (self.tool.callbacks).inverse(Caller::Gesture, params, &self.ctx, at);
+        Some(
+            s.hook_value(&self.tool, inverse)?
+                .clamped_to(self.ctx.frame),
+        )
+    }
+}
+
+struct DrawnGuides {
+    guides: Vec<Guide>,
+    lines_in_output: Vec<Option<(Pt, Pt)>>,
+    out_frame: Rect,
+    selected: Option<usize>,
+    flash: f32,
+}
+
+impl DrawnGuides {
+    fn on_stage(&self, img: StageRect) -> impl Iterator<Item = Option<GuideSegment>> {
+        (self.lines_in_output.iter())
+            .map(move |line| line.map(|line| line_on_stage(line, self.out_frame, img)))
+    }
+
+    fn handles(&self, img: StageRect, stage: StageSize) -> Vec<StagePt> {
+        (self.guides.iter().zip(self.on_stage(img)))
+            .filter(|(guide, _)| guide.enabled)
+            .filter_map(|(_, segment)| segment)
+            .flat_map(|(a, b)| [a, b])
+            .filter(|at| handle_on_stage(*at, stage))
+            .collect()
+    }
+
+    fn paint(&self, img: StageRect, stage: StageSize) -> Shape {
+        let visible = clip_rect(img, StageRect::of_size(stage));
+        let mut shape = Shape::new();
+        for (i, (guide, segment)) in self.guides.iter().zip(self.on_stage(img)).enumerate() {
+            let Some((a, b)) = segment.filter(|(a, b)| a.is_finite() && b.is_finite()) else {
+                continue;
+            };
+            let is_selected = self.selected == Some(i);
+            if is_selected && self.flash > 0.0 {
+                shape = paint_flash(shape, (a, b), guide.enabled, self.flash);
+            }
+            shape = match guide.enabled {
+                true => paint_enabled_guide(shape, (a, b), is_selected, visible),
+                false => paint_disabled_guide(shape, (a, b), is_selected),
+            };
+        }
+        shape
+    }
+}
+
+fn paint_flash(shape: Shape, (a, b): GuideSegment, enabled: bool, flash: f32) -> Shape {
+    let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
+    let strength = if enabled { 0.6 } else { 0.35 };
+    let color = tok::accent(0, true).alpha(strength * pulse);
+    shape.stroke(vec![a.to_array(), b.to_array()], 8.0, color)
+}
+
+fn paint_disabled_guide(shape: Shape, (a, b): GuideSegment, is_selected: bool) -> Shape {
+    let color = if is_selected {
+        tok::accent(0, true).alpha(0.6)
+    } else {
+        Color::WHITE.alpha(0.35)
+    };
+    shape.stroke(vec![a.to_array(), b.to_array()], 1.0, color)
+}
+
+fn paint_enabled_guide(
+    mut shape: Shape,
+    (a, b): GuideSegment,
+    is_selected: bool,
+    visible: StageRect,
+) -> Shape {
+    for (from, to) in guide_extensions(a, b, visible) {
+        for dash in dashes(from, to, GUIDE_EXTENSION_DASH_PT, GUIDE_EXTENSION_GAP_PT) {
+            let dash = vec![dash.0.to_array(), dash.1.to_array()];
+            shape = shape
+                .stroke(dash.clone(), 2.0, Color::BLACK.alpha(0.45))
+                .stroke(dash, 1.0, Color::WHITE.alpha(0.85));
+        }
+    }
+    let line = vec![a.to_array(), b.to_array()];
+    let (width, color) = if is_selected {
+        (1.5, tok::accent(0, true))
+    } else {
+        (1.0, Color::WHITE)
+    };
+    shape
+        .stroke(line.clone(), 2.5, Color::BLACK.alpha(0.55))
+        .stroke(line, width, color)
 }
 
 pub(crate) fn guide_canvas(
@@ -583,347 +706,217 @@ pub(crate) fn guide_canvas(
     lay: &StageLayout,
     hide_visuals: bool,
 ) -> Option<(El, El)> {
-    let aspect = lay.aspect;
     let guides = pending_guides::shown(s, inst);
-    let at_most = guides_at_most(s, inst);
-    let armed = s.session.guides.open == Some(id);
-    if guides.is_empty() && !armed {
+    let is_open = s.session.guides.open == Some(id);
+    if guides.is_empty() && !is_open {
         return None;
     }
-    let selected = s.session.guides.selected.filter(|_| armed);
-    let flash =
-        ((s.session.guides.flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
     if !(def.callbacks.defines(Hook::Forward) && def.callbacks.defines(Hook::Inverse)) {
         return None;
     }
-    let def = s.engine.get()?.registry().tool_arc(&def.id)?;
-    let drag = s
-        .session
-        .guides
-        .drag
-        .as_ref()
-        .filter(|cd| cd.instance == id);
-    let (draw_guides, draw_params) = match drag {
-        Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),
-        None => (guides.clone(), inst.params().clone()),
+    let mapping = GuideMapping {
+        tool: s.engine.get()?.registry().tool_arc(&def.id)?,
+        ctx,
     };
-    let out_frame = s
-        .hook_defined(
-            &def,
-            def.callbacks
-                .bounds(Caller::Gesture, &draw_params, &ctx, ctx.frame),
-        )?
-        .map(|r| Rect::from_size(r.width().max(1e-4), r.height().max(1e-4)))
-        .unwrap_or(ctx.frame);
-    let forward_of = |params: &Params, at: Pt| {
-        s.hook_value(
-            &def,
-            def.callbacks.forward(Caller::Gesture, params, &ctx, at),
-        )
+    let (guides, params) = match s.session.guides.drag().filter(|held| held.instance == id) {
+        Some(held) => (held.guides.clone(), &held.params_at_down),
+        None => (guides, inst.params()),
     };
-    let drawn: Vec<Option<(Pt, Pt)>> = (draw_guides.iter())
-        .map(|guide| {
-            Some((
-                forward_of(&draw_params, guide.start)?,
-                forward_of(&draw_params, guide.end)?,
-            ))
-        })
-        .collect();
-    let lines = s.line_layer(lay);
-    let handles: Vec<StagePt> = if hide_visuals {
-        Vec::new()
-    } else {
-        let img = lines.img;
-        let segments = guide_screen_segments(&draw_guides, out_frame, img, |at| {
-            forward_of(&draw_params, at)
-        });
-        segments
-            .into_iter()
-            .flatten()
-            .flat_map(|(a, b)| [a, b])
-            .filter(|p| handle_on_stage(*p, lay.size))
-            .collect()
+    let flash = (s.session.guides.flash_until_secs - s.clock) / GUIDE_FLASH_SECS;
+    let out_frame = mapping.output_frame(s, params)?;
+    let drawn = DrawnGuides {
+        lines_in_output: (guides.iter())
+            .map(|guide| line_in_output(guide, |at| mapping.to_output(s, params, at)))
+            .collect(),
+        guides,
+        out_frame,
+        selected: s.session.guides.selected.filter(|_| is_open),
+        flash: flash.clamp(0.0, 1.0) as f32,
     };
-    let guide_lines = widgets::photo_lines(
-        crate::guided::keys::guide_lines(id),
-        &lines,
-        move |img, [w, h], _| {
-            if hide_visuals || w <= 0.0 || h <= 0.0 {
-                return Shape::new();
-            }
-            let mut shape = Shape::new();
-            let accent = tok::accent(0, true);
-            for (i, guide) in draw_guides.iter().enumerate() {
-                let Some((a, b)) = drawn[i] else {
-                    continue;
-                };
-                if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
-                    continue;
-                }
-                let a = widgets::image_to_local(a, out_frame, img);
-                let b = widgets::image_to_local(b, out_frame, img);
-                let line = vec![a.to_array(), b.to_array()];
-                let is_selected = selected == Some(i);
-                if is_selected && flash > 0.0 {
-                    let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
-                    let strength = if guide.enabled { 0.6 } else { 0.35 };
-                    shape = shape.stroke(line.clone(), 8.0, accent.alpha(strength * pulse));
-                }
-                if !guide.enabled {
-                    let stroke = if is_selected {
-                        accent.alpha(0.6)
-                    } else {
-                        Color::WHITE.alpha(0.35)
-                    };
-                    shape = shape.stroke(line, 1.0, stroke);
-                    continue;
-                }
-                let visible = clip_rect(img, StageRect::of_size(StageSize::new(w, h)));
-                for (from, to) in guide_extensions(a, b, visible) {
-                    for dash in dashes(from, to, GUIDE_EXTENSION_DASH_PT, GUIDE_EXTENSION_GAP_PT) {
-                        let dash = vec![dash.0.to_array(), dash.1.to_array()];
-                        shape = shape
-                            .stroke(dash.clone(), 2.0, Color::BLACK.alpha(0.45))
-                            .stroke(dash, 1.0, Color::WHITE.alpha(0.85));
-                    }
-                }
-                let stroke = if is_selected { accent } else { Color::WHITE };
-                shape = shape
-                    .stroke(line.clone(), 2.5, Color::BLACK.alpha(0.55))
-                    .stroke(line, if is_selected { 1.5 } else { 1.0 }, stroke);
-            }
-            shape
-        },
-    );
-    let mut visuals = el()
-        .key(format!("guide-canvas-vis-{}", id.number()))
+    let visuals = guide_visuals(id, drawn, &s.line_layer(lay), hide_visuals);
+    Some((visuals, guide_input(id, mapping, out_frame, lay.aspect)))
+}
+
+fn guide_visuals(id: InstanceId, drawn: DrawnGuides, lines: &LineLayer, hide: bool) -> El {
+    let handles = match hide {
+        true => Vec::new(),
+        false => drawn.handles(lines.img, lines.stage),
+    };
+    let guide_lines = widgets::photo_lines(keys::guide_lines(id), lines, move |img, [w, h], _| {
+        match hide || w <= 0.0 || h <= 0.0 {
+            true => Shape::new(),
+            false => drawn.paint(img, StageSize::new(w, h)),
+        }
+    });
+    let handles = (handles.into_iter().enumerate())
+        .map(|(i, at)| widgets::handle_el(keys::guide_handle(i), at, &lines.counter));
+    el().key(format!("guide-canvas-vis-{}", id.number()))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .transition(Transition::none())
         .a11y_hidden()
-        .child(guide_lines);
-    for (i, at) in handles.into_iter().enumerate() {
-        visuals = visuals.child(widgets::handle_el(
-            crate::guided::keys::guide_handle(i),
-            at,
-            &lines.counter,
-        ));
-    }
-    let drag_ctx = ctx.clone();
-    let inverse_def = def.clone();
-    let inverse_at = move |s: &State, params: &Params, out: Pt| {
-        let at = s.hook_value(
-            &inverse_def,
-            inverse_def
-                .callbacks
-                .inverse(Caller::Gesture, params, &drag_ctx, out),
-        )?;
-        Some(clamp_to_frame(at, drag_ctx.frame))
-    };
-    let forward_at = move |s: &State, params: &Params, at: Pt| {
-        s.hook_value(
-            &def,
-            def.callbacks.forward(Caller::Gesture, params, &ctx, at),
-        )
-    };
-    let input = el()
-        .key(crate::guided::keys::guide_canvas(id))
+        .child(guide_lines)
+        .children(handles)
+}
+
+fn guide_input(id: InstanceId, mapping: GuideMapping, out_frame: Rect, aspect: Aspect) -> El {
+    el().key(keys::guide_canvas(id))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s
-                .zoom()
-                .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
-            match d.phase {
-                Phase::Down => {
-                    s.session.guides.drag = None;
-                    s.session.guides.photo_drag = None;
-                    let Some(inst) = s.find_instance(id) else {
-                        return;
-                    };
-                    let params = inst.params().clone();
-                    let committed = pending_guides::shown(s, inst);
-                    let segments = guide_screen_segments(&committed, out_frame, img, |at| {
-                        forward_at(s, &params, at)
-                    });
-                    if d.clicks >= 2
-                        && let Some(i) = nearest_guide(&segments, d.x, d.y)
-                    {
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
-                        if i < committed.len() {
-                            let mut guides = committed;
-                            guides.remove(i);
-                            pending_guides::apply(s, id, &guides);
-                            select_guide(s, id, None);
-                        }
-                        return;
-                    }
-                    if let Some((index, endpoint)) =
-                        nearest_guide_endpoint(&segments, StageSize::of_dragged(d), d.x, d.y)
-                    {
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
-                        select_guide(s, id, Some(index));
-                        let endpoint_at = segments[index]
-                            .map(|(start, end)| if endpoint == 0 { start } else { end })
-                            .expect("a guide whose endpoint was pressed has a segment");
-                        s.session.guides.drag = Some(GuideDrag {
-                            instance: id,
-                            target: GuideTarget::Endpoint(index, endpoint),
-                            guides: committed,
-                            params_at_down: params,
-                            new_guide_start: Pt::default(),
-                            endpoint_from_finger: endpoint_at - StagePt::at_drag(d),
-                            past_touch_slop: false,
-                            img_rect: img,
-                            out_frame,
-                        });
-                        return;
-                    }
-                    let Some(out) = screen_to_output(d.x, d.y, img, out_frame) else {
-                        s.session.guides.photo_drag = Some(id);
-                        crate::handle_photo_drag(s, d, aspect, tx);
-                        return;
-                    };
-                    let Some(at) = inverse_at(s, &params, out) else {
-                        return;
-                    };
-                    if s.session.guides.open == Some(id)
-                        && s.session.guides.armed
-                        && committed.len() < at_most
-                    {
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
-                        s.session.guides.drag = Some(GuideDrag {
-                            instance: id,
-                            target: GuideTarget::New,
-                            guides: committed,
-                            params_at_down: params,
-                            new_guide_start: at,
-                            endpoint_from_finger: StagePt::ORIGIN,
-                            past_touch_slop: false,
-                            img_rect: img,
-                            out_frame,
-                        });
-                        return;
-                    }
+            if d.phase == Phase::Down {
+                s.session.guides.drag = None;
+                s.session.guides.photo_drag = None;
+                if press_guides(s, id, &mapping, out_frame, aspect, d) == Press::OfThePhoto {
                     s.session.guides.photo_drag = Some(id);
-                    crate::handle_photo_drag(s, d, aspect, tx);
-                }
-                Phase::Move => {
-                    if s.session.guides.photo_drag == Some(id) {
-                        crate::handle_photo_drag(s, d, aspect, tx);
-                        return;
-                    }
-                    let Some(mut cd) = s.session.guides.drag.clone() else {
-                        return;
-                    };
-                    if cd.instance != id {
-                        s.session.guides.drag = None;
-                        return;
-                    }
-                    let held = StagePt::at_drag(d) + cd.endpoint_from_finger;
-                    let Some(out) = screen_to_output(held.x, held.y, cd.img_rect, cd.out_frame)
-                    else {
-                        return;
-                    };
-                    let Some(at) = inverse_at(s, &cd.params_at_down, out) else {
-                        return;
-                    };
-                    match cd.target {
-                        GuideTarget::Endpoint(index, endpoint) => {
-                            if !cd.past_touch_slop {
-                                if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
-                                    return;
-                                }
-                                cd.past_touch_slop = true;
-                            }
-                            if let Some(guide) = cd.guides.get_mut(index) {
-                                if endpoint == 0 {
-                                    guide.start = at;
-                                } else {
-                                    guide.end = at;
-                                }
-                            }
-                        }
-                        GuideTarget::New => {
-                            if !cd.past_touch_slop {
-                                if d.dx.hypot(d.dy) < s.slop_of_a_press_that_may_be_a_tap() {
-                                    return;
-                                }
-                                if cd.guides.len() >= at_most {
-                                    s.session.guides.drag = None;
-                                    return;
-                                }
-                                cd.guides.push(Guide {
-                                    start: cd.new_guide_start,
-                                    end: at,
-                                    enabled: true,
-                                });
-                                cd.past_touch_slop = true;
-                            } else if let Some(guide) = cd.guides.last_mut() {
-                                guide.end = at;
-                            }
-                        }
-                    }
-                    s.session.guides.drag = Some(cd);
-                }
-                Phase::Up => {
-                    if s.session.guides.photo_drag == Some(id) {
-                        crate::handle_photo_drag(s, d, aspect, tx);
-                        s.session.guides.photo_drag = None;
-                        return;
-                    }
-                    let Some(mut cd) = s.session.guides.drag.take() else {
-                        return;
-                    };
-                    if cd.instance != id || d.cancelled() {
-                        return;
-                    }
-                    let held = StagePt::at_drag(d) + cd.endpoint_from_finger;
-                    if let Some(out) = screen_to_output(held.x, held.y, cd.img_rect, cd.out_frame)
-                        && let Some(at) = inverse_at(s, &cd.params_at_down, out)
-                    {
-                        match cd.target {
-                            GuideTarget::Endpoint(index, endpoint) if cd.past_touch_slop => {
-                                if let Some(guide) = cd.guides.get_mut(index) {
-                                    if endpoint == 0 {
-                                        guide.start = at;
-                                    } else {
-                                        guide.end = at;
-                                    }
-                                }
-                            }
-                            GuideTarget::New if cd.past_touch_slop => {
-                                if let Some(guide) = cd.guides.last_mut() {
-                                    guide.end = at;
-                                }
-                            }
-                            GuideTarget::Endpoint(..) | GuideTarget::New => {}
-                        }
-                    }
-                    if cd.past_touch_slop {
-                        pending_guides::stage(s, id, cd.guides.clone());
-                    }
-                    if matches!(cd.target, GuideTarget::New) && cd.past_touch_slop {
-                        select_guide(s, id, cd.guides.len().checked_sub(1));
-                        s.session.guides.armed = false;
-                    }
                 }
             }
+            if s.session.guides.photo_drag == Some(id) {
+                crate::handle_photo_drag(s, d, aspect, tx);
+                if d.phase == Phase::Up {
+                    s.session.guides.photo_drag = None;
+                }
+                return;
+            }
+            match d.phase {
+                Phase::Down => {}
+                Phase::Move => drag_a_guide(s, id, &mapping, d),
+                Phase::Up => release_a_guide(s, id, &mapping, d),
+            }
         })
-        .a11y_hidden();
-    Some((visuals, input))
+        .a11y_hidden()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Press {
+    OfAGuide,
+    OfThePhoto,
+}
+
+fn press_guides(
+    s: &mut State,
+    id: InstanceId,
+    mapping: &GuideMapping,
+    out_frame: Rect,
+    aspect: Aspect,
+    d: &Drag,
+) -> Press {
+    let Some(inst) = s.find_instance(id) else {
+        return Press::OfAGuide;
+    };
+    let img = s.zoom().image_rect(StageSize::of_dragged(d), aspect);
+    let params = inst.params().clone();
+    let mut guides = pending_guides::shown(s, inst);
+    let has_room = guides.len() < guides_at_most(s, inst);
+    let segments = guide_screen_segments(&guides, out_frame, img, |at| {
+        mapping.to_output(s, &params, at)
+    });
+    if d.clicks >= 2
+        && let Some(index) = nearest_guide(&segments, d.x, d.y)
+    {
+        s.take_the_press_from_the_photo();
+        guides.remove(index);
+        pending_guides::apply(s, id, &guides);
+        select_guide(s, id, None);
+        return Press::OfAGuide;
+    }
+    let (target, endpoint_from_finger) =
+        match nearest_guide_endpoint(&segments, StageSize::of_dragged(d), d.x, d.y) {
+            Some((index, end, at)) => {
+                select_guide(s, id, Some(index));
+                (GuideTarget::Endpoint(index, end), at - StagePt::at_drag(d))
+            }
+            None => {
+                let draws_a_guide =
+                    s.session.guides.open == Some(id) && s.session.guides.armed && has_room;
+                let Some(out) =
+                    screen_to_output(d.x, d.y, img, out_frame).filter(|_| draws_a_guide)
+                else {
+                    return Press::OfThePhoto;
+                };
+                let Some(start) = mapping.back_from_output(s, &params, out) else {
+                    return Press::OfAGuide;
+                };
+                (GuideTarget::New { start }, StagePt::ORIGIN)
+            }
+        };
+    s.take_the_press_from_the_photo();
+    s.session.guides.drag = Some(GuideDrag {
+        instance: id,
+        target,
+        guides,
+        params_at_down: params,
+        endpoint_from_finger,
+        past_touch_slop: false,
+        img_rect: img,
+        out_frame,
+    });
+    Press::OfAGuide
+}
+
+impl GuideDrag {
+    fn under_the_finger(&self, s: &State, mapping: &GuideMapping, d: &Drag) -> Option<Pt> {
+        let held = StagePt::at_drag(d) + self.endpoint_from_finger;
+        let out = screen_to_output(held.x, held.y, self.img_rect, self.out_frame)?;
+        mapping.back_from_output(s, &self.params_at_down, out)
+    }
+
+    fn move_to(&mut self, at: Pt) {
+        let moved = match self.target {
+            GuideTarget::Endpoint(index, end) => {
+                (self.guides.get_mut(index)).map(|guide| guide.end_mut(end))
+            }
+            GuideTarget::New { start } => {
+                if !self.past_touch_slop {
+                    self.guides.push(Guide {
+                        start,
+                        end: at,
+                        enabled: true,
+                    });
+                }
+                self.guides.last_mut().map(|guide| &mut guide.end)
+            }
+        };
+        *moved.expect("the guide held was there when it was pressed") = at;
+        self.past_touch_slop = true;
+    }
+}
+
+fn drag_a_guide(s: &mut State, id: InstanceId, mapping: &GuideMapping, d: &Drag) {
+    let Some(mut held) = s.session.guides.drag.take().filter(|h| h.instance == id) else {
+        return;
+    };
+    let slop = match held.target {
+        GuideTarget::Endpoint(..) => widgets::DRAG_SLOP,
+        GuideTarget::New { .. } => s.slop_of_a_press_that_may_be_a_tap(),
+    };
+    if (held.past_touch_slop || d.dx.hypot(d.dy) >= slop)
+        && let Some(at) = held.under_the_finger(s, mapping, d)
+    {
+        held.move_to(at);
+    }
+    s.session.guides.drag = Some(held);
+}
+
+fn release_a_guide(s: &mut State, id: InstanceId, mapping: &GuideMapping, d: &Drag) {
+    let Some(mut held) = s.session.guides.drag.take() else {
+        return;
+    };
+    if held.instance != id || d.cancelled() || !held.past_touch_slop {
+        return;
+    }
+    if let Some(at) = held.under_the_finger(s, mapping, d) {
+        held.move_to(at);
+    }
+    let last = held.guides.len().checked_sub(1);
+    pending_guides::stage(s, id, held.guides);
+    if matches!(held.target, GuideTarget::New { .. }) {
+        select_guide(s, id, last);
+        s.session.guides.armed = false;
+    }
 }
 
 pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {

@@ -1,12 +1,13 @@
 use crate::State;
+use crate::kept_file::KeptFile;
 use crate::settings_writer::SettingsFile;
+use prism_core::files::{Durability, write_atomic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub(crate) const ALL_CATEGORIES: &str = "All";
 const INDEX_FILE: &str = "index.json";
-const UNREADABLE_INDEX_FILE: &str = "index.unreadable.json";
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
@@ -281,33 +282,91 @@ impl State {
     }
 }
 
-pub(crate) enum ReadIndex<T> {
-    Read(Shelf<T>),
-    SetAsideUnreadable,
+pub(crate) struct ContentFiles<T> {
+    pub(crate) kind: ShelfKind,
+    pub(crate) one_without_a_name: &'static str,
+    pub(crate) lost_with_the_index: &'static str,
+    pub(crate) list_again: fn(&Path) -> std::io::Result<Vec<T>>,
+    pub(crate) delete_those_off_the_shelf: fn(&Path, &Shelf<T>),
 }
 
-impl<T: DeserializeOwned> ReadIndex<T> {
-    pub(crate) fn from_dir(dir: &Path) -> Self {
-        let file = dir.join(INDEX_FILE);
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Self::Read(Shelf::default());
-            }
-            Err(e) => {
-                eprintln!("prism: can't read {}: {e}", file.display());
-                return Self::SetAsideUnreadable;
-            }
+pub(crate) struct OpenedShelf<T> {
+    pub(crate) dir: Option<PathBuf>,
+    pub(crate) shelf: Shelf<T>,
+    pub(crate) warning: Option<String>,
+}
+
+impl<T: Serialize + DeserializeOwned> ContentFiles<T> {
+    pub(crate) fn open_shelf(&self, dir: Option<PathBuf>) -> OpenedShelf<T> {
+        let empty = |dir, warning| OpenedShelf {
+            dir,
+            shelf: Shelf::default(),
+            warning,
         };
-        match serde_json::from_slice(&bytes) {
-            Ok(shelf) => Self::Read(shelf),
-            Err(e) => {
-                eprintln!("prism: can't read {}: {e}", file.display());
-                let _ = std::fs::rename(&file, dir.join(UNREADABLE_INDEX_FILE));
-                Self::SetAsideUnreadable
+        let Some(dir) = dir else {
+            return empty(None, None);
+        };
+        let list = format!("{} list", self.kind.one());
+        let unread = match KeptFile::read(&dir.join(INDEX_FILE)) {
+            KeptFile::Read(shelf) => {
+                (self.delete_those_off_the_shelf)(&dir, &shelf);
+                return OpenedShelf {
+                    dir: Some(dir),
+                    shelf,
+                    warning: None,
+                };
             }
+            KeptFile::Missing => None,
+            KeptFile::Unread(unread) if unread.a_new_one_may_take_its_place() => {
+                Some(unread.warning(&list))
+            }
+            KeptFile::Unread(unread) => return empty(None, Some(unread.warning(&list))),
+        };
+        match self.shelf_of_the_files_in(&dir) {
+            Ok(shelf) if shelf.added.is_empty() => empty(Some(dir), unread),
+            Ok(shelf) => {
+                let started = unread.unwrap_or_else(|| {
+                    format!("Your {list} was missing, so a new one was started")
+                });
+                OpenedShelf {
+                    dir: Some(dir),
+                    shelf,
+                    warning: Some(format!(
+                        "{started}. Your {} are in it, without their {}",
+                        self.kind.several(),
+                        self.lost_with_the_index
+                    )),
+                }
+            }
+            Err(why) => empty(
+                None,
+                Some(format!(
+                    "Your {} couldn't be listed again, so nothing new is kept: {why}",
+                    self.kind.several()
+                )),
+            ),
         }
     }
+
+    fn shelf_of_the_files_in(&self, dir: &Path) -> std::io::Result<Shelf<T>> {
+        let mut shelf = Shelf::default();
+        for (number, content) in (1..).zip((self.list_again)(dir)?) {
+            shelf.add(
+                format!("{} {number}", self.one_without_a_name),
+                None,
+                content,
+            );
+        }
+        if !shelf.added.is_empty() {
+            write_index_now(dir, &shelf)?;
+        }
+        Ok(shelf)
+    }
+}
+
+fn write_index_now<T: Serialize>(dir: &Path, shelf: &Shelf<T>) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(shelf)?;
+    write_atomic(&dir.join(INDEX_FILE), &bytes, Durability::SyncedToDisk)
 }
 
 pub(crate) fn write_index<T: Clone + Serialize + Send + Sync + 'static>(
@@ -318,9 +377,7 @@ pub(crate) fn write_index<T: Clone + Serialize + Send + Sync + 'static>(
 ) {
     let shelf = shelf.clone();
     writer.write(file, move || {
-        let bytes = serde_json::to_vec_pretty(&shelf).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        crate::library::write_atomic(&dir.join(INDEX_FILE), &bytes).map_err(|e| e.to_string())
+        write_index_now(&dir, &shelf).map_err(|e| e.to_string())
     });
 }
 

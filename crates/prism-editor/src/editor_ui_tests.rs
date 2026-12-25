@@ -1640,53 +1640,35 @@ fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
 }
 
 #[test]
-fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() {
-    let unmeasured_scale = crate::frame_metrics::FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT;
-    let mut geometry = crate::stage::StageGeometry::default();
-    geometry.sync_layout(
-        geometry.stage_size(),
-        unmeasured_scale,
-        crate::geometry::StageInsets {
-            top: 56.0,
-            ..crate::geometry::StageInsets::NONE
-        },
-    );
+fn a_photo_fits_inside_the_margin_and_pans_no_further_than_its_own_edges() {
+    let geometry = crate::stage::StageGeometry::default();
     let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let stage = StageSize::new(400.0, 400.0);
-    let m = FIT_MARGIN;
-    let fit = zoom.fit_rect(stage, crate::geometry::Aspect::of_ratio(0.5));
-    assert!(
-        (fit.origin.y - 56.0 - m).abs() < 0.01
-            && (fit.size.height - (344.0 - 2.0 * m)).abs() < 0.01,
-        "{fit:?}"
+    let upright = crate::geometry::Aspect::of_ratio(0.5);
+    let fit = zoom.fit_rect(stage, upright);
+    let h = 400.0 - 2.0 * FIT_MARGIN;
+    assert_eq!(
+        fit,
+        StageRect::of_xywh([200.0 - h * 0.25, FIT_MARGIN, h * 0.5, h])
     );
     assert_eq!(
-        zoom.image_rect(stage, crate::geometry::Aspect::of_ratio(0.5)),
+        zoom.image_rect(stage, upright),
         fit,
-        "fit is that rect"
+        "the photo is drawn there"
     );
     let mut z = zoom.with_zoom_pan(3.0, StagePt::ORIGIN);
     z.pan = StagePt::new(0.0, 10_000.0);
-    let down = z.image_rect(stage, crate::geometry::Aspect::of_ratio(0.5));
+    let down = z.image_rect(stage, upright);
     assert!(
-        (down.origin.y - 56.0).abs() < 0.01,
-        "top at the bar: {down:?}"
+        down.origin.y.abs() < 0.01,
+        "its top at the stage's: {down:?}"
     );
     z.pan = StagePt::new(0.0, -10_000.0);
-    let up = z.image_rect(stage, crate::geometry::Aspect::of_ratio(0.5));
+    let up = z.image_rect(stage, upright);
     assert!(
         (up.origin.y + up.size.height - 400.0).abs() < 0.01,
-        "bottom at the edge: {up:?}"
+        "its bottom at the stage's: {up:?}"
     );
-    geometry.sync_layout(
-        geometry.stage_size(),
-        unmeasured_scale,
-        crate::geometry::StageInsets::NONE,
-    );
-    let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
-    let fit = zoom.fit_rect(stage, crate::geometry::Aspect::of_ratio(0.5));
-    let h = 400.0 - 2.0 * m;
-    assert_eq!(fit, StageRect::of_xywh([200.0 - h * 0.25, m, h * 0.5, h]));
 }
 
 #[test]

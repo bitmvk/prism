@@ -2,6 +2,7 @@ use super::*;
 use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
+use crate::session::view::CropSettle;
 use prism_core::RenderScale;
 use prism_core::param_path;
 use prism_core::tool::Caller;
@@ -1180,7 +1181,8 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     settle(&mut rt, "panel closed", idle);
 
     let eng = rt.state.engine.cloned().unwrap();
-    let zrec = original_zoomed_record(&eng, rt.state.session.doc.rec().unwrap());
+    let zrec =
+        crate::session::original::original_zoomed_record(&eng, rt.state.session.doc.rec().unwrap());
     for entry in zrec.stack() {
         if let StackEntry::Tool(i) = entry {
             let is_geom = eng
@@ -2346,7 +2348,7 @@ fn a_double_tap_drag_below_fit_centres_the_photo_only_after_the_release() {
         (crate::stage::MIN_ZOOM..0.9).contains(&dragged_to),
         "zoom {dragged_to}"
     );
-    let fit = rt.state.zoom().fit_pan();
+    let fit = StagePt::ORIGIN;
     let p = rt.state.zoom().pan;
     assert!(
         (p.x - fit.x).hypot(p.y - fit.y) > 5.0,
@@ -3339,7 +3341,8 @@ fn crop_centre_on_screen(origin: [f32; 2], img: StageRect, r: Rect) -> (f32, f32
 }
 
 fn assert_framed(rt: &Runtime<State>, id: InstanceId, what: &str) {
-    let (z, pan) = crate::crop_frame::framed_for(&rt.state, id).expect("a crop box");
+    let crate::session::view::ViewTransform { zoom: z, pan } =
+        crate::crop_frame::framed_for(&rt.state, id).expect("a crop box");
     let zoom = rt.state.zoom();
     assert!(
         (zoom.zoom - z).abs() < 1e-3
@@ -3817,15 +3820,15 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
         );
         for d in &deltas[1..] {
             rt.frame(1.0 / 60.0);
-            rendered |= rt.state.session.shown.render_in_flight.is_some();
+            rendered |= rt.state.the_fit_of_the_current_ask_is_rendering();
             rt.magnify_event(MagnifyEvent::new(*d).at(x, y).phase(GesturePhase::Moved));
         }
         rt.frame(1.0 / 60.0);
-        rendered |= rt.state.session.shown.render_in_flight.is_some();
+        rendered |= rt.state.the_fit_of_the_current_ask_is_rendering();
         rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
         for _ in 0..3000 {
             rt.frame(1.0 / 60.0);
-            rendered |= rt.state.session.shown.render_in_flight.is_some();
+            rendered |= rt.state.the_fit_of_the_current_ask_is_rendering();
             if idle(&rt.state) {
                 break;
             }
@@ -4106,7 +4109,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.session.view.crop.settle,
-        Some(f64::INFINITY),
+        Some(CropSettle::Held),
         "held while touching"
     );
     rt.pointer_up(cx + 30.0, cy + 10.0);
@@ -4117,7 +4120,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
             .view
             .crop
             .settle
-            .is_some_and(f64::is_finite),
+            .is_some_and(|settle| matches!(settle, CropSettle::At(_))),
         "settling after the release"
     );
     wait(&mut rt, CROP_SETTLE_SECS * 0.6);
@@ -4131,7 +4134,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.session.view.crop.settle,
-        Some(f64::INFINITY),
+        Some(CropSettle::Held),
         "a touch holds again"
     );
     wait(&mut rt, CROP_SETTLE_SECS * 3.0);
@@ -4207,6 +4210,11 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     assert!(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
         "no sharp tiles while the control is held"
+    );
+    assert_ne!(
+        rt.next_wake(),
+        Some(std::time::Duration::ZERO),
+        "a control held still asks for no frame after frame"
     );
     rt.pointer_up(cx - 20.0, cy);
     settle(&mut rt, "released", idle);
@@ -4811,6 +4819,88 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
         Some(ParamValue::Rect(moved)),
         "the drag's box was kept"
     );
+}
+
+#[test]
+fn a_crop_move_begun_where_a_second_finger_ended_the_last_one_keeps_its_draft_and_lets_the_app_rest()
+ {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    rt.touch(1, TouchPhase::Moved, x + 15.0, y + 5.0, 0.02);
+    rt.touch(1, TouchPhase::Moved, x + 30.0, y + 10.0, 0.04);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Started, x + 30.0, y + 70.0, 0.06);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, x + 30.0, y + 70.0, 0.08);
+    rt.touch(1, TouchPhase::Ended, x + 30.0, y + 10.0, 0.10);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.session.view.crop.draft.is_some(),
+        "the ended move left its draft"
+    );
+
+    let done = |rt: &Runtime<State>| crate::editor::history(&rt.state).done.len();
+    let before = done(&rt);
+    let [x, y] = crop_point_on_screen(&rt, crop_rect_of(&rt, id).center());
+    rt.touch(3, TouchPhase::Started, x, y, 0.12);
+    rt.touch(3, TouchPhase::Moved, x - 15.0, y, 0.14);
+    rt.touch(3, TouchPhase::Moved, x - 30.0, y, 0.16);
+    rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.session.view.crop.draft.is_some(),
+        "the new move holds the draft"
+    );
+    assert_eq!(done(&rt), before, "nothing is written while it holds");
+    assert_ne!(
+        rt.next_wake(),
+        Some(std::time::Duration::ZERO),
+        "a finger that holds still asks for no frame after frame"
+    );
+    rt.touch(3, TouchPhase::Ended, x - 30.0, y, 0.7);
+    settle(&mut rt, "released", idle);
+    assert_eq!(done(&rt), before + 1, "both moves are one edit");
+}
+
+#[test]
+fn a_crop_tool_that_writes_several_params_on_leaving_adds_no_undo_steps_to_the_crop() {
+    let mut geometry = builtin_variant("bitmvk.geometry");
+    geometry.callbacks.set_cropped(Arc::new(|_, _, _| {
+        Ok(prism_core::params::ParamWrites::new()
+            .with(param_path!("geometry.constrain").clone(), false)
+            .with(param_path!("crop.flip_h").clone(), true))
+    }));
+    let mut rt = opened_with((390.0, 844.0), vec![geometry]);
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let done = |rt: &Runtime<State>| crate::editor::history(&rt.state).done.len();
+    let before = done(&rt);
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 20.0, y);
+    rt.pointer_move(x + 40.0, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + 40.0, y);
+    settle(&mut rt, "cropped", idle);
+    assert_eq!(done(&rt), before + 1, "the crop is one step");
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
+    settle(&mut rt, "the crop left", idle);
+    assert_eq!(crop_view(&rt.state), None);
+    let holds = |rt: &Runtime<State>, path: &ParamPath| {
+        (rt.state.find_instance(id).unwrap().params())
+            .at_as::<bool>(path)
+            .unwrap()
+    };
+    assert!(!holds(&rt, param_path!("geometry.constrain")));
+    assert!(holds(&rt, param_path!("crop.flip_h")));
+    assert_eq!(done(&rt), before + 1, "what leaving writes joins the crop");
 }
 
 #[test]

@@ -57,7 +57,7 @@ where
     for batch in strips.chunks(strips_in_flight) {
         let mut deflated: Vec<std::io::Result<Vec<u8>>> =
             batch.iter().map(|_| Ok(Vec::new())).collect();
-        crate::util::for_each_row_in_parallel(
+        crate::parallel::for_each_row_in_parallel(
             deflated.iter_mut().zip(batch).collect(),
             strip_samples,
             |_, (slot, strip)| *slot = predicted_and_deflated::<C>(strip, row_samples),

@@ -1,4 +1,4 @@
-use crate::util::fill_rows_in_parallel;
+use crate::parallel::fill_rows_in_parallel;
 
 #[derive(Clone, Copy)]
 pub(super) struct Anchor<const N: usize> {

@@ -88,14 +88,21 @@ pub(crate) fn list(s: &State, rec: &EditRecord) -> El {
         );
     }
     let newest_first = rec.snapshots().iter().rev();
-    list.children(newest_first.map(|snapshot| snapshot_row(s, m, rec, snapshot)))
+    let now = local(snapshots::now());
+    list.children(newest_first.map(|snapshot| snapshot_row(s, m, rec, snapshot, now)))
 }
 
-fn snapshot_row(s: &State, m: &Metrics, rec: &EditRecord, snapshot: &Snapshot) -> El {
+fn snapshot_row(
+    s: &State,
+    m: &Metrics,
+    rec: &EditRecord,
+    snapshot: &Snapshot,
+    now: NaiveDateTime,
+) -> El {
     let t = tok::theme(true);
     let id = snapshot.id();
     let name = snapshot.name().to_string();
-    let taken = when(local(snapshot.taken_at()), local(snapshots::now()));
+    let taken = when(local(snapshot.taken_at()), now);
     let shown_now = snapshot.is_what_the_photo_shows(rec);
     let [w, h] = m.picture;
     let picture = el()
@@ -174,19 +181,18 @@ fn when(taken: NaiveDateTime, now: NaiveDateTime) -> String {
 
 pub(crate) fn menu(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let id = s.snapshots.menu?;
-    let name = s.session.doc.rec()?.snapshot(id)?.name().to_string();
+    let title = s.session.doc.rec()?.snapshot(id)?.name().to_string();
     let close = |s: &mut State| {
         snapshots::close_menu(s);
     };
-    let ask = move |ask: fn(&mut State, String)| {
-        let name = name.clone();
+    let ask = |ask: fn(&mut State, String)| {
+        let name = title.clone();
         move |s: &mut State, _: &mut Tx| {
             close(s);
             s.snapshots.asked_about = Some(id);
             ask(s, name.clone());
         }
     };
-    let title = s.session.doc.rec()?.snapshot(id)?.name().to_string();
     let rename = menu_item(s, keys::RENAME, UiIcon::Edit, "Rename")
         .on_press(ask(|s, name| open_with_field(s, &name, rename_choices)));
     let delete = menu_item(s, keys::DELETE, UiIcon::Remove, "Delete").on_press(ask(|s, _| {

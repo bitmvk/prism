@@ -1,6 +1,7 @@
+use crate::poison;
 use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -35,7 +36,7 @@ impl<T: ?Sized> Leaf<T> {
     pub(crate) fn lock(&self) -> LeafGuard<'_, T> {
         assert_no_leaf_held("a leaf lock");
         LEAVES_HELD.with(|n| n.set(n.get() + 1));
-        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = poison::lock(&self.0);
         LeafGuard { guard }
     }
 }
@@ -186,7 +187,7 @@ impl RenderTurn {
     }
 
     fn lock_state(&self) -> MutexGuard<'_, TurnState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        poison::lock(&self.state)
     }
 
     fn wait_until_free_for<'a>(
@@ -199,9 +200,7 @@ impl RenderTurn {
         while !state.free_for(class, waiter) {
             let wake_after =
                 state.wake_to_check_again_after(class, waiter.map_or(since, |w| w.since));
-            state = (self.given_back.wait_timeout(state, wake_after))
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            state = poison::even_if_poisoned(self.given_back.wait_timeout(state, wake_after)).0;
         }
         if let Some(waiter) = waiter {
             if state.interactive_waiting > 0 {

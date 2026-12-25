@@ -4,6 +4,7 @@ use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use crate::geometry::StageSize;
 use crate::geometry::UvRect;
+use crate::session::original::{original_zoomed_record, without_mask};
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::tool::Caller;
@@ -26,7 +27,6 @@ fn stale_render_answers_never_reach_the_preview() {
                 crop_view: None,
                 edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
-                session_id: crate::session::SessionId::default(),
                 binned: false,
                 fit_long_edge: 0,
                 elapsed_ms: 0,
@@ -141,7 +141,6 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 crop_view: None,
                 edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
-                session_id: crate::session::SessionId::default(),
                 binned: false,
                 fit_long_edge: 0,
                 elapsed_ms: 0,
@@ -908,7 +907,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle_checking(
         &mut rt,
         "original fit lands",
-        |s| s.session.original.fit().is_some() && s.session.original.in_flight().is_none(),
+        |s| s.session.original.fit().is_some() && !s.session.original.in_flight(),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("original fit settle {step}")),
     );
     let orig_fit = rt.state.session.original.fit().unwrap();
@@ -955,8 +954,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         assert_photo_visible_this_frame(&rt, "second hold-at-fit");
     }
     assert!(rt.state.session.original.holding());
-    assert!(!rt.state.session.jobs.original_rendered.is_pending());
-    assert!(rt.state.session.original.in_flight().is_none());
+    assert!(!rt.state.session.original.in_flight());
     assert_eq!(
         rt.state.session.original.generation(),
         orig_gen_after_first,
@@ -966,7 +964,6 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
 
-    let old_open_gen = rt.state.session.id();
     open_via(&mut rt, "other.png", photo_png());
     settle(&mut rt, "new photo opens", |s| s.has_preview && idle(s));
     let new_orig_fit = rt
@@ -975,10 +972,6 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         .original
         .fit()
         .expect("new photo pre-renders its own original fit in the background");
-    assert_ne!(
-        new_orig_fit.session_id, old_open_gen,
-        "cached original fit belongs to the newly opened photo"
-    );
     assert_eq!(
         new_orig_fit.pixels.size(),
         (320, 200),
@@ -1988,11 +1981,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     assert_eq!(proxies_after_fit, 1);
 
     let mut geometry = crate::stage::StageGeometry::default();
-    geometry.sync_layout(
-        StageSize::new(390.0, 680.0),
-        2.0,
-        crate::geometry::StageInsets::NONE,
-    );
+    geometry.sync_layout(StageSize::new(390.0, 680.0), 2.0);
     let mut zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let aspect = crate::geometry::Aspect::of_frame(ImageSize::new(w, h));
     let z100 = zoom.one_to_one_zoom(ImageSize::new(w, h));
@@ -2446,7 +2435,6 @@ fn fit_layer_and_tiles_stay_consistent() {
     let frame_px = rt.state.session.shown.base_frame_px;
     let crop_v = rt.state.session.shown.fit.crop_view();
     rt.update(|s, _| {
-        s.session.shown.render_in_flight = Some(fake_gen);
         s.session.jobs.rendered.request(move || {
             Ok(PreviewOut {
                 generation: fake_gen,
@@ -2455,7 +2443,6 @@ fn fit_layer_and_tiles_stay_consistent() {
                 crop_view: crop_v,
                 edit_rev: crate::document::DrawnVersion::next(),
                 rec: None,
-                session_id: crate::session::SessionId::default(),
                 binned: false,
                 fit_long_edge: 0,
                 elapsed_ms: 0,
@@ -2561,7 +2548,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
                 orig_gen_before,
                 "holding at fit uses the pre-rendered cache with zero new render"
             );
-            assert!(rt.state.session.original.in_flight().is_none());
+            assert!(!rt.state.session.original.in_flight());
             break;
         }
     }
@@ -3155,7 +3142,6 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     crop_view: None,
                     edit_rev: rev,
                     rec: None,
-                    session_id: crate::session::SessionId::default(),
                     binned: false,
                     fit_long_edge: 0,
                     elapsed_ms: 5,
@@ -3197,13 +3183,11 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     settle(&mut rt, "zoomed level 1", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let pyramid = tiles::Pyramid::new(rt.state.session.shown.base_frame_px);
-    let visible_uv = rt.state.zoom().visible_uv(aspect);
-    let target_lvl = pyramid.target_level(rt.state.zoom().displayed_width_px(aspect));
+    let view = (rt.state.frame_in_view(rt.state.zoom())).expect("the photo is zoomed");
+    let target_lvl = view.target_level;
     assert!(target_lvl >= 1);
     assert_eq!(
-        rt.state
-            .best_uniform_edited_level(&pyramid, visible_uv, target_lvl),
+        rt.state.best_uniform_edited_level(&view),
         Some((target_lvl, rt.state.session.doc.drawn_version())),
         "target level stays displayed over any coarser level of the same rev"
     );
@@ -3789,9 +3773,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, true);
     open_via(&mut rt, "stage2_edit.dng", bytes);
     settle(&mut rt, "stage 2 landed", |s| {
-        s.session.shown.open_stage == OpenStage::Binned
-            && !s.session.jobs.rendered.is_pending()
-            && s.session.shown.render_in_flight.is_none()
+        s.session.shown.open_stage == OpenStage::Binned && !s.session.jobs.rendered.in_flight()
     });
     let mean_luma = |s: &State| -> f64 {
         s.preview
@@ -3820,7 +3802,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
         );
     });
     settle(&mut rt, "stage 2 edit rendered", |s| {
-        !s.session.jobs.rendered.is_pending() && s.session.shown.render_in_flight.is_none()
+        !s.session.jobs.rendered.in_flight()
     });
     assert_eq!(rt.state.session.shown.open_stage, OpenStage::Binned);
     let stage2_edited = mean_luma(&rt.state);
@@ -3859,6 +3841,34 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
             .at_as::<f32>(param_path!("tone.exposure")),
         Some(2.0)
     );
+}
+
+#[test]
+fn a_failed_upgrade_of_the_binned_preview_is_followed_by_a_full_render() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, true);
+    open_via(
+        &mut rt,
+        "upgrade_fails.dng",
+        synthetic_dng_with_preview(3600, 2400, 1, true),
+    );
+    settle(&mut rt, "the binned preview", |s| {
+        s.session.shown.open_stage == OpenStage::Binned && !s.session.jobs.rendered.in_flight()
+    });
+    let eng = rt.state.engine.cloned().unwrap();
+    eng.fail_next_run_with_a_gpu_error();
+    rt.update(|s, _| {
+        crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, false);
+        s.schedule_full_proxy_upgrade();
+    });
+    settle(&mut rt, "the photo at rest", idle);
+    assert!(
+        toast_text(&rt.state).starts_with("Render failed"),
+        "the upgrade failed"
+    );
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::Full);
 }
 
 #[test]
@@ -5016,8 +5026,7 @@ fn perf_slider_drag_ui_time() {
                 let shown = if s.zoom().is_zoomed() {
                     s.visible_tiles_fresh(tiles::TileNamespace::Edited)
                 } else {
-                    !s.session.jobs.rendered.is_pending()
-                        && s.session.shown.render_in_flight.is_none()
+                    !s.session.jobs.rendered.in_flight()
                 };
                 if shown && shown_ms.get().is_none() {
                     shown_ms.set(Some(t0.elapsed().as_secs_f64() * 1e3));
@@ -5675,13 +5684,47 @@ fn a_failed_tile_is_given_up_for_its_drawn_version_and_engine_epoch_and_its_caus
             later,
             epoch
         ),
-        tiles::TellTheCause::FirstTime,
-        "causes are forgotten with the version"
+        tiles::TellTheCause::ItIsOfAnotherDrawnVersion,
+        "a batch that failed for an older version tells nothing"
     );
     assert!(
         !given_up.has_given_up(&slot, later, epoch),
         "a batch that failed for an older version gives up nothing"
     );
+}
+
+#[test]
+fn a_batch_that_failed_for_an_older_version_leaves_what_the_drawn_one_gave_up_and_told() {
+    let slot = tiles::TileRef {
+        namespace: tiles::TileNamespace::Edited,
+        crop: None,
+        frame_px: ImageSize::new(4000, 3000),
+        level: 2,
+        tx: 0,
+        ty: 0,
+    };
+    let (older, drawn) = (
+        crate::document::DrawnVersion::next(),
+        crate::document::DrawnVersion::next(),
+    );
+    let epoch = crate::state::EngineSlot::default().epoch();
+    let mut given_up = tiles::GivenUpTiles::default();
+    given_up.give_up(
+        failed_batch(older, vec![slot], "out of memory"),
+        drawn,
+        epoch,
+    );
+    assert_eq!(
+        given_up.give_up(
+            failed_batch(drawn, vec![slot], "out of memory"),
+            drawn,
+            epoch
+        ),
+        tiles::TellTheCause::FirstTime,
+        "the older version's failure did not use up the toast of the drawn one"
+    );
+    given_up.give_up(failed_batch(older, vec![], "device lost"), drawn, epoch);
+    assert!(given_up.has_given_up(&slot, drawn, epoch));
 }
 
 #[test]
@@ -5776,11 +5819,10 @@ fn a_given_up_tile_leaves_the_rest_of_its_level_to_commit_and_settle() {
         s.session.rendered.last_settled_tiles, drawn,
         "the level settles without its given-up column"
     );
-    let pyramid = tiles::Pyramid::new(s.session.shown.base_frame_px);
-    let uv = s.zoom().visible_uv(s.preview_aspect());
     let level = visible[0].level;
+    let view = s.frame_in_view(s.zoom()).expect("the photo is zoomed");
     assert_eq!(
-        s.best_uniform_edited_level(&pyramid, uv, level),
+        s.best_uniform_edited_level(&view),
         Some((level, drawn)),
         "the target level is the one drawn"
     );
@@ -5914,10 +5956,9 @@ fn a_view_moved_onto_staged_tiles_commits_and_draws_them() {
         assert!(s.visible_tiles_fresh(tiles::TileNamespace::Edited));
     });
     rt.frame(1.0 / 60.0);
-    let pyramid = tiles::Pyramid::new(frame_px);
-    let uv = rt.state.zoom().visible_uv(rt.state.preview_aspect());
+    let view = (rt.state.frame_in_view(rt.state.zoom())).expect("the photo is zoomed");
     assert_eq!(
-        rt.state.best_uniform_edited_level(&pyramid, uv, level),
+        rt.state.best_uniform_edited_level(&view),
         Some((level, rt.state.session.doc.drawn_version())),
         "the committed level is the one drawn"
     );

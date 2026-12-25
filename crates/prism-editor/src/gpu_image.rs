@@ -561,7 +561,7 @@ impl Warp {
         })
     }
 
-    pub(crate) fn from_a_frame_holding_the_whole_source(self, holds: bool) -> Self {
+    pub(crate) fn whose_frame_holds_the_whole_source(self, holds: bool) -> Self {
         Self {
             beyond_its_frame_is_beyond_the_source: holds,
             ..self
@@ -1359,9 +1359,7 @@ impl State {
                         if !holds && w.samples_beyond_its_frame() {
                             Placement::Unknown
                         } else {
-                            Placement::Warped(Arc::new(
-                                w.from_a_frame_holding_the_whole_source(holds),
-                            ))
+                            Placement::Warped(Arc::new(w.whose_frame_holds_the_whole_source(holds)))
                         }
                     }),
                     None => Placement::Unknown,
@@ -1396,6 +1394,7 @@ pub(crate) fn an_engine_for_test_images() -> &'static prism_core::Engine {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use prism_core::color::{srgb_decode, srgb_encode};
 
     const TARGET: (u32, u32) = (64, 32);
     const LEFT_SITE: [f32; 4] = [0.0, 0.0, 16.0, 16.0];
@@ -1641,7 +1640,8 @@ pub(crate) mod tests {
 
     impl OpenedPhoto {
         fn of(img: prism_core::io::SourceImage) -> Self {
-            let eng = crate::render::make_engine(prism_core::testing::gpu()).expect("an engine");
+            let eng =
+                crate::engine_host::make_engine(prism_core::testing::gpu()).expect("an engine");
             let (source, mut rec) = eng.engine.add_source(img).expect("the photo opens");
             if rec.raw().is_some() {
                 rec.edit(eng.engine.registry(), |rec| {
@@ -1666,24 +1666,23 @@ pub(crate) mod tests {
             dragged: Option<prism_core::edit::InstanceId>,
         ) -> [f32; 4] {
             let on_screen_px = SCREEN.0 as f32;
-            let preview = crate::render::render_preview_with(
-                &self.eng.engine,
-                &self.rec,
-                crate::render::Shown::Edit,
-                0,
+            let photo = crate::render::WholePhoto {
+                rec: self.rec.clone(),
+                shown: crate::render::Shown::Edit,
+                generation: 0,
                 quality,
-                None,
-                crate::document::DrawnVersion::default(),
-                false,
-                &|| false,
-                dragged,
-                crate::fit_size::PreviewDetail {
+                crop_view: None,
+                edit_rev: crate::document::DrawnVersion::default(),
+                binned: false,
+                live: dragged,
+                detail: crate::fit_size::PreviewDetail {
                     fit: crate::fit_size::tests::room_showing_px(on_screen_px, on_screen_px),
                     interactive_long_edge: on_screen_px * detail.screen_share,
                 },
-                crate::render::Priority::Visible,
-            )
-            .expect("the preview renders");
+                priority: crate::render::Priority::Visible,
+            };
+            let preview = (photo.render(&self.eng.engine, prism_core::render::NEVER_STALE))
+                .expect("the preview renders");
             marks_on_screen(&preview.image)
         }
 
@@ -1946,7 +1945,7 @@ pub(crate) mod tests {
             for (x, light) in [8, 24, 40].into_iter().zip(LIGHTS) {
                 let wanted = match srgb_blend {
                     false => light,
-                    true => 1.055 * light.powf(1.0 / 2.4) - 0.055,
+                    true => srgb_encode(light),
                 };
                 let [red, ..] = target.light_at(x, 8);
                 assert!(
@@ -2004,12 +2003,7 @@ pub(crate) mod tests {
     }
 
     fn decoded(code: u8) -> f32 {
-        let x = code as f32 / 255.0;
-        if x <= 0.04045 {
-            x / 12.92
-        } else {
-            ((x + 0.055) / 1.055).powf(2.4)
-        }
+        srgb_decode(f32::from(code) / 255.0)
     }
 
     #[test]

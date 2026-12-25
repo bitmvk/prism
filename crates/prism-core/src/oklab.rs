@@ -48,27 +48,33 @@ impl OklabLms {
     }
 }
 
-const DEGREES_PER_WHEEL_TURN: f64 = 360.0;
-const DEGREES_PER_SECTOR: f64 = 60.0;
-const PRIMARY_PEAKS_DEGREES: [f64; 3] = [0.0, 120.0, 240.0];
-const CORNERS_ROUNDED_OVER_SECTORS: f64 = 0.25;
-const ROUNDED_CORNER_SCALE: f64 = 24.0;
-
-fn saturated_srgb_at_wheel_hue(hue_degrees: f64) -> [f64; 3] {
-    PRIMARY_PEAKS_DEGREES.map(|peak| {
-        let half_turn = DEGREES_PER_WHEEL_TURN / 2.0;
-        let turned = (hue_degrees - peak + half_turn).rem_euclid(DEGREES_PER_WHEEL_TURN);
-        let sectors_from_peak = (turned - half_turn).abs() / DEGREES_PER_SECTOR;
-        let rounding_near = |corner: f64| {
-            let sectors_from_corner = (sectors_from_peak - corner).abs();
-            (1.0 - sectors_from_corner / CORNERS_ROUNDED_OVER_SECTORS)
-                .max(0.0)
-                .powi(3)
-        };
-        let ramp = (2.0 - sectors_from_peak).clamp(0.0, 1.0);
-        ramp + (rounding_near(2.0) - rounding_near(1.0)) / ROUNDED_CORNER_SCALE
-    })
+macro_rules! saturated_srgb_at_wheel_hue_computed_in {
+    ($float:ty, $visibility:vis fn $name:ident) => {
+        $visibility fn $name(hue_degrees: $float) -> [$float; 3] {
+            const DEGREES_PER_WHEEL_TURN: $float = 360.0;
+            const DEGREES_PER_SECTOR: $float = 60.0;
+            const PRIMARY_PEAKS_DEGREES: [$float; 3] = [0.0, 120.0, 240.0];
+            const CORNERS_ROUNDED_OVER_SECTORS: $float = 0.25;
+            const ROUNDED_CORNER_SCALE: $float = 24.0;
+            PRIMARY_PEAKS_DEGREES.map(|peak| {
+                let half_turn = DEGREES_PER_WHEEL_TURN / 2.0;
+                let turned = (hue_degrees - peak + half_turn).rem_euclid(DEGREES_PER_WHEEL_TURN);
+                let sectors_from_peak = (turned - half_turn).abs() / DEGREES_PER_SECTOR;
+                let rounding_near = |corner: $float| {
+                    let sectors_from_corner = (sectors_from_peak - corner).abs();
+                    (1.0 - sectors_from_corner / CORNERS_ROUNDED_OVER_SECTORS)
+                        .max(0.0)
+                        .powi(3)
+                };
+                let ramp = (2.0 - sectors_from_peak).clamp(0.0, 1.0);
+                ramp + (rounding_near(2.0) - rounding_near(1.0)) / ROUNDED_CORNER_SCALE
+            })
+        }
+    };
 }
+
+saturated_srgb_at_wheel_hue_computed_in!(f32, pub fn saturated_srgb_at_wheel_hue);
+saturated_srgb_at_wheel_hue_computed_in!(f64, fn saturated_srgb_at_wheel_hue_f64);
 
 pub fn oklab_radians_of_wheel_hue(hue_degrees: f32) -> f32 {
     let [a, b] = oklab_tint_of_wheel(hue_degrees, 1.0);
@@ -79,7 +85,7 @@ pub(crate) fn oklab_tint_of_wheel(hue_degrees: f32, saturation: f32) -> [f32; 2]
     if saturation == 0.0 {
         return [0.0; 2];
     }
-    let light = saturated_srgb_at_wheel_hue(f64::from(hue_degrees))
+    let light = saturated_srgb_at_wheel_hue_f64(f64::from(hue_degrees))
         .map(|encoded| TransferFn::Srgb.decode(encoded));
     let [_, a, b] = OklabLms::of(&Primaries::REC709).oklab_of(light);
     let scale = f64::from(saturation) / a.hypot(b);
@@ -108,6 +114,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_colour_a_wheel_shows_is_the_one_its_tint_is_made_from() {
+        const TENTHS_OF_A_DEGREE_PER_TURN: i32 = 3600;
+        for tenth in -TENTHS_OF_A_DEGREE_PER_TURN..=2 * TENTHS_OF_A_DEGREE_PER_TURN {
+            let hue = tenth as f32 / 10.0;
+            let shown = saturated_srgb_at_wheel_hue(hue).map(f64::from);
+            let tinted = saturated_srgb_at_wheel_hue_f64(f64::from(hue));
+            for (shown, tinted) in shown.into_iter().zip(tinted) {
+                assert!(
+                    (shown - tinted).abs() < 2e-6,
+                    "{hue}: {shown}, not {tinted}"
+                );
+            }
+        }
+        assert_eq!(saturated_srgb_at_wheel_hue(30.0), [1.0, 0.5, 0.0]);
     }
 
     #[test]

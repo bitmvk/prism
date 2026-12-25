@@ -6,6 +6,7 @@ use crate::library_ui::desk::screen::folder_row_key;
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use rune::{Env, Runtime};
+use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 mod desk_grid;
@@ -1113,7 +1114,7 @@ enum AppEnds {
 
 fn mean_brightness(s: &State, id: PhotoId) -> Option<f32> {
     let mean = |_, _, rgba: &[u8]| {
-        let colour = rgba.chunks_exact(4).flat_map(|p| &p[..3]);
+        let colour = rgba.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]);
         colour.clone().map(|&c| f32::from(c)).sum::<f32>() / colour.count() as f32
     };
     s.lib_thumb(id)?.with_rgba(mean)
@@ -3256,7 +3257,7 @@ fn an_export_that_loses_the_engine_between_two_photos_waits_for_it_and_exports_e
     media.release();
     settle(&mut rt, "the batch waiting for the engine", |s| {
         s.in_flight()
-            .any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine)
+            .any(|owner| owner == crate::app_poll::InFlight::BatchWaitsForTheEngine)
             && !s.lib.in_flight()
     });
     assert_eq!(
@@ -3264,7 +3265,7 @@ fn an_export_that_loses_the_engine_between_two_photos_waits_for_it_and_exports_e
         Some(2),
         "no photo leaves the batch while it waits"
     );
-    rt.update(|s, _| s.start_engine(crate::render::own_gpu().unwrap()));
+    rt.update(|s, _| s.start_engine(crate::engine_host::own_gpu().unwrap()));
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
     assert_eq!(
         toast_text(&rt.state),
@@ -3295,7 +3296,7 @@ fn export_three_and_wait_for_a_lost_engine(rt: &mut Rt, media: &FakeMedia) {
     media.release();
     settle(rt, "the batch waiting for the engine", |s| {
         s.in_flight()
-            .any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine)
+            .any(|owner| owner == crate::app_poll::InFlight::BatchWaitsForTheEngine)
             && !s.lib.in_flight()
     });
 }
@@ -3312,7 +3313,7 @@ fn a_batch_waiting_for_the_engine_says_so_and_starts_as_the_engine_is_set() {
             .as_deref(),
         Some("Waiting for the GPU")
     );
-    let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
+    let keyed = crate::engine_host::make_engine(crate::engine_host::own_gpu().unwrap()).unwrap();
     rt.state.set_engine(keyed);
     assert_eq!(
         rt.state.lib.batch.as_ref().map(|b| b.jobs_built()),
@@ -3339,7 +3340,7 @@ fn one_pass_queues_one_export_job_even_if_that_photo_has_already_opened() {
             std::thread::yield_now();
         }
     });
-    let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
+    let keyed = crate::engine_host::make_engine(crate::engine_host::own_gpu().unwrap()).unwrap();
     rt.state.set_engine(keyed);
     assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.jobs_built()), Some(1));
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
@@ -3351,7 +3352,7 @@ fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_star
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     export_three_and_wait_for_a_lost_engine(&mut rt, &media);
-    rt.update(|s, _| s.gpu_arrived(crate::render::own_gpu().unwrap(), false));
+    rt.update(|s, _| s.gpu_arrived(crate::engine_host::own_gpu().unwrap(), false));
     settle(&mut rt, "ended", |s| s.lib.batch.is_none() && idle(s));
     assert_eq!(
         toast_text(&rt.state),
@@ -3367,7 +3368,7 @@ fn a_batch_started_while_the_engine_cannot_start_ends_at_once_with_its_photos_sk
     settle(&mut rt, "imported", idle);
     rt.update(|s, _| {
         s.engine.lose();
-        s.gpu_arrived(crate::render::own_gpu().unwrap(), false);
+        s.gpu_arrived(crate::engine_host::own_gpu().unwrap(), false);
     });
     assert_eq!(rt.state.engine.is(), crate::state::EngineIs::CannotStart);
     let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));

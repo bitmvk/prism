@@ -32,10 +32,7 @@ pub(crate) type RowsKey = (
 );
 type StripsWithTabs = [bool; ShelfKind::ALL.len()];
 
-pub(crate) type CachedPrefixSig = (
-    (crate::session::SessionId, DrawnVersion, InstanceId, ToolId),
-    u64,
-);
+pub(crate) type CachedPrefixSig = ((DrawnVersion, ToolId), u64);
 
 type PickedIn = HashMap<(InstanceId, String), usize>;
 
@@ -768,25 +765,16 @@ pub(crate) fn visible_specs<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> 
     }
 }
 
-pub(crate) fn kind_has_rect(kind: &ParamKind) -> bool {
-    match kind {
-        ParamKind::Rect { .. } => true,
-        ParamKind::Struct { fields } => fields.iter().any(|f| !f.hidden && kind_has_rect(&f.kind)),
-        ParamKind::List { item, .. } => kind_has_rect(item),
-        _ => false,
-    }
+pub(crate) fn has_a_rect(specs: &[ParamSpec]) -> bool {
+    any_siblings(&shown_kinds_of(specs), |kinds| {
+        kinds.iter().any(|k| matches!(k, ParamKind::Rect { .. }))
+    })
 }
 
 pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
-    fn kind_has(kind: &ParamKind) -> bool {
-        match kind {
-            ParamKind::Point { .. } | ParamKind::Rect { .. } => true,
-            ParamKind::Struct { fields } => fields.iter().any(|f| !f.hidden && kind_has(&f.kind)),
-            ParamKind::List { item, .. } => kind_has(item),
-            _ => false,
-        }
-    }
-    specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
+    any_siblings(&shown_kinds_of(specs), |kinds| {
+        (kinds.iter()).any(|k| matches!(k, ParamKind::Point { .. } | ParamKind::Rect { .. }))
+    })
 }
 
 pub(crate) fn instance_menu(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
@@ -1158,48 +1146,38 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
     ))
 }
 
-pub(crate) fn wheel_group(kinds: &[&ParamKind]) -> bool {
-    let wheels = kinds
-        .iter()
-        .filter(|k| matches!(k, ParamKind::Wheel { .. }))
-        .count();
-    wheels >= 2 || kinds.iter().any(|k| kind_has_wheel_group(k))
+type SiblingKinds<'a, 'k> = &'a [&'k ParamKind];
+
+fn shown_kinds_of(specs: &[ParamSpec]) -> Vec<&ParamKind> {
+    let shown = specs.iter().filter(|p| !p.hidden);
+    shown.map(|p| &p.kind).collect()
 }
 
-pub(crate) fn kind_has_wheel_group(kind: &ParamKind) -> bool {
-    match kind {
-        ParamKind::Struct { fields } => wheel_group(
-            &fields
-                .iter()
-                .filter(|f| !f.hidden)
-                .map(|f| &f.kind)
-                .collect::<Vec<_>>(),
-        ),
-        ParamKind::List { item, .. } => kind_has_wheel_group(item),
-        _ => false,
-    }
+fn any_siblings(kinds: SiblingKinds, wanted: fn(SiblingKinds) -> bool) -> bool {
+    wanted(kinds)
+        || kinds.iter().any(|kind| match kind {
+            ParamKind::Struct { fields } => any_siblings(&shown_kinds_of(fields), wanted),
+            ParamKind::List { item, .. } => any_siblings(&[item], wanted),
+            _ => false,
+        })
 }
 
-pub(crate) fn has_curve_group(kinds: &[&ParamKind]) -> bool {
-    let curves = kinds
-        .iter()
-        .filter(|k| matches!(k, ParamKind::Curve { .. }))
-        .count();
-    curves >= 2 || kinds.iter().any(|k| kind_has_curve_group(k))
+pub(crate) fn wheel_group(kinds: SiblingKinds) -> bool {
+    any_siblings(kinds, |kinds| {
+        let wheels = kinds
+            .iter()
+            .filter(|k| matches!(k, ParamKind::Wheel { .. }));
+        wheels.count() >= 2
+    })
 }
 
-pub(crate) fn kind_has_curve_group(kind: &ParamKind) -> bool {
-    match kind {
-        ParamKind::Struct { fields } => has_curve_group(
-            &fields
-                .iter()
-                .filter(|f| !f.hidden)
-                .map(|f| &f.kind)
-                .collect::<Vec<_>>(),
-        ),
-        ParamKind::List { item, .. } => kind_has_curve_group(item),
-        _ => false,
-    }
+pub(crate) fn has_curve_group(kinds: SiblingKinds) -> bool {
+    any_siblings(kinds, |kinds| {
+        let curves = kinds
+            .iter()
+            .filter(|k| matches!(k, ParamKind::Curve { .. }));
+        curves.count() >= 2
+    })
 }
 
 pub(crate) fn has_band_group(kinds: &[&ParamKind]) -> bool {
@@ -1367,11 +1345,7 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
 }
 
 pub(crate) fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
-    def.params
-        .iter()
-        .filter(|p| !p.hidden)
-        .map(|p| &p.kind)
-        .collect()
+    shown_kinds_of(&def.params)
 }
 
 pub(crate) fn packed_rows(s: &State) -> Option<(Rows, f32)> {
@@ -1422,19 +1396,15 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance) -> u64 {
 
 impl State {
     pub(crate) fn open_record_prefix_sig(&self, rec: &EditRecord, inst: &Instance) -> u64 {
-        let key = (
-            self.session.id(),
-            self.session.doc.drawn_version(),
-            inst.id(),
-            inst.tool().clone(),
-        );
-        if let Some((k, sig)) = self.prefix_sig_cache.borrow().get(&inst.id())
+        let key = (self.session.doc.drawn_version(), inst.tool().clone());
+        if let Some((k, sig)) = self.session.prefix_sigs.borrow().get(&inst.id())
             && *k == key
         {
             return *sig;
         }
         let sig = tool_prefix_sig(rec, inst);
-        self.prefix_sig_cache
+        self.session
+            .prefix_sigs
             .borrow_mut()
             .insert(inst.id(), (key, sig));
         sig

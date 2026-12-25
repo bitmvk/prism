@@ -76,11 +76,9 @@ impl<'a> Exec<'a> {
             img = Some(prefix.result);
             start = prefix.entries_run;
         }
-        if caching {
-            if let Some((i, f)) = self.last_kept_result(entries, &keys) {
-                img = Some(f);
-                start = i + 1;
-            }
+        if caching && let Some((i, f)) = self.last_kept_result(entries, &keys) {
+            img = Some(f);
+            start = i + 1;
         }
         if caching_the_base && img.is_none() {
             self.pass.stats.cache_queries += 1;

@@ -443,3 +443,72 @@ fn a_built_in_preset_goes_on_the_photo_and_shows_as_picked() {
     let preset = on.preset().unwrap().clone();
     assert_eq!(rt.state.presets.on_the_shelf(&preset), Some(id));
 }
+
+#[test]
+fn picking_the_preset_that_is_on_calls_off_the_pick_that_is_still_read() {
+    let (mut rt, _) = app("called-off", Layout::Phone);
+    let on = ShelfId::BuiltIn("teal_and_orange");
+    pick_and_wait(&mut rt, on);
+    rt.update(|s, _| {
+        pick(s, ShelfId::BuiltIn("blue_mono"));
+        pick(s, on);
+    });
+    at_rest(&mut rt);
+    let preset = of_the_photo(&rt.state).and_then(MaskStack::preset).unwrap();
+    assert_eq!(rt.state.presets.on_the_shelf(preset), Some(on));
+}
+
+fn starts_again(rt: &mut Runtime<State>, dir: &Path) {
+    let failed = rt.state.app_data.writer.flush(0.0);
+    assert!(failed.is_empty(), "{failed:?}");
+    rt.update(|s, _| s.presets = Presets::new(Some(dir), &s.wake));
+}
+
+fn presets_stay_usable_when_their_index(name: &str, is_lost_by: fn(&Path)) {
+    let (mut rt, dir) = app(&format!("index-{name}"), Layout::Phone);
+    let tone = add(&mut rt, TONE);
+    set_exposure(&mut rt, tone, 1.5);
+    save_as(&mut rt, "Bright");
+    clear_the_edit(&mut rt);
+    add(&mut rt, GRAIN);
+    save_as(&mut rt, "Grainy");
+    rt.state.app_data.writer.flush(0.0);
+    is_lost_by(&dir.join(PRESETS_DIR).join("index.json"));
+
+    starts_again(&mut rt, &dir);
+    let listed = rt.state.presets.shelf.added().len();
+    assert_eq!(listed, 2, "they are listed again");
+    clear_the_edit(&mut rt);
+    add(&mut rt, "bitmvk.vignette");
+    save_as(&mut rt, "Added since");
+    starts_again(&mut rt, &dir);
+    starts_again(&mut rt, &dir);
+
+    let eng = rt.state.engine.cloned().unwrap();
+    let mut tools: Vec<String> = (rt.state.presets.shelf.added().iter())
+        .map(|i| read(&eng, rt.state.presets.dir(), &i.content.id).expect("its file is there"))
+        .flat_map(|kept| names_of_the_tools_in(eng.registry(), &kept))
+        .collect();
+    tools.sort();
+    assert_eq!(tools, ["Grain", "Tone", "Vignette"]);
+}
+
+#[test]
+fn no_preset_is_lost_with_a_damaged_index() {
+    presets_stay_usable_when_their_index("damaged", |index| {
+        std::fs::write(index, b"{\"next_id\": 2, \"items\": [").unwrap();
+    });
+}
+
+#[test]
+fn no_preset_is_lost_with_a_missing_index() {
+    presets_stay_usable_when_their_index("missing", |index| std::fs::remove_file(index).unwrap());
+}
+
+#[test]
+fn no_preset_is_lost_with_an_index_that_can_not_be_read() {
+    presets_stay_usable_when_their_index("unreadable", |index| {
+        std::fs::remove_file(index).unwrap();
+        std::fs::create_dir(index).unwrap();
+    });
+}

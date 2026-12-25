@@ -1,6 +1,7 @@
+use prism_core::poison;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 const TRIES_THE_LOCK_AGAIN_AFTER: Duration = Duration::from_millis(2);
@@ -56,7 +57,7 @@ impl MasksInUse {
         every_process: Option<File>,
     ) -> Held<RwLockReadGuard<'_, ()>> {
         Held {
-            _in_this_process: (self.by_this_process.read()).unwrap_or_else(PoisonError::into_inner),
+            _in_this_process: poison::read(&self.by_this_process),
             _in_every_process: every_process,
         }
     }
@@ -67,8 +68,7 @@ impl MasksInUse {
     ) -> Result<Held<RwLockWriteGuard<'_, ()>>, AnotherWindowIsBusy> {
         let every_process = lock_if_possible(&self.lock_file, File::try_lock, at_most)?;
         Ok(Held {
-            _in_this_process: (self.by_this_process.write())
-                .unwrap_or_else(PoisonError::into_inner),
+            _in_this_process: poison::write(&self.by_this_process),
             _in_every_process: every_process,
         })
     }
