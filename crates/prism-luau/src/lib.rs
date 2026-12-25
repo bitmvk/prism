@@ -27,16 +27,6 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use values::{Conv, Migrations, StrokeAdd, ctx_to_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
-const ROUND_TO_NEAREST_F32: &str = r#"
-local vector_holding_f32s = vector.create
-return function(x: number): number
-  if type(x) ~= "number" then
-    error(`prism.f32: expected a number, got {typeof(x)}`, 2)
-  end
-  return vector_holding_f32s(x, 0, 0).x
-end
-"#;
-
 const NO_DEADLINE: u64 = u64::MAX;
 const STEPS_PER_BACKSTOP_CHECK: u64 = 256;
 
@@ -315,10 +305,6 @@ fn load(compiled: &Compiled, schema: &ParamSchema, limits: Limits) -> Result<Vm,
     lua.enable_jit(true);
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
-    let rounds_to_f32: Function = (lua.load(ROUND_TO_NEAREST_F32).set_name("=prism.f32"))
-        .eval()
-        .map_err(err)?;
-    prism.raw_set("f32", rounds_to_f32).map_err(err)?;
     values::register_writes(&lua, &prism, schema).map_err(err)?;
     bake::register(&lua, &prism).map_err(err)?;
     maths::register(&lua, &prism).map_err(err)?;

@@ -294,6 +294,9 @@ pub(crate) fn declarations() -> &'static str {
     DECLARATIONS.get_or_init(declared)
 }
 
+const ROUNDED_TO_F32: &str =
+    "local function f32(x: number): number return vector.create(x, 0, 0).x end ";
+
 fn declared() -> String {
     let records = [
         RECT.declaration(),
@@ -328,5 +331,6 @@ fn declared() -> String {
         .into_iter()
         .chain(aliases)
         .map(|d| d + " ")
+        .chain([ROUNDED_TO_F32.to_string()])
         .collect()
 }

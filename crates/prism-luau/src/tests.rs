@@ -179,9 +179,9 @@ fn the_sandbox_has_only_the_safe_libraries() {
         function hooks.reach(p, ctx, pass)
           for _, name in absent do assert(_G[name] == nil, name .. " is reachable") end
           for _, name in present do assert(_G[name] ~= nil, name .. " is missing") end
-          assert(prism.api == nil and prism.f32(0.1) ~= 0.1 and prism.f32(0.5) == 0.5)
+          assert(prism.api == nil and prism.f32 == nil)
           assert(not pcall(function() math.floor = nil end), "libraries are read-only")
-          assert(not pcall(function() prism.f32 = nil end), "prism is read-only")
+          assert(not pcall(function() prism.solve3 = nil end), "prism is read-only")
           assert(not pcall(function() ctx.render_px_per_source_px = 2 end), "ctx is read-only")
           assert(not pcall(function() ctx.frame_pt.max = vector.one end), "ctx is read-only throughout")
           assert(pass == "p")
@@ -281,7 +281,10 @@ fn f32_rounds_every_kind_of_double_as_a_cast_does() {
         doubles.push((bits as f64 / u64::MAX as f64) * 2.0f64.powi((bits % 300) as i32 - 170));
     }
     let lua = Lua::new();
-    let rounds: Function = lua.load(ROUND_TO_NEAREST_F32).eval().unwrap();
+    let rounds: Function = lua
+        .load(format!("{}return f32", host_types::declarations()))
+        .eval()
+        .unwrap();
     for x in doubles.iter().flat_map(|x| [*x, -x]) {
         let rounded: f64 = rounds.call(x).unwrap();
         let cast = x as f32 as f64;
@@ -293,23 +296,22 @@ fn f32_rounds_every_kind_of_double_as_a_cast_does() {
 }
 
 #[test]
-fn f32_of_anything_but_a_number_is_an_error_at_the_line_that_calls_it() {
-    for (argument, named) in [
-        ("nil", "nil"),
-        ("'0.5'", "string"),
-        ("{}", "table"),
-        ("true", "boolean"),
-        ("vector.one", "vector"),
-    ] {
-        let script = format!("local x\nx = prism.f32({argument})\nreturn {{}}");
+fn f32_of_no_number_is_an_error() {
+    for argument in ["nil", "{}", "true", "vector.one"] {
+        let script = format!("local x = f32({argument})\nreturn {{}}");
         let e = tool("t.f32", &script).expect_err("the script fails");
-        assert!(
-            e.contains(&format!(
-                "tool.luau:2: prism.f32: expected a number, got {named}"
-            )),
-            "{argument}: {e}"
-        );
+        assert!(e.contains("number expected"), "{argument}: {e}");
     }
+}
+
+#[test]
+fn f32_stands_before_the_first_line_and_moves_no_line() {
+    let e = tool(
+        "t.f32_lines",
+        "--!strict\nlocal half = f32(0.5)\nerror(half)",
+    )
+    .expect_err("the script fails");
+    assert!(e.contains("tool.luau:3: 0.5"), "{e}");
 }
 
 #[test]
@@ -366,7 +368,7 @@ fn hooks_see_and_write_plain_values() {
           drag = function(p, ctx, id, at)
             assert(not pcall(function() p.amount = 1 end), "p is read-only")
             assert(p.mode == "as_shot")
-            assert(typeof(p.tone) == "vector" and p.tone.y == prism.f32(0.2))
+            assert(typeof(p.tone) == "vector" and p.tone.y == f32(0.2))
             assert(p.box.max == vector.create(1, 0.5) and #p.curve == 2 and p.curve[2].y == 1)
             assert(p.range.y > 0.79 and p.matrix[2][2] == 1 and p.model == "a")
             assert(#p.stops == 2 and p.band.on == true)
