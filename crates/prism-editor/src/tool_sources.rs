@@ -243,9 +243,7 @@ fn keep(s: &mut State) {
 }
 
 pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    crate::test_seam::wall_clock_secs().cast_unsigned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

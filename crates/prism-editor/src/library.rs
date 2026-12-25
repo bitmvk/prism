@@ -1212,9 +1212,7 @@ impl Library {
                 )
             }
             Err(e) => {
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
+                let stamp = crate::test_seam::wall_clock_secs();
                 let aside = dir.join(format!("{LIBRARY_FILE}.corrupt-{stamp}"));
                 eprintln!(
                     "prism: library.json can't be read ({e}); moving it to {}",
