@@ -161,7 +161,14 @@ fn the_performance_test_times_and_compares() {
         let mut src = bytes;
         let e = &c.entry;
         store
-            .install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &none)
+            .install_from(
+                &e.manifest,
+                &e.sha256,
+                &mut src,
+                bytes.len() as u64,
+                &|_, _| {},
+                &none,
+            )
             .unwrap();
     }
     let img = image::RgbImage::from_fn(80, 60, |x, _| {
@@ -216,7 +223,7 @@ fn real_bench() {
                 &spec_case.manifest,
                 &sha,
                 &mut src,
-                1,
+                bytes.len() as u64,
                 &|_, _| {},
                 &AtomicBool::new(false),
             )
@@ -483,7 +490,7 @@ fn the_performance_test_runs_matting_cases() {
             &e.manifest,
             &e.sha256,
             &mut src,
-            1,
+            bytes.len() as u64,
             &|_, _| {},
             &AtomicBool::new(false),
         ))

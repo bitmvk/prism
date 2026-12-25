@@ -332,7 +332,7 @@ fn real_matting_bench() {
             &e.manifest,
             &e.sha256,
             &mut src,
-            1,
+            bytes.len() as u64,
             &|_, _| {},
             &AtomicBool::new(false),
         ))

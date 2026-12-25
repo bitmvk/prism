@@ -115,6 +115,47 @@ fn install_checks_the_sha256_and_remove_deletes() {
 }
 
 #[test]
+fn a_download_that_goes_past_its_listed_size_is_stopped_there() {
+    let s = store("oversized");
+    let read = std::cell::Cell::new(0);
+    struct Endless<'a>(&'a std::cell::Cell<u64>);
+    impl std::io::Read for Endless<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            const ENOUGH_TO_FAIL_THE_TEST: u64 = 64 << 20;
+            if self.0.get() > ENOUGH_TO_FAIL_THE_TEST {
+                return Ok(0);
+            }
+            self.0.set(self.0.get() + buf.len() as u64);
+            Ok(buf.len())
+        }
+    }
+    let listed = MODEL.len() as u64;
+    let r = s.install_from(
+        &manifest(r#"{"type":"stretch"}"#),
+        SHA,
+        &mut Endless(&read),
+        listed,
+        &|done, _| assert!(done <= listed, "{done} of {listed}"),
+        &AtomicBool::new(false),
+    );
+    assert!(
+        matches!(
+            r,
+            Err(InstallError::BeforeTheInstalledModelWasTouched(
+                MlError::LargerThanListed
+            ))
+        ),
+        "{r:?} after {} bytes",
+        read.get()
+    );
+    assert_eq!(
+        std::fs::read_dir(s.dir()).unwrap().count(),
+        0,
+        "no part file is left"
+    );
+}
+
+#[test]
 fn removing_everything_empties_the_store_and_leaves_it_ready_to_install_into() {
     let s = store("remove-everything");
     let m = manifest(r#"{"type":"stretch"}"#);
@@ -595,7 +636,7 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
             &e.manifest,
             &e.sha256,
             &mut src,
-            1,
+            MODEL.len() as u64,
             &|_, _| {},
             &AtomicBool::new(false),
         ))

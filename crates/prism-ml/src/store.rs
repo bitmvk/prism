@@ -293,17 +293,11 @@ impl ModelStore {
         let untouched = InstallError::BeforeTheInstalledModelWasTouched;
         entry.manifest.validate().map_err(untouched)?;
         let mut resp = crate::http::get(&entry.url).map_err(untouched)?;
-        let total = resp
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok()?.parse().ok())
-            .unwrap_or(entry.bytes);
-        let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
         self.install_from(
             &entry.manifest,
             &entry.sha256,
-            &mut reader,
-            total,
+            &mut resp.body_mut().as_reader(),
+            entry.bytes,
             progress,
             cancel,
         )
@@ -314,12 +308,12 @@ impl ModelStore {
         manifest: &Manifest,
         sha256: &str,
         src: &mut dyn Read,
-        total: u64,
+        bytes: u64,
         progress: Progress,
         cancel: &AtomicBool,
     ) -> std::result::Result<(), InstallError> {
         let complete = self
-            .build_the_new_model_folder(manifest, sha256, src, total, progress, cancel)
+            .build_the_new_model_folder(manifest, sha256, src, bytes, progress, cancel)
             .map_err(InstallError::BeforeTheInstalledModelWasTouched)?;
         self.change_the_installed_model(&manifest.id, |folder| {
             let _ = std::fs::remove_dir_all(folder);
@@ -335,15 +329,22 @@ impl ModelStore {
         manifest: &Manifest,
         sha256: &str,
         src: &mut dyn Read,
-        total: u64,
+        bytes: u64,
         progress: Progress,
         cancel: &AtomicBool,
     ) -> Result<PathBuf> {
         manifest.validate()?;
         std::fs::create_dir_all(&self.dir)?;
-        check_space(&self.dir, total)?;
+        check_space(&self.dir, bytes)?;
         let part = download_part_of(&self.dir, manifest.id.as_str());
-        download_to_part(&part, src, sha256, &|done| progress(done, total), cancel)?;
+        download_to_part(
+            &part,
+            src,
+            bytes,
+            sha256,
+            &|done| progress(done, bytes),
+            cancel,
+        )?;
         let complete = self.unfinished_folder(&manifest.id);
         let built = Self::build_model_folder(&complete, &part, manifest);
         let _ = std::fs::remove_file(&part);
@@ -937,6 +938,7 @@ pub(crate) fn download_part_of(dir: &Path, name: &str) -> PathBuf {
 pub(crate) fn download_to_part(
     part: &Path,
     src: &mut dyn Read,
+    bytes: u64,
     sha256: &str,
     progress: &dyn Fn(u64),
     cancel: &AtomicBool,
@@ -955,9 +957,12 @@ pub(crate) fn download_to_part(
             if n == 0 {
                 break;
             }
+            done += n as u64;
+            if done > bytes {
+                return Err(MlError::LargerThanListed);
+            }
             hash.add(&buf[..n]);
             file.write_all(&buf[..n])?;
-            done += n as u64;
             progress(done);
         }
         match hash.in_lowercase_hex().eq_ignore_ascii_case(sha256) {

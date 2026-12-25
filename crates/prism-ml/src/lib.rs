@@ -28,6 +28,8 @@ pub enum MlError {
     Http(String),
     #[error("the downloaded file is damaged (its checksum does not match)")]
     Checksum,
+    #[error("the downloaded file is damaged (it is larger than listed)")]
+    LargerThanListed,
     #[error("not enough space on this device: it needs {need_mb} MB, {free_mb} MB is free")]
     NoSpace { need_mb: u64, free_mb: u64 },
     #[error("the download was cancelled")]
