@@ -1,18 +1,15 @@
-"""Writes `matting-image.tflite`: a tiny stand-in for MODNet's tile file, a matting file that
-reads the photo only (no distance maps), at a 64 px tile:
-  input  `image` [1,3,64,64]  RGB
-  output `matte` [1,1,64,64]  alpha = the mean of the three channels
+import sys
 
-    python make_matting_image_tflite.py
-(in a venv with torch, litert_torch, ai_edge_litert and flatbuffers)
-"""
+try:
+    import flatbuffers
+    import litert_torch
+    import torch
+    from ai_edge_litert import schema_py_generated as S
+except ImportError as missing:
+    sys.exit(f"{missing}\nrun this in the venv that models/export/ben2_litert.py says how to set up")
 
-import flatbuffers
-import litert_torch
-import torch
-from ai_edge_litert import schema_py_generated as S
-
-T = 64
+TILE = 64
+RGB = 3
 
 
 class Matting(torch.nn.Module):
@@ -20,7 +17,9 @@ class Matting(torch.nn.Module):
         return image.mean(dim=1, keepdim=True)
 
 
-litert_torch.convert(Matting().eval(), (torch.rand(1, 3, T, T),)).export("raw.tflite")
+def write_like_modnet_which_reads_the_photo_only():
+    litert_torch.convert(Matting().eval(), (torch.rand(1, RGB, TILE, TILE),)).export("raw.tflite")
+    name_tensors()
 
 
 def name_tensors():
@@ -38,4 +37,4 @@ def name_tensors():
     open("matting-image.tflite", "wb").write(b.Output())
 
 
-name_tensors()
+write_like_modnet_which_reads_the_photo_only()

@@ -1,55 +1,29 @@
-"""IS-Net int8 on the MediaTek NPU: builds the study's candidate files and checks them on the host CPU.
-
-Files (hosted on the pre-release models-isnet-npu-1):
-  isnet-int8-zp.tflite         isnet-int8 + edit zp
-  isnet-int8-zp-dq.tflite      isnet-int8 + edits zp, dq
-  isnet-int8-zp-norq.tflite    isnet-int8 + edits zp, norq
-  isnet-uint8-norq.tflite      quantize int8pt + edits norq, uint8
-  isnet-a16w8.tflite           quantize a16w8
-  isnet-int8-mt6991.tflite     isnet-int8 compiled ahead of time (litert_aot_mediatek.sh)
-isnet-int8 and isnet-fp32 are the files from section 9 (release models-isnet-litert-1).
-
-Setup: the section 9 venv (isnet_litert.py header: ai-edge-quantizer 0.10.1, ai-edge-litert 2.3.0).
-Run:
-  python models/export/isnet_npu.py quantize isnet-fp32.tflite photos/ out/ int8pt a16w8  # ~20 min calibration
-  python models/export/isnet_npu.py edit isnet-int8.tflite out/isnet-int8-zp-dq.tflite zp dq
-  python models/export/isnet_npu.py edit out/isnet-int8pt.tflite out/isnet-uint8-norq.tflite norq uint8
-  python models/export/isnet_npu.py eval isnet-fp32.tflite photos/ out/ref.npy out/isnet-int8-zp.tflite ...
-
-Edits, applied in order:
-  zp    int8 per-tensor activations with zero point 0 get zero point -1 (same scale). The LiteRT 2.4.1
-        MediaTek plugin maps an int8 per-tensor tensor with zero point 0 to NEURON_TENSOR_QUANT8_SYMM instead
-        of NEURON_TENSOR_QUANT8_ASYMM_SIGNED. In IS-Net that is the input chain (QUANTIZE, TRANSPOSE, PAD).
-  dq    each int8->int8 QUANTIZE (requantize) becomes DEQUANTIZE -> float -> QUANTIZE. Same numbers, but no
-        QUANTIZE with a quantized input, which NNAPI-level-30 QUANTIZE does not define (input must be float).
-  norq  removes the requantize ops instead: tensors joined by a requantize or a same-scale op (CONCATENATION,
-        MAX_POOL_2D, RESIZE_BILINEAR, PAD, TRANSPOSE, RESHAPE) share one scale/zero point, the union of their
-        ranges; convs reading a re-scaled tensor get their int32 bias rescaled. Costs accuracy.
-  uint8 int8 activations -> uint8 (zero point +128), int8 per-tensor symmetric weights -> uint8 zero point 128.
-        Exact. Needs per-tensor weights (TFLite has no uint8 per-channel conv).
-"""
 import argparse, json, os, pickle, sys, time
-import numpy as np, flatbuffers
-from ai_edge_litert import schema_py_generated as S
+from typing import Callable, NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import isnet_litert as il
+import numpy as np
+from ai_edge_litert import schema_py_generated as S
 
+DESCRIPTION = "IS-Net int8 on the MediaTek NPU: builds the study's candidate files and checks them on the host CPU."
+CANDIDATES = """\
+candidate files (hosted on the pre-release models-isnet-npu-1) and what makes them:
+  isnet-int8-zp.tflite       isnet-int8 + edit zp
+  isnet-int8-zp-dq.tflite    isnet-int8 + edit zp dq
+  isnet-int8-zp-norq.tflite  isnet-int8 + edit zp norq
+  isnet-uint8-norq.tflite    quantize int8pt + edit norq uint8
+  isnet-a16w8.tflite         quantize a16w8
+  isnet-int8-mt6991.tflite   isnet-int8 compiled ahead of time (litert_aot_mediatek.sh)
+isnet-int8 and isnet-fp32 come from isnet_litert.py convert (release models-isnet-litert-1)."""
 
 OPS = {v: k for k, v in S.BuiltinOperator.__dict__.items() if not k.startswith("_")}
 SAME_SCALE = {"CONCATENATION", "MAX_POOL_2D", "RESIZE_BILINEAR", "PAD", "TRANSPOSE", "RESHAPE"}
-
-def load(path):
-    buf = open(path, "rb").read()
-    m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
-    for b in m.buffers:
-        if b.size:
-            b.data = np.frombuffer(buf, np.uint8, int(b.size), int(b.offset)); b.offset = b.size = 0
-    return m
-
-def save(m, path):
-    b = flatbuffers.Builder(1 << 20); b.Finish(m.Pack(b), b"TFL3"); open(path, "wb").write(b.Output())
+ZERO_POINT_THE_MEDIATEK_PLUGIN_TAKES_FOR_SYMMETRIC = 0
+CLOSEST_ZERO_POINT_IT_TAKES_FOR_ASYMMETRIC = -1
+INT8_TO_UINT8_OFFSET = 128
+MASK_THRESHOLD = 0.5
 
 def opname(m, op):
     c = m.operatorCodes[op.opcodeIndex]; return OPS[max(c.builtinCode, c.deprecatedBuiltinCode)]
@@ -63,15 +37,15 @@ def per_tensor(t):
 def activations(m, g, types=(S.TensorType.INT8,)):
     return [i for i, t in enumerate(g.tensors) if t.type in types and per_tensor(t) and not is_const(m, t)]
 
-def zp(m):
+def move_zero_points_off_zero(m):
     g = m.subgraphs[0]; n = 0
     for i in activations(m, g):
         q = g.tensors[i].quantization
-        if q.zeroPoint[0] == 0:
-            q.zeroPoint = np.array([-1], np.int64); n += 1
+        if q.zeroPoint[0] == ZERO_POINT_THE_MEDIATEK_PLUGIN_TAKES_FOR_SYMMETRIC:
+            q.zeroPoint = np.array([CLOSEST_ZERO_POINT_IT_TAKES_FOR_ASYMMETRIC], np.int64); n += 1
     print(f"zp: {n} tensors moved from zero point 0 to -1")
 
-def norq(m):
+def remove_requantize_ops_by_sharing_scales(m):
     g = m.subgraphs[0]
     act = set(activations(m, g))
     parent = {i: i for i in act}
@@ -98,7 +72,7 @@ def norq(m):
         lo, hi = min(lo, 0.0), max(hi, 0.0)
         s = (hi - lo) / 255.0
         z = int(np.clip(round(-128 - lo / s), -128, 127))
-        if z == 0: z = -1
+        if z == ZERO_POINT_THE_MEDIATEK_PLUGIN_TAKES_FOR_SYMMETRIC: z = CLOSEST_ZERO_POINT_IT_TAKES_FOR_ASYMMETRIC
         for i in members:
             q = g.tensors[i].quantization
             if (float(q.scale[0]), int(q.zeroPoint[0])) != (s, z): changed += 1
@@ -123,7 +97,7 @@ def norq(m):
     g.outputs = [alias.get(i, i) for i in g.outputs]
     print(f"norq: removed {len(rq)} requantize ops, {sum(len(v) > 1 for v in groups.values())} shared-scale groups, {changed} tensors re-scaled")
 
-def uint8(m):
+def int8_to_uint8(m):
     g = m.subgraphs[0]; na = nw = 0
     for t in g.tensors:
         if t.type != S.TensorType.INT8 or not per_tensor(t): continue
@@ -131,11 +105,12 @@ def uint8(m):
         if is_const(m, t):
             assert int(q.zeroPoint[0]) == 0, "weights must be symmetric"
             b = m.buffers[t.buffer]
-            b.data = (np.frombuffer(np.asarray(b.data, np.uint8).tobytes(), np.int8).astype(np.int16) + 128).astype(np.uint8)
+            b.data = (np.frombuffer(np.asarray(b.data, np.uint8).tobytes(), np.int8).astype(np.int16)
+                      + INT8_TO_UINT8_OFFSET).astype(np.uint8)
             nw += 1
         else:
             na += 1
-        q.zeroPoint = np.array([int(q.zeroPoint[0]) + 128], np.int64)
+        q.zeroPoint = np.array([int(q.zeroPoint[0]) + INT8_TO_UINT8_OFFSET], np.int64)
         t.type = S.TensorType.UINT8
     left = [t.name for t in g.tensors if t.type == S.TensorType.INT8]
     assert not left, f"int8 tensors left (per-channel weights?): {left[:3]}"
@@ -145,7 +120,7 @@ def code(m, name):
     want = getattr(S.BuiltinOperator, name)
     return next(i for i, c in enumerate(m.operatorCodes) if max(c.builtinCode, c.deprecatedBuiltinCode) == want)
 
-def dq(m):
+def split_requantize_into_dequantize_and_quantize(m):
     g = m.subgraphs[0]; act = set(activations(m, g)); ops = []; n = 0
     for op in g.operators:
         if opname(m, op) == "QUANTIZE" and op.inputs[0] in act and op.outputs[0] in act:
@@ -160,50 +135,68 @@ def dq(m):
     print(f"dq: {n} requantize ops split into DEQUANTIZE + QUANTIZE")
 
 
-EDITS = {"zp": zp, "dq": dq, "norq": norq, "uint8": uint8}
+class Edit(NamedTuple):
+    apply: Callable
+    effect: str
+
+
+EDITS = {
+    "zp": Edit(move_zero_points_off_zero, """\
+int8 per-tensor activations with zero point 0 get zero point -1, same scale. The LiteRT 2.4.1 MediaTek
+plugin maps zero point 0 to NEURON_TENSOR_QUANT8_SYMM instead of NEURON_TENSOR_QUANT8_ASYMM_SIGNED.
+In IS-Net that is the input chain (QUANTIZE, TRANSPOSE, PAD)."""),
+    "dq": Edit(split_requantize_into_dequantize_and_quantize, """\
+each int8 to int8 QUANTIZE (a requantize) becomes DEQUANTIZE, then QUANTIZE. Same numbers, but QUANTIZE
+reads a float, the only input NNAPI level 30 defines for it."""),
+    "norq": Edit(remove_requantize_ops_by_sharing_scales, """\
+removes the requantize ops instead: the tensors they or a same-scale op join share the union of their
+ranges, and int32 conv biases are rescaled to match. Costs accuracy."""),
+    "uint8": Edit(int8_to_uint8, """\
+int8 activations and symmetric weights become uint8, zero point +128. Exact. Needs per-tensor weights:
+TFLite has no uint8 per-channel conv."""),
+}
+
+
+def edits_help():
+    lines = ["edits, applied in the order given:"]
+    for name, edit in EDITS.items():
+        first, *rest = edit.effect.split("\n")
+        lines += [f"  {name:6}{first}", *(" " * 8 + line for line in rest)]
+    return "\n".join(lines)
 
 
 def edit(a):
-    m = load(a.src)
+    m = il.read_model_with_external_buffers_inlined(a.src)
     for e in a.edits:
-        EDITS[e](m)
-    save(m, a.dst)
+        EDITS[e].apply(m)
+    il.write_model(m, a.dst)
 
 
 
-def recipe(act_bits, act_sym, w_gran):
-    """Static recipe as in isnet_litert.static_recipe, with the activation bits/symmetry and weight granularity
-    as parameters. Float I/O (QUANTIZE/DEQUANTIZE at the edges)."""
-    t = lambda bits, sym, gran: {"num_bits": bits, "symmetric": sym, "granularity": gran, "dtype": "INT"}
-    r = [{"regex": ".*", "operation": "*", "algorithm_key": "min_max_uniform_quantize",
-          "op_config": {"activation_tensor_config": t(act_bits, act_sym, "TENSORWISE"),
-                        "weight_tensor_config": t(8, True, w_gran), "compute_precision": "INTEGER",
-                        "explicit_dequantize": False, "skip_checks": False, "min_weight_elements": 0}}]
-    return r + [{"regex": ".*", "operation": op, "algorithm_key": "no_quantize"} for op in ("INPUT", "OUTPUT")]
+RECIPES = {
+    "int8pt": il.static_recipe(weight_granularity="TENSORWISE"),
+    "a16w8": il.static_recipe(activation_bits=16, symmetric_activations=True),
+}
+RECIPE_TO_CALIBRATE = "int8pt"
 
 
-RECIPES = {"int8pt": recipe(8, False, "TENSORWISE"), "a16w8": recipe(16, True, "CHANNELWISE")}
-
-
-class Photos:
-    """Calibration inputs, loaded one at a time (128 inputs of 12 MB each would hold 1.5 GB)."""
-    def __init__(self, files): self.files = files
-    def __len__(self): return len(self.files)
-    def __iter__(self): return ({"input_image": il.load_photo(f)} for f in self.files)
+def cached_min_max_ranges_for_every_bit_width(a):
+    from ai_edge_quantizer import quantizer
+    cal_path = os.path.join(a.out, "cal.pkl")
+    if os.path.exists(cal_path):
+        return pickle.load(open(cal_path, "rb"))
+    q = quantizer.Quantizer(a.fp32, RECIPES[RECIPE_TO_CALIBRATE])
+    files = il.photo_files(a.photo_dir, il.PHOTOS["calib"])
+    photos = il.CalibrationInputsLoadedOneAtATime(files, "input_image", il.load_photo)
+    cal = q.calibrate({il.SIGNATURE: photos}, num_threads=4)
+    pickle.dump(cal, open(cal_path, "wb"))
+    return cal
 
 
 def quantize(a):
-    """One min/max calibration over the 128 calibration photos (cached in <out>/cal.pkl) serves every recipe:
-    the ranges do not depend on the bit width."""
     from ai_edge_quantizer import quantizer
     os.makedirs(a.out, exist_ok=True)
-    cal_path = os.path.join(a.out, "cal.pkl")
-    if os.path.exists(cal_path):
-        cal = pickle.load(open(cal_path, "rb"))
-    else:
-        q = quantizer.Quantizer(a.fp32, RECIPES["int8pt"])
-        cal = q.calibrate({il.SIGNATURE: Photos(il.photo_files(a.photo_dir, il.PHOTOS["calib"]))}, num_threads=4)
-        pickle.dump(cal, open(cal_path, "wb"))
+    cal = cached_min_max_ranges_for_every_bit_width(a)
     for name in a.recipes:
         p = os.path.join(a.out, f"isnet-{name}.tflite")
         (quantizer.Quantizer(a.fp32, RECIPES[name]).quantize(cal, enable_progress_bar=False, enable_progress_report=False)
@@ -213,7 +206,6 @@ def quantize(a):
 
 
 def evaluate(a):
-    """IoU at 0.5 and MAE against isnet-fp32.tflite (cached in `cache`) on the first n eval photos."""
     from ai_edge_litert.interpreter import Interpreter
     files = il.photo_files(a.photo_dir, [e["id"] for e in il.PHOTOS["eval"]])[: a.n]
 
@@ -238,7 +230,7 @@ def evaluate(a):
         ious, maes, ts = [], [], []
         for (y, dt), ref in zip(run(p), refs):
             ref = ref.astype(np.float32)
-            x, r = y >= 0.5, ref >= 0.5
+            x, r = y >= MASK_THRESHOLD, ref >= MASK_THRESHOLD
             ious.append(float((x & r).sum() / max((x | r).sum(), 1)))
             maes.append(float(np.abs(y - ref).mean()))
             ts.append(dt)
@@ -250,19 +242,25 @@ def evaluate(a):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    layout = argparse.RawDescriptionHelpFormatter
+    photo_dir_help = "folder that isnet_litert.py fetch filled"
+    ap = argparse.ArgumentParser(description=DESCRIPTION, epilog=f"{CANDIDATES}\n\n{il.SETUP}", formatter_class=layout)
     sub = ap.add_subparsers(required=True)
-    p = sub.add_parser("quantize", help="calibrate isnet-fp32 and write the RECIPES files")
-    p.add_argument("fp32"); p.add_argument("photo_dir"); p.add_argument("out")
-    p.add_argument("recipes", nargs="+", choices=sorted(RECIPES))
+    p = sub.add_parser("quantize", help="calibrate isnet-fp32 and write the RECIPES files (about 20 minutes)")
+    p.add_argument("fp32", help="isnet-fp32.tflite"); p.add_argument("photo_dir", help=photo_dir_help)
+    p.add_argument("out", help="folder for isnet-<recipe>.tflite and cal.pkl, the calibration every recipe shares")
+    p.add_argument("recipes", nargs="+", choices=sorted(RECIPES),
+                   help="int8pt: int8 with per-tensor weights; a16w8: int16 activations, per-channel int8 weights")
     p.set_defaults(fn=quantize)
-    p = sub.add_parser("edit", help="apply graph edits to a quantized file")
+    p = sub.add_parser("edit", help="apply graph edits to a quantized file", epilog=edits_help(), formatter_class=layout)
     p.add_argument("src"); p.add_argument("dst"); p.add_argument("edits", nargs="+", choices=list(EDITS))
     p.set_defaults(fn=edit)
     p = sub.add_parser("eval", help="host CPU IoU/MAE against isnet-fp32")
-    p.add_argument("fp32"); p.add_argument("photo_dir"); p.add_argument("cache")
-    p.add_argument("--n", type=int, default=30); p.add_argument("--threads", type=int, default=4)
-    p.add_argument("files", nargs="+")
+    p.add_argument("fp32", help="isnet-fp32.tflite"); p.add_argument("photo_dir", help=photo_dir_help)
+    p.add_argument("cache", help=".npy file of isnet-fp32's masks, computed when it does not exist")
+    p.add_argument("--n", type=int, default=30, help="use the first n eval photos (default: %(default)s)")
+    p.add_argument("--threads", type=int, default=4)
+    p.add_argument("files", nargs="+", help=".tflite files to compare")
     p.set_defaults(fn=evaluate)
     a = ap.parse_args()
     a.fn(a)
