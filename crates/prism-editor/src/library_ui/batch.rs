@@ -377,7 +377,6 @@ fn reset_at_once(s: &mut State) {
 fn remake_thumbs(s: &mut State, ids: &[PhotoId]) {
     let lib = &mut s.lib;
     lib.library.outdate_thumbs(ids);
-    let originals = lib.library.originals_dir();
     let mut rewrites = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(p) = lib.library.get(id) else {
@@ -389,14 +388,7 @@ fn remake_thumbs(s: &mut State, ids: &[PhotoId]) {
             bucket,
             need: bucket,
         };
-        let job = library_thumb_job(
-            lib.media.clone(),
-            originals.clone(),
-            p,
-            &lib.library,
-            size,
-            size,
-        );
+        let job = library_thumb_job(&lib.media, p, &lib.library, size, size);
         lib.thumbs.blank(&key);
         rewrites.push(Rewrite { key, bucket, job });
     }
@@ -458,14 +450,7 @@ fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
         b.failed.push("a photo was removed".into());
         return NextPhoto::IsCounted;
     };
-    let handle = FileHandle::from_provider(
-        p.name.clone(),
-        Original {
-            media: lib.media.clone(),
-            originals: lib.library.originals_dir(),
-            uri: p.uri.clone(),
-        },
-    );
+    let handle = original_file(&lib.media, &lib.library, p);
     let store = lib.library.store_for(id);
     let job = match (b.kind, ctx) {
         (BatchKind::Export, Some(ctx)) => {
@@ -539,14 +524,7 @@ fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
             reloads_a_tile = true;
             continue;
         }
-        let handle = FileHandle::from_provider(
-            p.name.clone(),
-            Original {
-                media: lib.media.clone(),
-                originals: lib.library.originals_dir(),
-                uri: p.uri.clone(),
-            },
-        );
+        let handle = original_file(&lib.media, &lib.library, p);
         let ctx = library_batch::Ctx {
             eng,
             developed_with,

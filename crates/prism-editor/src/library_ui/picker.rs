@@ -79,7 +79,6 @@ pub(crate) struct Picker {
     pub(crate) filter: Filter,
     pub(crate) visible: Versioned<Vec<usize>>,
     pub(crate) selected: Vec<String>,
-    pub(crate) copied: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +112,6 @@ impl Picker {
             filter: Filter::default(),
             visible: Versioned::default(),
             selected: Vec::new(),
-            copied: Vec::new(),
         }
     }
 }
@@ -137,27 +135,21 @@ pub(super) fn pick_thumb_job(
                 cache.keep(t);
             }
         };
-        let raw = match listed {
-            true => kind == MediaKind::Raw,
-            false => media::is_raw(kind, &media.open(&uri, "")?),
+        let opened = match listed {
+            true => None,
+            false => Some(media.open(&uri, "")?),
         };
-        let mut small = None;
-        if !raw {
-            match system_thumb(media.as_ref(), &uri, bucket, need)? {
-                Ok(t) => {
-                    keep(&t);
-                    return Ok(Loaded::Done(t));
-                }
-                Err(s) => small = s,
-            }
-        }
-        let file = media.open(&uri, "")?;
+        let raw = match &opened {
+            None => kind == MediaKind::Raw,
+            Some(file) => media::is_raw(kind, file),
+        };
+        let file = || opened.map_or_else(|| media.open(&uri, ""), Ok);
         let t = match raw {
-            true => match media::decode_thumbnail(&file, bucket) {
+            true => match media::decode_thumbnail(&file()?, bucket) {
                 Ok(t) => t,
                 Err(e) => return media.thumbnail(&uri, bucket)?.map(Loaded::Done).ok_or(e),
             },
-            false => decode_non_raw_thumb(media.as_ref(), &file, bucket, small)?,
+            false => system_or_decoded_thumb(media.as_ref(), &uri, file, bucket, need)?,
         };
         keep(&t);
         Ok(Loaded::Done(t))
@@ -169,7 +161,6 @@ pub(crate) fn open_picker(s: &mut State) {
     let current = Listing::current(s.lib.media.as_ref());
     let p = &mut s.lib.picker;
     p.selected.clear();
-    p.copied.clear();
     p.sheet = None;
     p.asked = false;
     let holds_the_current_list = p.items.is_some() && current.is_some() && p.listed == current;
@@ -204,13 +195,9 @@ pub(super) fn toggle_pick(s: &mut State, uri: &str) {
     }
 }
 
-pub(super) fn import_count(p: &Picker) -> usize {
-    p.selected.len() + p.copied.len()
-}
-
-pub(super) fn import_picked(s: &mut State) {
+pub(super) fn import_picked(s: &mut State, copied: Vec<(String, String)>) {
     let p = &mut s.lib.picker;
-    let mut picked: Vec<(String, String)> = p
+    let picked: Vec<(String, String)> = p
         .selected
         .iter()
         .filter_map(|uri| {
@@ -218,8 +205,8 @@ pub(super) fn import_picked(s: &mut State) {
             items.get(*p.by_uri.get(uri)?)
         })
         .map(|it| (it.uri.clone(), it.name.clone()))
+        .chain(copied)
         .collect();
-    picked.append(&mut p.copied);
     p.selected.clear();
     import(s, &picked, true);
 }
@@ -311,7 +298,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             },
         )
     };
-    let n = import_count(p);
+    let n = p.selected.len();
     let done = row()
         .w_full()
         .h(64.0)
@@ -339,15 +326,14 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             )
             .on_press(|s: &mut State| {
                 s.lib.picker.selected.clear();
-                s.lib.picker.copied.clear();
             })
         }))
         .child(
             accent_button("picker-done", "Done")
                 .opacity(if n == 0 { 0.4 } else { 1.0 })
                 .on_press(|s: &mut State| {
-                    if import_count(&s.lib.picker) > 0 {
-                        import_picked(s);
+                    if !s.lib.picker.selected.is_empty() {
+                        import_picked(s, Vec::new());
                     }
                 }),
         );
