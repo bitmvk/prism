@@ -243,7 +243,7 @@ impl Registry {
             inst.adopt_migration_to(def, params);
         }
         if inst.tool_version() == def.version {
-            inst.resolve_enum_indices(def);
+            inst.admit_params(def);
         }
     }
 

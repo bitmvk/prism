@@ -494,22 +494,21 @@ impl EnumOption {
     }
 }
 
-fn holds_an_unresolved_enum_index(kind: &ParamKind, v: &ParamValue) -> bool {
+fn is_as_admitted(kind: &ParamKind, v: &ParamValue) -> bool {
     match (kind, v) {
-        (ParamKind::Enum { .. }, ParamValue::UnresolvedEnumIndex(_)) => true,
-        (ParamKind::Struct { fields }, ParamValue::Struct(values)) => fields.iter().any(|f| {
-            values
-                .get(&f.key)
-                .is_some_and(|v| holds_an_unresolved_enum_index(&f.kind, v))
-        }),
-        (ParamKind::List { item, .. }, ParamValue::List(items)) => items
-            .iter()
-            .any(|v| holds_an_unresolved_enum_index(item, v)),
-        _ => false,
+        (ParamKind::Enum { options, .. }, ParamValue::UnresolvedEnumIndex(index)) => {
+            options.get(*index as usize).is_none()
+        }
+        (ParamKind::Struct { fields }, ParamValue::Struct(values)) => (fields.iter())
+            .all(|f| (values.get(&f.key)).is_some_and(|v| is_as_admitted(&f.kind, v))),
+        (ParamKind::List { item, .. }, ParamValue::List(items)) => {
+            items.iter().all(|v| is_as_admitted(item, v))
+        }
+        _ => true,
     }
 }
 
-fn resolve_enum_index(kind: &ParamKind, v: &mut ParamValue) {
+fn admit_value(kind: &ParamKind, v: &mut ParamValue) {
     match (kind, &mut *v) {
         (ParamKind::Enum { options, .. }, ParamValue::UnresolvedEnumIndex(index)) => {
             if let Some(option) = options.get(*index as usize) {
@@ -518,13 +517,14 @@ fn resolve_enum_index(kind: &ParamKind, v: &mut ParamValue) {
         }
         (ParamKind::Struct { fields }, ParamValue::Struct(values)) => {
             for f in fields {
-                if let Some(v) = values.get_mut(&f.key) {
-                    resolve_enum_index(&f.kind, v);
+                match values.get_mut(&f.key) {
+                    Some(v) => admit_value(&f.kind, v),
+                    None => drop(values.insert(f.key.clone(), f.kind.default_value())),
                 }
             }
         }
         (ParamKind::List { item, .. }, ParamValue::List(items)) => {
-            items.iter_mut().for_each(|v| resolve_enum_index(item, v));
+            items.iter_mut().for_each(|v| admit_value(item, v));
         }
         _ => {}
     }
@@ -847,23 +847,21 @@ pub struct ParamSchema {
 }
 
 impl ParamSchema {
-    pub fn holds_an_unresolved_enum_index(&self, params: &Params) -> bool {
-        self.specs.iter().any(|spec| {
-            params
-                .0
-                .get(&spec.key)
-                .is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v))
-        })
+    pub(crate) fn are_admitted(&self, params: &Params) -> bool {
+        (self.specs.iter())
+            .all(|spec| (params.0.get(&spec.key)).is_some_and(|v| is_as_admitted(&spec.kind, v)))
     }
 
-    pub fn resolve_enum_indices(&self, params: &mut Params) {
+    pub(crate) fn admit(&self, params: &mut Params) {
         for spec in &self.specs {
-            let unresolved = params
-                .0
-                .get(&spec.key)
-                .is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v));
-            if unresolved && let Some(v) = params.0.get_mut(&spec.key) {
-                resolve_enum_index(&spec.kind, v);
+            match params.0.get(&spec.key) {
+                Some(v) if is_as_admitted(&spec.kind, v) => {}
+                Some(_) => {
+                    if let Some(v) = params.0.get_mut(&spec.key) {
+                        admit_value(&spec.kind, v);
+                    }
+                }
+                None => params.insert(&spec.key, spec.kind.default_value()),
             }
         }
     }
@@ -889,7 +887,7 @@ impl ParamSchema {
         value: ParamValue,
     ) -> Result<(), ParamError> {
         self.check(path, &value)?;
-        self.replace_at(params, path, value)
+        Self::replace_at(params, path, value)
     }
 
     pub fn edit_strokes(
@@ -912,11 +910,7 @@ impl ParamSchema {
         if !added_are_finite {
             return Err(ParamError::NotFinite { path: key.into() });
         }
-        let slot = params
-            .0
-            .entry(key.to_string())
-            .or_insert_with(|| ParamValue::Strokes(Vec::new()));
-        let ParamValue::Strokes(strokes) = slot else {
+        let Some(ParamValue::Strokes(strokes)) = params.0.get_mut(key) else {
             return Err(ParamError::WrongKind { path: key.into() });
         };
         match edit {
@@ -934,28 +928,16 @@ impl ParamSchema {
         Ok(())
     }
 
-    fn params_from(
-        &self,
-        values: impl IntoIterator<Item = (String, ParamValue)>,
-    ) -> Result<Params, ParamError> {
-        let mut out = Params::default();
-        for (key, value) in values {
-            self.check(&ParamPath::key(&key), &value)?;
-            out.0.insert(key, value);
-        }
-        Ok(out)
-    }
-
     pub fn migrated_params_from(
         &self,
         values: impl IntoIterator<Item = (String, ParamValue)>,
     ) -> Result<Params, ParamError> {
-        self.params_from(values.into_iter().map(|(key, mut value)| {
-            if let Some(spec) = self.specs.iter().find(|s| s.key == key) {
-                resolve_enum_index(&spec.kind, &mut value);
-            }
-            (key, value)
-        }))
+        let mut out = Params(values.into_iter().collect());
+        self.admit(&mut out);
+        for (key, value) in out.iter() {
+            self.check(&ParamPath::key(key), value)?;
+        }
+        Ok(out)
     }
 
     pub fn kind_at(&self, path: &ParamPath) -> Option<&ParamKind> {
@@ -965,6 +947,13 @@ impl ParamSchema {
     pub(crate) fn check_changed(&self, before: &Params, after: &Params) -> Result<(), ParamError> {
         if Shared::same(&before.0.0, &after.0.0) {
             return Ok(());
+        }
+        let dropped = (self.specs.iter())
+            .find(|s| before.0.contains_key(&s.key) && !after.0.contains_key(&s.key));
+        if let Some(spec) = dropped {
+            return Err(ParamError::MissingField {
+                path: spec.key.clone(),
+            });
         }
         after.iter().try_for_each(|(key, value)| {
             let Some(held) = before.0.get(key) else {
@@ -988,24 +977,12 @@ impl ParamSchema {
     }
 
     fn replace_at(
-        &self,
         params: &mut Params,
         path: &ParamPath,
         value: ParamValue,
     ) -> Result<(), ParamError> {
-        let unknown = || ParamError::UnknownPath(path.to_string());
-        let head = path.top_key();
-        let top_level_was_absent = !params.0.contains_key(head);
-        if top_level_was_absent {
-            let default = self.defaults.0.get(head).ok_or_else(unknown)?.clone();
-            params.0.insert(head.to_string(), default);
-        }
-        let Some(slot) = params.at_mut(path) else {
-            if top_level_was_absent {
-                params.0.remove(head);
-            }
-            return Err(unknown());
-        };
+        let slot =
+            (params.at_mut(path)).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
         *slot = value;
         Ok(())
     }
@@ -1056,7 +1033,7 @@ impl ParamSchema {
             params
                 .0
                 .get(&spec.key)
-                .is_none_or(|v| v.matches_default(default))
+                .is_some_and(|v| v.matches_default(default))
         })
     }
 
@@ -1191,7 +1168,7 @@ impl ParamValue {
         match (self, default) {
             (ParamValue::Struct(fields), ParamValue::Struct(defaults)) => defaults
                 .iter()
-                .all(|(k, d)| fields.get(k).is_none_or(|v| v.matches_default(d))),
+                .all(|(k, d)| fields.get(k).is_some_and(|v| v.matches_default(d))),
             _ => self == default,
         }
     }
@@ -1808,7 +1785,7 @@ mod tests {
     #[test]
     fn stroke_edits_append_in_place_and_refuse_what_the_schema_does_not_hold() {
         let schema = stroke_schema();
-        let mut p = Params::default();
+        let mut p = schema.defaults().clone();
         schema
             .edit_strokes(&mut p, "strokes", StrokeEdit::Begin(stroke(1.0)))
             .unwrap();

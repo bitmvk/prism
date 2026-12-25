@@ -1,3 +1,4 @@
+mod complete_params;
 mod decided_passes;
 mod wgsl_constants;
 

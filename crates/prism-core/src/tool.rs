@@ -670,6 +670,17 @@ impl ValuesABakeRead {
         }
     }
 
+    pub(crate) fn follow_admitted_params(&mut self, saved: &Params, admitted: &Params) {
+        for (path, read) in &mut self.params {
+            let Ok(path) = ParamPath::parse(path) else {
+                continue;
+            };
+            if read.as_ref() == saved.at(&path) {
+                *read = admitted.at(&path).cloned();
+            }
+        }
+    }
+
     pub fn still_hold_for(&self, params: &Params, host: &HostData) -> bool {
         let params_hold = self.params.iter().all(|(path, read)| {
             let now = ParamPath::parse(path).ok().and_then(|p| params.at(&p));

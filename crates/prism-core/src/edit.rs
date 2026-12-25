@@ -165,8 +165,7 @@ impl Instance {
         self.assert_is_an_instance_of(def);
         let mut changed = self.0.params.clone();
         let out = change(&mut changed)?;
-        def.params.check_changed(&self.0.params, &changed)?;
-        self.fields_mut().params = changed;
+        self.set_params(def, changed)?;
         Ok(out)
     }
 
@@ -237,11 +236,16 @@ impl Instance {
         fields.tool_version = def.version;
     }
 
-    pub(crate) fn resolve_enum_indices(&mut self, def: &ToolDef) {
+    pub(crate) fn admit_params(&mut self, def: &ToolDef) {
         self.assert_is_an_instance_of(def);
-        if def.params.holds_an_unresolved_enum_index(&self.0.params) {
-            def.params
-                .resolve_enum_indices(&mut self.fields_mut().params);
+        if def.params.are_admitted(&self.0.params) {
+            return;
+        }
+        let saved = self.0.params.clone();
+        let fields = self.fields_mut();
+        def.params.admit(&mut fields.params);
+        if let Some(read) = &mut fields.bake_read {
+            read.follow_admitted_params(&saved, &fields.params);
         }
     }
 
@@ -756,6 +760,9 @@ impl EditRecord {
     }
 
     pub(crate) fn upgrade(&mut self, registry: &Registry) {
+        for snapshot in &mut self.snapshots {
+            snapshot.upgrade_instances(registry);
+        }
         self.edit(registry, |_| ());
     }
 
@@ -883,34 +890,24 @@ impl EditRecord {
             host,
         } = baked;
         let reads = Recorded::new((), reads, host);
-        if self.find(inst).is_none() {
+        let Some(target) = self.find_mut(inst) else {
             return Ok(false);
-        }
-        for (path, value) in &asked {
-            def.check_param(path, value)?;
-        }
-        let written: Vec<(ParamPath, ParamValue, Blob)> = blobs
-            .into_iter()
-            .map(|(key, blob)| {
-                let path = ParamPath::key(&key);
-                let value = ParamValue::Blob(Some(blob.content_ref()));
-                def.check_param(&path, &value).map(|()| (path, value, blob))
-            })
-            .collect::<Result<_, _>>()?;
-        let target = self.find_mut(inst).expect("checked above");
+        };
+        let mut params = target.params().clone();
         for (path, value) in asked {
-            def.params
-                .write_computed_value(&mut target.fields_mut().params, &path, value)
-                .expect("each asked value was checked above");
+            def.params.write_computed_value(&mut params, &path, value)?;
         }
-        let bake_read = crate::tool::ValuesABakeRead::of(&reads, target.params());
-        target.fields_mut().bake_read = Some(bake_read);
-        for (path, value, blob) in written {
+        let bake_read = crate::tool::ValuesABakeRead::of(&reads, &params);
+        for (key, blob) in &blobs {
+            let path = ParamPath::key(key);
+            let value = ParamValue::Blob(Some(blob.content_ref()));
+            def.params.write_computed_value(&mut params, &path, value)?;
+        }
+        let fields = target.fields_mut();
+        fields.params = params;
+        fields.bake_read = Some(bake_read);
+        for (_, blob) in blobs {
             self.blobs.put(blob);
-            let target = self.find_mut(inst).expect("checked above");
-            def.params
-                .write_computed_value(&mut target.fields_mut().params, &path, value)
-                .expect("each baked value was checked above");
         }
         Ok(true)
     }
@@ -1199,9 +1196,9 @@ wgsl = "main.wgsl"
             id: SourceId("blobs".into()),
             content_hash: 0,
         });
-        let id = rec.alloc_id();
-        rec.stack
-            .push(StackEntry::Tool(Instance::for_test(id, ToolId::new("t"))));
+        let tool = rec.instance(&baking_tool());
+        let id = tool.id();
+        rec.stack.push(StackEntry::Tool(tool));
         (rec, id)
     }
 
@@ -1304,6 +1301,26 @@ wgsl = "main.wgsl"
             rec, before,
             "neither the asked value nor any blob was written"
         );
+    }
+
+    #[test]
+    fn a_bake_that_lands_on_an_instance_its_new_tool_could_not_migrate_is_refused() {
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("unmigrated".into()),
+            content_hash: 0,
+        });
+        let id = rec.alloc_id();
+        let unmigrated = Instance::for_test(id, ToolId::new("t"));
+        rec.stack.push(StackEntry::Tool(unmigrated));
+        let before = rec.clone();
+        let asked = vec![(param_path!("bitmap").clone(), ParamValue::Blob(None))];
+        let baked = Recorded::reading_everything(vec![("bitmap".into(), mask(0.5))]);
+        let refused = rec.write_baked(&baking_tool(), id, asked, baked);
+        assert!(matches!(
+            refused,
+            Err(crate::params::ParamError::UnknownPath(path)) if path == "bitmap"
+        ));
+        assert_eq!(rec, before);
     }
 
     fn amount_of(rec: &mut EditRecord, id: InstanceId, amount: f32) {
@@ -1589,6 +1606,49 @@ wgsl = "main.wgsl"
             Some(7.0),
             "the held value stays as loaded"
         );
+    }
+
+    #[test]
+    fn a_change_may_not_drop_a_declared_param() {
+        let def = tool_with_two_amounts_and_strokes();
+        let mut inst = holding_an_out_of_range_amount(&def);
+        let mut without_size = inst.params().clone();
+        without_size.remove(&ParamPath::key("size"));
+        assert_eq!(
+            inst.set_params(&def, without_size),
+            Err(ParamError::MissingField {
+                path: "size".into()
+            })
+        );
+    }
+
+    #[test]
+    fn what_a_bake_read_still_holds_after_a_missing_param_took_its_default() {
+        use crate::tool::ParamReads;
+        let def = tool_with_two_amounts_and_strokes();
+        let read = |inst: &Instance| {
+            let paths = ["size", "amount"].map(ParamPath::key).to_vec();
+            let reads = Recorded::new((), ParamReads::Paths(paths), Default::default());
+            crate::tool::ValuesABakeRead::of(&reads, inst.params())
+        };
+        let without_size =
+            Instance::for_test(InstanceId(1), def.id.clone()).with_saved_params(|p| {
+                p.set("amount", 0.25f32);
+                p.set("strokes", Vec::<Stroke>::new());
+            });
+        let mut baked = without_size.clone();
+        baked.fields_mut().bake_read = Some(read(&without_size));
+        baked.admit_params(&def);
+        assert_eq!(size_of(&baked), Some(0.5));
+        let holds = |inst: &Instance| {
+            let host = crate::host::HostData::default();
+            (inst.bake_read().unwrap()).still_hold_for(inst.params(), &host)
+        };
+        assert!(holds(&baked), "the bake saw the same default");
+        baked
+            .write_param(&def, &ParamPath::key("size"), 0.75f32)
+            .unwrap();
+        assert!(!holds(&baked), "the size changed since");
     }
 
     #[test]
