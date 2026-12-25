@@ -53,7 +53,7 @@ fn is_iso_file_with_a_major_raw_brand(head: &[u8]) -> bool {
         && head.get(major_brand) == Some(BRAND_OF_A_RAW_ISO_FILE)
 }
 
-pub(super) fn rules_out_raw(bytes: &[u8]) -> bool {
+pub fn rules_out_raw(bytes: &[u8]) -> bool {
     bytes.starts_with(PNG_SIGNATURE)
         || bytes.starts_with(OPEN_EXR_MAGIC)
         || is_webp(bytes)

@@ -126,8 +126,6 @@ impl EmbeddedSender {
 }
 
 const PIXELS_PER_MEGAPIXEL: u64 = 1_000_000;
-const MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS: &[u8] = b"Konica Minolta Photo Imaging, Inc.";
-const LONGEST_LEADING_EXIF_SEGMENT: usize = (64 << 10) + 4;
 
 #[derive(Default)]
 pub(crate) struct OpenTurns {
@@ -681,15 +679,7 @@ pub(crate) fn within_the_decode_limit(
     (width, height): (u32, u32),
     max_megapixels: u32,
 ) -> Result<(), String> {
-    if u64::from(width) * u64::from(height) <= most_pixels_decoded(max_megapixels) {
-        return Ok(());
-    }
-    Err(IoError::TooLarge {
-        width,
-        height,
-        max_megapixels,
-    }
-    .to_string())
+    prism_core::io::check_megapixels(width, height, max_megapixels).map_err(|e| e.to_string())
 }
 
 pub(crate) fn size_in_the_header_of_a_picture_that_is_never_a_raw(
@@ -697,13 +687,11 @@ pub(crate) fn size_in_the_header_of_a_picture_that_is_never_a_raw(
 ) -> Option<Result<(u32, u32), String>> {
     use image::ImageFormat;
     let format = image::guess_format(bytes).ok()?;
-    let never_a_raw = match format {
-        ImageFormat::Png | ImageFormat::WebP | ImageFormat::OpenExr => true,
-        ImageFormat::Jpeg => !bytes[..bytes.len().min(LONGEST_LEADING_EXIF_SEGMENT)]
-            .windows(MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS.len())
-            .any(|w| w == MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS),
-        _ => false,
-    };
+    let has_a_header_we_read = matches!(
+        format,
+        ImageFormat::Png | ImageFormat::WebP | ImageFormat::OpenExr | ImageFormat::Jpeg
+    );
+    let never_a_raw = has_a_header_we_read && prism_core::raw::rules_out_raw(bytes);
     never_a_raw.then(|| {
         image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
             .into_dimensions()

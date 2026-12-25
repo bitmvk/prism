@@ -10,7 +10,7 @@ use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{
     Cfa, CodePixel, CodePixels, GainGrid, GainMap, GainRows, IoError, LensInfo, LensWarp,
-    LightReference, Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
+    LightReference, Mosaic, Rgb8Pixels, SourceImage, SourcePixels, exceeds_megapixels,
 };
 use crate::jpeg::{
     START_OF_IMAGE_AND_NEXT_MARKER, ScalableJpeg, colour_frame_size, length_to_end_of_image,
@@ -20,7 +20,9 @@ use crate::parallel::fill_rows_in_parallel;
 pub use aspect::{
     SMALLEST_PREVIEW_WITH_THE_ASPECT_OF_ITS_RAW, aspect_in_head, aspect_in_tiff_directories,
 };
-pub use container::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
+pub use container::{
+    HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name, rules_out_raw,
+};
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;
@@ -189,7 +191,7 @@ struct RawWithPreviews {
 
 impl RawWithPreviews {
     fn found_in(bytes: Arc<Vec<u8>>) -> Option<Self> {
-        if container::rules_out_raw(&bytes) {
+        if rules_out_raw(&bytes) {
             return None;
         }
         let src = RawSource::new_from_shared_vec(bytes.clone());
@@ -510,25 +512,6 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
     img
 }
 
-pub fn decode(
-    id: SourceId,
-    content_hash: u64,
-    bytes: Arc<Vec<u8>>,
-) -> Result<Option<SourceImage>, IoError> {
-    decode_with_limit(id, content_hash, bytes, SourceImage::DEFAULT_MAX_MEGAPIXELS)
-}
-
-pub fn decode_with_limit(
-    id: SourceId,
-    content_hash: u64,
-    bytes: Arc<Vec<u8>>,
-    max_megapixels: u32,
-) -> Result<Option<SourceImage>, IoError> {
-    read(bytes, max_megapixels)?
-        .map(|raw| raw.develop(id, || content_hash))
-        .transpose()
-}
-
 pub(crate) struct ReadRaw {
     data: RawImageData,
     dev: Develop,
@@ -542,7 +525,7 @@ struct OverCap {
 }
 
 pub(crate) fn read(bytes: Arc<Vec<u8>>, max_megapixels: u32) -> Result<Option<ReadRaw>, IoError> {
-    if container::rules_out_raw(&bytes) {
+    if rules_out_raw(&bytes) {
         return Ok(None);
     }
     let src = RawSource::new_from_shared_vec(bytes.clone());
@@ -552,8 +535,8 @@ pub(crate) fn read(bytes: Arc<Vec<u8>>, max_megapixels: u32) -> Result<Option<Re
     let capture = opened.capture(&src);
     let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
     let full_size = dev.size();
-    let over_cap = over_cap(full_size.w, full_size.h, max_megapixels).then(|| OverCap {
-        bin: bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels),
+    let over_cap = exceeds_megapixels(full_size, max_megapixels).then(|| OverCap {
+        bin: bin_factor(full_size, dev.period(), max_megapixels),
         bytes: bytes.clone(),
     });
     let metadata = Metadata::of(capture, &dev, &bytes, over_cap.is_some());
@@ -778,10 +761,6 @@ impl<'a> DngShading<'a> {
 
 type PlaneGains = [Option<Arc<GainMap>>; 3];
 
-fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
-    max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
-}
-
 struct OpenedRaw {
     decoder: Box<dyn rawler::decoders::Decoder>,
     raw: RawImage,
@@ -846,12 +825,13 @@ fn decode_real(src: &RawSource) -> Result<Option<OpenedRaw>, IoError> {
     }
 }
 
-fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
+fn bin_factor(size: Size, period: u32, max_megapixels: u32) -> u32 {
     let period = period.max(1);
     let mut n = period;
-    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64)
-        > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
-    {
+    while exceeds_megapixels(
+        Size::new(size.w.div_ceil(n), size.h.div_ceil(n)),
+        max_megapixels,
+    ) {
         n += period;
     }
     n
@@ -1875,27 +1855,27 @@ mod tests {
     #[test]
     fn bin_factor_keeps_the_binned_source_under_the_cap_at_a_valid_cfa_period() {
         assert_eq!(
-            bin_factor(16000, 12500, 2, 64),
+            bin_factor(Size::new(16000, 12500), 2, 64),
             2,
             "200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64)"
         );
         assert_eq!(
-            bin_factor(25000, 20000, 2, 64),
+            bin_factor(Size::new(25000, 20000), 2, 64),
             4,
             "500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25)"
         );
         assert_eq!(
-            bin_factor(16000, 12500, 6, 64),
+            bin_factor(Size::new(16000, 12500), 6, 64),
             6,
             "x-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6 (a 2×2 bin would misalign the pattern; see the module docs)"
         );
         assert_eq!(
-            bin_factor(4000, 3000, 2, 64),
+            bin_factor(Size::new(4000, 3000), 2, 64),
             2,
             "a multiple-of-2 bin that already fits stays at the period (no over-reduction)"
         );
         assert_eq!(
-            bin_factor(16000, 12500, 1, 64),
+            bin_factor(Size::new(16000, 12500), 1, 64),
             2,
             "non-mosaic period 1: any integer n is valid"
         );
@@ -2245,13 +2225,6 @@ mod tests {
                 assert_eq!(tile, expected, "{kind:?} {orientation:?}");
             }
         }
-    }
-
-    #[test]
-    fn over_cap_is_a_strict_limit_that_zero_disables() {
-        assert!(!over_cap(8000, 8000, 64));
-        assert!(over_cap(8001, 8000, 64));
-        assert!(!over_cap(u32::MAX, u32::MAX, 0));
     }
 
     #[test]
@@ -2932,9 +2905,7 @@ mod tests {
                 (51009, 7, list.len() as u32, list),
             ],
         );
-        let img = decode(SourceId("dng".into()), 1, Arc::new(bytes))
-            .unwrap()
-            .unwrap();
+        let img = decoded(bytes);
         assert_eq!(img.size, Size::new(16, 24));
         let lens = img.lens.as_ref().expect("lens info");
         assert_eq!(lens.camera_make, "Google");
@@ -3164,9 +3135,7 @@ mod tests {
     }
 
     fn decoded(bytes: Vec<u8>) -> SourceImage {
-        decode(SourceId("dng".into()), 1, Arc::new(bytes))
-            .unwrap()
-            .expect("a DNG")
+        decode_full(SourceId("dng".into()), 1, &Arc::new(bytes)).expect("a DNG")
     }
 
     #[test]
@@ -3255,9 +3224,7 @@ mod tests {
             crate::dng::tests::rectilinear_params(&[[1.0, 0.08, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
         let list = crate::dng::tests::opcode_list(&[(crate::dng::WARP_RECTILINEAR_ID, warp)]);
         let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
-        let img = decode(SourceId("dng-pincushion".into()), 2, Arc::new(bytes))
-            .unwrap()
-            .unwrap();
+        let img = decoded(bytes);
         let w = img.lens_warp.as_ref().expect("lens warp");
         let size = [img.size.w as f32, img.size.h as f32];
         assert!(w.ratio(1, 1.0) > w.ratio(1, 0.0), "pincushion correction");
@@ -3298,9 +3265,7 @@ mod tests {
             (crate::dng::FIX_VIGNETTE_RADIAL_ID, vignette),
         ]);
         let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
-        let img = decode(SourceId("dng-warp".into()), 2, Arc::new(bytes))
-            .unwrap()
-            .unwrap();
+        let img = decoded(bytes);
         let w = img.lens_warp.as_ref().expect("lens warp");
         assert!((w.centre[0] - 0.5).abs() < 1e-6 && (w.centre[1] - 0.5).abs() < 1e-6);
         let r2 = (12f32.powi(2) + 8f32.powi(2)) / (11.5f32.powi(2) + 7.5f32.powi(2));
