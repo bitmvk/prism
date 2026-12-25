@@ -360,7 +360,7 @@ type CancelSlot = Mutex<Option<Arc<AtomicBool>>>;
 
 unsafe extern "C" fn is_cancelled(cancel_slot_boxed_in_owning_model: *mut c_void) -> bool {
     let slot = unsafe { &*(cancel_slot_boxed_in_owning_model as *const CancelSlot) };
-    let slot = poison::lock(&slot);
+    let slot = poison::lock(slot);
     slot.as_deref().is_some_and(crate::store::is_cancelled)
 }
 

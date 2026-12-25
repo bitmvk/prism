@@ -162,7 +162,7 @@ fn loaded_by_rev_dir() -> std::sync::MutexGuard<'static, LoadedByRevDir> {
     static LOADED: std::sync::OnceLock<std::sync::Mutex<LoadedByRevDir>> =
         std::sync::OnceLock::new();
     let loaded = LOADED.get_or_init(Default::default);
-    poison::lock(&loaded)
+    poison::lock(loaded)
 }
 
 fn load_rev_dir(dir: &Path, id: &str) -> Result<ValidatedTool, String> {
