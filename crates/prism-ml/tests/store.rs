@@ -696,6 +696,8 @@ fn the_bench_spec_skips_cases_it_cannot_read() {
         BenchSpec::parse(br#"{"version":1,"cases":[]}"#).is_err(),
         "the spec itself must still be whole"
     );
+    let newer = br#"{"version":2,"photo":{"url":"-","sha256":"-","bytes":7},"cases":[]}"#;
+    assert!(BenchSpec::parse(newer).is_err());
 }
 
 #[test]

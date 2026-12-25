@@ -976,7 +976,7 @@ pub fn cancel_now(flag: &AtomicBool) {
     flag.store(true, Ordering::SeqCst);
 }
 
-pub fn is_cancelled(flag: &AtomicBool) -> bool {
+pub(crate) fn is_cancelled(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
 }
 

@@ -15,8 +15,6 @@ pub enum Accelerator {
 }
 
 impl Accelerator {
-    pub const ALL: [Accelerator; 3] = [Self::Cpu, Self::Gpu, Self::Npu];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Cpu => "CPU",

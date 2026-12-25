@@ -78,6 +78,8 @@ const TIMED_RUNS_AFTER_THE_FIRST: usize = 3;
 const MAX_SPEC_BYTES: u64 = 1 << 20;
 
 impl BenchSpec {
+    pub const VERSION: u32 = 1;
+
     pub fn parse(json: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Raw {
@@ -89,6 +91,13 @@ impl BenchSpec {
         }
         let raw: Raw =
             serde_json::from_slice(json).map_err(|e| MlError::Manifest(e.to_string()))?;
+        if raw.version != Self::VERSION {
+            return Err(MlError::Manifest(format!(
+                "performance test version {} (this app reads {})",
+                raw.version,
+                Self::VERSION
+            )));
+        }
         Ok(Self {
             version: raw.version,
             photo: raw.photo,

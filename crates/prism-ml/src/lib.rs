@@ -16,7 +16,7 @@ pub use manifest::{
 };
 use prism_core::host::ModelId;
 pub use store::{
-    Installed, ModelStore, Progress, cancel_now, free_bytes, is_cancelled, mask_models_in,
+    Installed, ModelStore, Progress, cancel_now, free_bytes, mask_models_in,
     matting_files_gpu_ones_first,
 };
 
