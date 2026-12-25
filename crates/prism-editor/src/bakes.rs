@@ -2,7 +2,7 @@ use crate::DialogTone;
 use crate::document::Change;
 use crate::document::DrawnVersion;
 use crate::jobs::Jobs;
-use crate::{State, ToastKind, tok, type_};
+use crate::{State, ToastKind, guard, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::host::HostData;
 use prism_core::params::{BlobBinding, ParamPath, ParamValue, Params};
@@ -75,7 +75,7 @@ struct Landed {
 }
 
 pub(crate) struct Bakes {
-    jobs: Jobs<String, Landed>,
+    jobs: Jobs<InstanceId, Landed>,
     pub(crate) running: HashMap<InstanceId, Request>,
     next_seq: u64,
     pub(crate) errors: HashMap<InstanceId, Failure>,
@@ -214,18 +214,21 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
         },
     );
     s.bakes.jobs.push_back(
-        bake_job_key(id),
+        id,
         Box::new(move || {
-            if let Some(store) = &store {
-                store.set_cancel(token.clone());
-            }
-            let blobs = if token.load(Ordering::SeqCst) {
-                Err(prism_ml::MlError::Cancelled.to_string())
-            } else if life.ended() {
-                Ok(Recorded::reading_everything(Vec::new()))
-            } else {
-                eng.bake(&rec, id, token).map_err(|e| e.to_string())
+            let bake = move || {
+                if let Some(store) = &store {
+                    store.set_cancel(token.clone());
+                }
+                if token.load(Ordering::SeqCst) {
+                    Err(prism_ml::MlError::Cancelled.to_string())
+                } else if life.ended() {
+                    Ok(Recorded::reading_everything(Vec::new()))
+                } else {
+                    eng.bake(&rec, id, token).map_err(|e| e.to_string())
+                }
             };
+            let blobs = guard(bake, |panic| panic);
             Ok(Landed {
                 id,
                 seq,
@@ -235,10 +238,6 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
         }),
     );
     Some(seq)
-}
-
-fn bake_job_key(id: InstanceId) -> String {
-    id.number().to_string()
 }
 
 fn bake_now(s: &mut State, id: InstanceId) {
@@ -278,25 +277,12 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     if session_id != s.bakes.session_id {
         forget_the_previous_photos_bakes(s, session_id);
     }
-    for (key, r) in s.bakes.jobs.take_done() {
+    for (_, landed) in s.bakes.jobs.take_done() {
         changed = true;
-        let b = match r {
-            Ok(b) => b,
-            Err(e) => {
-                let running = s.bakes.running.iter();
-                let Some((&id, req)) = running.clone().find(|(id, _)| bake_job_key(**id) == key)
-                else {
-                    continue;
-                };
-                Landed {
-                    id,
-                    seq: req.seq,
-                    session_id,
-                    blobs: Err(e),
-                }
-            }
-        };
-        land(s, b);
+        land(
+            s,
+            landed.expect("a bake lands with its own failure or panic"),
+        );
     }
     changed |= schedule(s, tx);
     if !s.bakes.running.is_empty() {

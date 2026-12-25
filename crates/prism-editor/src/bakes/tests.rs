@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct Fixture {
+    started_amounts: Mutex<Vec<f32>>,
     finished_amounts: Mutex<Vec<f32>>,
     hold: AtomicBool,
 }
@@ -25,6 +26,7 @@ impl Fixture {
 }
 
 const AMOUNT_THAT_FAILS_THE_BAKE: f32 = 0.9;
+const AMOUNT_THAT_PANICS_WHEN_CANCELLED: f32 = 0.8;
 const AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS: f32 = 0.7;
 const KEY_THE_TOOL_LACKS: &str = "not_a_param";
 
@@ -71,10 +73,15 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
 
 fn bake_amount(f: &Fixture, cx: &BakeCtx) -> Result<Vec<(String, Blob)>, String> {
     let a = cx.params.at_as::<f32>(param_path!("amount")).unwrap_or(0.0);
+    f.started_amounts.lock().unwrap().push(a);
     while f.hold.load(Ordering::SeqCst) && !cx.cancel.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(5));
     }
     if cx.cancel.load(Ordering::SeqCst) {
+        assert!(
+            a != AMOUNT_THAT_PANICS_WHEN_CANCELLED,
+            "a bake that panics when cancelled"
+        );
         return Err("cancelled".to_string());
     }
     f.finished_amounts.lock().unwrap().push(a);
@@ -220,6 +227,32 @@ fn an_auto_tool_bakes_when_added_and_after_a_change_without_undo_steps_of_its_ow
     );
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     assert_eq!(fx.finished_amounts(), [0.0, 0.5], "and doesn't bake again");
+}
+
+#[test]
+fn a_panic_of_a_superseded_bake_does_not_fail_the_bake_that_replaced_it() {
+    let (def, fx) = rust_tool(AUTO, None);
+    let mut rt = with_tools(vec![def]);
+    let id = add(&mut rt, AUTO);
+    bakes_land(&mut rt);
+
+    fx.hold.store(true, Ordering::SeqCst);
+    set_amount(
+        &mut rt,
+        id,
+        AMOUNT_THAT_PANICS_WHEN_CANCELLED,
+        Progress::Completed,
+    );
+    settle(&mut rt, "the bake to supersede started", |_| {
+        fx.started_amounts.lock().unwrap().last() == Some(&AMOUNT_THAT_PANICS_WHEN_CANCELLED)
+    });
+    set_amount(&mut rt, id, 0.5, Progress::Completed);
+    rt.frame(1.0 / 60.0);
+    fx.hold.store(false, Ordering::SeqCst);
+    bakes_land(&mut rt);
+
+    assert_eq!(rt.state.bakes.failed(id), None, "the panic was not its own");
+    assert_eq!(baked(&rt, id), Some(0.5));
 }
 
 #[test]
