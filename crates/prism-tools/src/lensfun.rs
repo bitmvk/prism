@@ -133,6 +133,10 @@ pub struct IndexedDb {
 }
 
 impl IndexedDb {
+    pub fn from_xml(xml: &str) -> Result<Self, String> {
+        Db::from_xml(xml).map(Self::of)
+    }
+
     pub fn of(db: Db) -> Self {
         let mut cameras_with_word: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, camera) in db.cameras.iter().enumerate() {
@@ -162,10 +166,6 @@ impl IndexedDb {
 
     pub fn db(&self) -> &Db {
         &self.db
-    }
-
-    pub fn camera(&self, make: &str, model: &str) -> Option<&Camera> {
-        camera_in(&[self], make, model)
     }
 
     fn cameras_holding_every(&self, want: &[String]) -> impl Iterator<Item = &Camera> {
@@ -339,8 +339,8 @@ pub struct Profile {
 
 const UNKNOWN_DISTANCE: f32 = 1000.0;
 
-pub fn profile(info: &LensInfo, user_layers: &[IndexedDb]) -> Option<Profile> {
-    let user: Vec<&IndexedDb> = user_layers.iter().collect();
+pub fn profile(info: &LensInfo, user_layers: &[Arc<IndexedDb>]) -> Option<Profile> {
+    let user: Vec<&IndexedDb> = user_layers.iter().map(Arc::as_ref).collect();
     let builtin = [builtin_index()];
     let camera = camera_in(&user, &info.camera_make, &info.camera_model)
         .or_else(|| camera_in(&builtin, &info.camera_make, &info.camera_model));
@@ -402,14 +402,14 @@ impl ProfileQuery {
 const MEMOISED_QUERIES_MAX: usize = 256;
 
 pub struct LensProfileSource {
-    user_layers: Vec<IndexedDb>,
+    user_layers: Vec<Arc<IndexedDb>>,
     memo: Mutex<HashMap<ProfileQuery, Option<Profile>>>,
 }
 
 impl LensProfileSource {
-    pub fn over_the_builtin_database(user_files: Vec<Db>) -> Self {
+    pub fn over_the_builtin_database(user_layers: Vec<Arc<IndexedDb>>) -> Self {
         Self {
-            user_layers: user_files.into_iter().map(IndexedDb::of).collect(),
+            user_layers,
             memo: Mutex::default(),
         }
     }
@@ -449,11 +449,11 @@ impl Profile {
 pub fn set_lens_profiles(
     engine: &Engine,
     key: &prism_core::engine::HostDataKey,
-    user_files: Vec<Db>,
+    user_layers: Vec<Arc<IndexedDb>>,
 ) {
     engine.set_lens_profiles(
         Some(Arc::new(LensProfileSource::over_the_builtin_database(
-            user_files,
+            user_layers,
         ))),
         key,
     );
@@ -1016,7 +1016,7 @@ mod tests {
             .find(|l| l.crop == 1.0 && l.mounts.iter().any(|m| m == "Canon EF"))
             .unwrap();
         let e = ff.entries[0];
-        let aps = builtin_index().camera("Canon", "EOS 80D").unwrap();
+        let aps = camera_in(&[builtin_index()], "Canon", "EOS 80D").unwrap();
         let p = builtin(&LensInfo {
             camera_make: "Canon".into(),
             camera_model: "EOS 80D".into(),
@@ -1122,12 +1122,16 @@ mod tests {
         let db = Db::from_xml(USER_XML).unwrap();
         assert_eq!(db.cameras.len(), 2);
         let indexed = IndexedDb::of(db.clone());
-        let tc1 = indexed.camera("Testmaker", "TC-1").unwrap();
+        let tc1 = camera_in(&[&indexed], "Testmaker", "TC-1").unwrap();
         assert_eq!(
             (tc1.mount.as_str(), tc1.crop, tc1.fixed),
             ("Test Mount", 1.5, false)
         );
-        assert!(indexed.camera("Testmaker", "Compact 1").unwrap().fixed);
+        assert!(
+            camera_in(&[&indexed], "Testmaker", "Compact 1")
+                .unwrap()
+                .fixed
+        );
         let zoom = db
             .lenses
             .iter()
@@ -1170,7 +1174,7 @@ mod tests {
 
     #[test]
     fn user_profiles_take_priority_over_the_embedded_ones() {
-        let user = [IndexedDb::of(Db::from_xml(USER_XML).unwrap())];
+        let user = [Arc::new(IndexedDb::from_xml(USER_XML).unwrap())];
         let sony = info(("Sony", "NEX-7"), ("Sony", "E 16mm F2.8"), 16.0, 2.8);
         let p = profile(&sony, &user).unwrap();
         assert_eq!(p.k_r1_at_photo_corners, [-0.25, 0.0, 0.0]);
@@ -1195,8 +1199,8 @@ mod tests {
         );
         let p = profile(
             &info(("Sony", "NEX-7"), ("Sony", "E 16mm F2.8"), 16.0, 2.8),
-            &[IndexedDb::of(
-                Db::from_xml(
+            &[Arc::new(
+                IndexedDb::from_xml(
                     r#"<lensdatabase><camera><maker>A</maker><model>B</model>
                 <mount>Sony E</mount><cropfactor>1.5</cropfactor></camera></lensdatabase>"#,
                 )

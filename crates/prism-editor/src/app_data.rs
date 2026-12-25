@@ -5,7 +5,7 @@ use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
 use prism_core::files::{Durability, write_atomic};
 use prism_core::poison;
-use prism_tools::lensfun::{self, Db};
+use prism_tools::lensfun::{self, IndexedDb};
 use rune::prefs::{Prefs, PrefsError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ pub(crate) fn default_dir(media: &dyn crate::media::Media) -> Option<PathBuf> {
 
 pub(crate) struct LensProfileFile {
     pub(crate) name: String,
-    pub(crate) profiles: Result<Db, String>,
+    pub(crate) profiles: Result<Arc<IndexedDb>, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -269,10 +269,8 @@ impl AppData {
     }
 
     pub(crate) fn apply_lens_profiles(&self, eng: &Engine, key: &prism_core::engine::HostDataKey) {
-        let all: Vec<Db> = self
-            .lens_profiles
-            .iter()
-            .filter_map(|f| f.profiles.as_ref().ok().cloned())
+        let all = (self.lens_profiles.iter())
+            .filter_map(|f| f.profiles.clone().ok())
             .collect();
         lensfun::set_lens_profiles(eng, key, all);
     }
@@ -286,12 +284,12 @@ pub(crate) fn read_capped(r: impl std::io::Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn parse(bytes: &[u8]) -> Result<Db, String> {
+fn parse(bytes: &[u8]) -> Result<Arc<IndexedDb>, String> {
     if bytes.len() > MAX_PROFILE_BYTES {
         return Err("the file is too large for a lens profile".into());
     }
     let xml = std::str::from_utf8(bytes).map_err(|_| "not a text (XML) file".to_string())?;
-    Db::from_xml(xml)
+    IndexedDb::from_xml(xml).map(Arc::new)
 }
 
 fn file_name(picked: &str) -> String {
