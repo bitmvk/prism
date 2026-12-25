@@ -44,9 +44,7 @@ use crate::exec::{
     Switches, reaches_into, source_frame,
 };
 use crate::exec::{instance_failed, tool_failed};
-use crate::export::{
-    ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening,
-};
+use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
     BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res, storage, uniform,

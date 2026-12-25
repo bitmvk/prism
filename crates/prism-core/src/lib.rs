@@ -65,8 +65,8 @@ pub use error::{
 };
 pub use exec::Region;
 pub use export::{
-    Codec, ExportDepth, ExportEncoder, ExportError, ExportImage, ExportPixels, ExportSize,
-    ExportSpace, SharpenAmount, SharpenMedium, Sharpening,
+    Codec, ExportDepth, ExportError, ExportImage, ExportPixels, ExportSize, ExportSpace,
+    SharpenAmount, SharpenMedium, Sharpening,
 };
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};

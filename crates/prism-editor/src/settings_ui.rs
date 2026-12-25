@@ -4,18 +4,18 @@ use crate::DialogTone;
 use crate::UiIcon;
 use crate::Unavailable;
 use crate::desktop::selected_fill;
-use crate::export::{
-    Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, SharpenChoice,
-    SizeChoice,
+use crate::export::{BitDepthChoice, ExportChoice, ExportLocation, SharpenChoice};
+use crate::export_ui::{
+    self, EdgeEntry, LONG_EDGE_PRESETS, amount_key, amount_label, is_custom, medium_key,
+    medium_label, quality_key, space_key, space_label,
 };
-use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
 use crate::shelf::{ShelfId, ShelfKind};
 use crate::value_entry::{dialog_button, dialog_card, dialog_shadow};
 use crate::{ButtonFeel, IntoButton};
 use crate::{Look, State, ToastKind, header_button, icon, modal_layers, takes_presses};
-use prism_core::DynamicRange;
+use prism_core::{DynamicRange, ExportSize, ExportSpace, SharpenAmount, SharpenMedium};
 pub(crate) use rows::{
     Metrics, Tone, action_row, badge_fill, base as row_base, choice_row, disclosure, framed_icon,
     group, hairline, info_row, interactive, lede, note, row_button, section, section_with,
@@ -1244,17 +1244,17 @@ fn export_summary(s: &State) -> String {
     parts.join(" · ")
 }
 
-fn size_label(size: SizeChoice) -> String {
+fn size_label(size: ExportSize) -> String {
     match size {
-        SizeChoice::Original => "Original size".into(),
-        SizeChoice::LongEdge(px) => format!("{px} px"),
+        ExportSize::Original => "Original size".into(),
+        ExportSize::LongEdge(px) => format!("{px} px"),
     }
 }
 
 fn sharpen_label(c: SharpenChoice) -> &'static str {
     match c {
         SharpenChoice::Off => "Off",
-        SharpenChoice::On(m, _) => m.label(),
+        SharpenChoice::On(m, _) => medium_label(m),
     }
 }
 
@@ -1309,7 +1309,7 @@ fn export_page(s: &State) -> Vec<El> {
             s,
             crate::settings_ui::keys::SETTING_EXPORT_SPACE,
             "Colour space",
-            spaces.shown.label(),
+            space_label(spaces.shown),
             space_choices,
         ),
         Err(why) => unavailable_row(
@@ -1324,7 +1324,7 @@ fn export_page(s: &State) -> Vec<El> {
             s,
             crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
             "Sharpening amount",
-            a.label(),
+            amount_label(a),
             amount_choices,
         ),
         None => unavailable_row(
@@ -1381,7 +1381,7 @@ fn export_page(s: &State) -> Vec<El> {
                     s,
                     crate::settings_ui::keys::SETTING_EXPORT_HDR_SPACE,
                     "Colour space",
-                    hdr.space.label(),
+                    space_label(hdr.space),
                     hdr_space_choices,
                 ),
             ],
@@ -1563,13 +1563,13 @@ fn space_choices_of(s: &State, range: DynamicRange, key: &'static str) -> Choice
         .space
         .unwrap_or_else(|_| export_ui::Spaces {
             offered: Vec::new(),
-            shown: ColorSpaceChoice::Srgb,
+            shown: ExportSpace::Srgb,
         });
     export_choices_of(
         range,
         "Colour space",
         key,
-        (spaces.offered.into_iter()).map(|sp| (sp, space_key(sp).to_string(), sp.label())),
+        (spaces.offered.into_iter()).map(|sp| (sp, space_key(sp).to_string(), space_label(sp))),
         spaces.shown,
         |c, sp| c.space = sp,
     )
@@ -1584,8 +1584,8 @@ fn sharpen_choices(s: &State) -> Choices {
         "Output sharpening",
         crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
         std::iter::once((None, "off".to_string(), "Off")).chain(
-            (crate::export::Medium::ALL.into_iter())
-                .map(|m| (Some(m), medium_key(m).to_string(), m.label())),
+            (SharpenMedium::ALL.into_iter())
+                .map(|m| (Some(m), medium_key(m).to_string(), medium_label(m))),
         ),
         medium,
         |c, m| {
@@ -1593,7 +1593,7 @@ fn sharpen_choices(s: &State) -> Choices {
                 None => SharpenChoice::Off,
                 Some(m) => match c.sharpen {
                     SharpenChoice::On(_, a) => SharpenChoice::On(m, a),
-                    SharpenChoice::Off => SharpenChoice::On(m, Amount::Standard),
+                    SharpenChoice::Off => SharpenChoice::On(m, SharpenAmount::Standard),
                 },
             }
         },
@@ -1605,12 +1605,12 @@ fn sharpen_choices(s: &State) -> Choices {
 fn amount_choices(s: &State) -> Choices {
     let amount = match s.settings.export_sharpening {
         SharpenChoice::On(_, a) => a,
-        SharpenChoice::Off => Amount::Standard,
+        SharpenChoice::Off => SharpenAmount::Standard,
     };
     export_choices(
         "Sharpening amount",
         crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
-        (Amount::ALL.into_iter()).map(|a| (a, amount_key(a).to_string(), a.label())),
+        (SharpenAmount::ALL.into_iter()).map(|a| (a, amount_key(a).to_string(), amount_label(a))),
         amount,
         |c, a| {
             if let SharpenChoice::On(m, _) = c.sharpen {
@@ -1627,35 +1627,35 @@ fn size_choices(s: &State) -> Choices {
         Choice::new(
             "setting-export-size-original".into(),
             "Original",
-            !typing && size == SizeChoice::Original,
-            |s| apply_export(s, &|c| c.size = SizeChoice::Original),
+            !typing && size == ExportSize::Original,
+            |s| apply_export(s, &|c| c.size = ExportSize::Original),
         )
         .detail("Photos are never enlarged."),
     ];
-    options.extend(SizeChoice::PRESETS.into_iter().map(|px| {
+    options.extend(LONG_EDGE_PRESETS.into_iter().map(|px| {
         Choice::new(
             format!("setting-export-size-{px}"),
             format!("{px} px"),
-            !typing && size == SizeChoice::LongEdge(px),
-            move |s| apply_export(s, &|c| c.size = SizeChoice::LongEdge(px)),
+            !typing && size == ExportSize::LongEdge(px),
+            move |s| apply_export(s, &|c| c.size = ExportSize::LongEdge(px)),
         )
     }));
     let custom = Choice {
-        detail: size.custom().then(|| size_label(size)),
+        detail: is_custom(size).then(|| size_label(size)),
         stays: true,
         pick: Rc::new(move |s, _| {
             let size = s.settings.export_size;
             s.lib.settings.size_edge.get_or_insert_with(|| {
                 rune::TextEdit::new(match size {
-                    SizeChoice::LongEdge(px) => px.to_string(),
-                    SizeChoice::Original => String::new(),
+                    ExportSize::LongEdge(px) => px.to_string(),
+                    ExportSize::Original => String::new(),
                 })
             });
         }),
         ..Choice::new(
             "setting-export-size-custom".into(),
             "Custom",
-            typing || size.custom(),
+            typing || is_custom(size),
             |_| {},
         )
     };

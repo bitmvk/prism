@@ -1,15 +1,12 @@
 use crate::DialogTone;
 use crate::UiIcon;
 use crate::Unavailable;
-use crate::export::{
-    Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportQuality, FileFormat, Medium,
-    SharpenChoice, SizeChoice,
-};
+use crate::export::{BitDepthChoice, ExportChoice, ExportQuality, FileFormat, SharpenChoice};
 use crate::haptics::Feel;
 use crate::value_entry::{dialog_button, dialog_field};
 use crate::{ButtonFeel, IntoButton};
 use crate::{State, icon, segment_button, segmented_control, takes_presses};
-use prism_core::DynamicRange;
+use prism_core::{DynamicRange, ExportSize, ExportSpace, SharpenAmount, SharpenMedium};
 use rune::tok::{self, TextStyle, type_};
 use rune::{El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
@@ -211,13 +208,21 @@ fn export(s: &mut State) {
     s.export(p.choice, &name);
 }
 
+pub(crate) const LONG_EDGE_PRESETS: [u32; 3] = [4096, 2048, 1080];
+const MIN_LONG_EDGE: u32 = 16;
+const MAX_LONG_EDGE: u32 = 65535;
+
+pub(crate) fn is_custom(size: ExportSize) -> bool {
+    matches!(size, ExportSize::LongEdge(px) if !LONG_EDGE_PRESETS.contains(&px))
+}
+
 pub(crate) fn edge_error(text: &str) -> Option<&'static str> {
     let t = text.trim();
     if t.is_empty() {
         return Some("Type the long edge in pixels");
     }
     match t.parse::<u32>() {
-        Ok(px) if (SizeChoice::MIN_EDGE..=SizeChoice::MAX_EDGE).contains(&px) => None,
+        Ok(px) if (MIN_LONG_EDGE..=MAX_LONG_EDGE).contains(&px) => None,
         Ok(_) => Some("The long edge is 16 to 65535 pixels"),
         Err(_) => Some("Whole pixels only, like 3000"),
     }
@@ -231,7 +236,7 @@ pub(crate) fn commit_edge(s: &mut State, entry: EdgeEntry, apply: Apply) {
     else {
         return;
     };
-    apply(s, &|c| c.size = SizeChoice::LongEdge(px));
+    apply(s, &|c| c.size = ExportSize::LongEdge(px));
     if let Some(e) = entry.of_mut(s) {
         *e = TextEdit::new(px.to_string());
     }
@@ -279,8 +284,8 @@ pub(crate) struct Qualities {
 }
 
 pub(crate) struct Spaces {
-    pub(crate) offered: Vec<ColorSpaceChoice>,
-    pub(crate) shown: ColorSpaceChoice,
+    pub(crate) offered: Vec<ExportSpace>,
+    pub(crate) shown: ExportSpace,
 }
 
 pub(crate) struct ExportRules {
@@ -288,7 +293,7 @@ pub(crate) struct ExportRules {
     pub(crate) quality: Result<Qualities, String>,
     pub(crate) high_depth: Result<&'static str, String>,
     pub(crate) space: Result<Spaces, &'static str>,
-    pub(crate) sharpening: Option<(Medium, Amount)>,
+    pub(crate) sharpening: Option<(SharpenMedium, SharpenAmount)>,
 }
 
 pub(crate) const HEIC_IS_SRGB: &str = "HEIC is exported in sRGB.";
@@ -331,7 +336,7 @@ impl ExportRules {
             space: match fmt {
                 FileFormat::Heic => Err(HEIC_IS_SRGB),
                 _ => Ok(Spaces {
-                    offered: ColorSpaceChoice::ALL
+                    offered: ExportSpace::ALL
                         .into_iter()
                         .filter(|sp| sp.dynamic_range() == range && fmt.supports(*sp))
                         .collect(),
@@ -414,7 +419,7 @@ pub(crate) fn options(
                 .map(|&sp| {
                     segment_button(
                         k(&format!("space-{}", space_key(sp))),
-                        sp.label(),
+                        space_label(sp),
                         spaces.shown == sp,
                     )
                     .on_press(move |s: &mut State| apply(s, &|c| c.space = sp))
@@ -426,22 +431,22 @@ pub(crate) fn options(
     let space = group(k("space"), "Colour space", None, space);
 
     let medium = rules.sharpening.map(|(m, _)| m);
-    let amount = rules.sharpening.map_or(Amount::Standard, |(_, a)| a);
+    let amount = rules.sharpening.map_or(SharpenAmount::Standard, |(_, a)| a);
     let mut mediums = vec![
         segment_button(k("sharpen-off"), "Off", medium.is_none())
             .on_press(move |s: &mut State| apply(s, &|c| c.sharpen = SharpenChoice::Off)),
     ];
-    mediums.extend(Medium::ALL.into_iter().map(|m| {
+    mediums.extend(SharpenMedium::ALL.into_iter().map(|m| {
         segment_button(
             k(&format!("sharpen-{}", medium_key(m))),
-            m.label(),
+            medium_label(m),
             medium == Some(m),
         )
         .on_press(move |s: &mut State| {
             apply(s, &|c| {
                 let a = match c.sharpen {
                     SharpenChoice::On(_, a) => a,
-                    SharpenChoice::Off => Amount::Standard,
+                    SharpenChoice::Off => SharpenAmount::Standard,
                 };
                 c.sharpen = SharpenChoice::On(m, a)
             })
@@ -449,12 +454,12 @@ pub(crate) fn options(
     }));
     let amounts = medium.map(|m| {
         segmented_control(
-            Amount::ALL
+            SharpenAmount::ALL
                 .into_iter()
                 .map(|a| {
                     segment_button(
                         k(&format!("amount-{}", amount_key(a))),
-                        a.label(),
+                        amount_label(a),
                         amount == a,
                     )
                     .on_press(move |s: &mut State| {
@@ -518,23 +523,23 @@ pub(crate) fn edge_field(s: &State, prefix: &str, entry: EdgeEntry, apply: Apply
 fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
     let custom_open = s.export_form.edge.is_some();
     let current = c.size;
-    let preset = |px| !custom_open && c.size == SizeChoice::LongEdge(px);
+    let preset = |px| !custom_open && c.size == ExportSize::LongEdge(px);
     let mut buttons = vec![
         segment_button(
             format!("{prefix}-size-original"),
             "Original",
-            !custom_open && c.size == SizeChoice::Original,
+            !custom_open && c.size == ExportSize::Original,
         )
         .on_press(move |s: &mut State| {
             s.export_form.edge = None;
-            apply(s, &|c| c.size = SizeChoice::Original)
+            apply(s, &|c| c.size = ExportSize::Original)
         }),
     ];
-    buttons.extend(SizeChoice::PRESETS.into_iter().map(|px| {
+    buttons.extend(LONG_EDGE_PRESETS.into_iter().map(|px| {
         segment_button(format!("{prefix}-size-{px}"), &px.to_string(), preset(px)).on_press(
             move |s: &mut State| {
                 s.export_form.edge = None;
-                apply(s, &|c| c.size = SizeChoice::LongEdge(px))
+                apply(s, &|c| c.size = ExportSize::LongEdge(px))
             },
         )
     }));
@@ -542,13 +547,13 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
         segment_button(
             format!("{prefix}-size-custom"),
             "Custom",
-            custom_open || c.size.custom(),
+            custom_open || is_custom(c.size),
         )
         .on_press(move |s: &mut State| {
             if s.export_form.edge.is_none() {
                 let start = match current {
-                    SizeChoice::LongEdge(px) => px.to_string(),
-                    SizeChoice::Original => String::new(),
+                    ExportSize::LongEdge(px) => px.to_string(),
+                    ExportSize::Original => String::new(),
                 };
                 s.export_form.edge = Some(TextEdit::new(start));
             }
@@ -579,31 +584,59 @@ pub(crate) fn quality_key(q: ExportQuality) -> &'static str {
     }
 }
 
-pub(crate) fn space_key(s: ColorSpaceChoice) -> &'static str {
+pub(crate) fn space_key(s: ExportSpace) -> &'static str {
     match s {
-        ColorSpaceChoice::Srgb => "srgb",
-        ColorSpaceChoice::Rec709Gamma22 => "rec709-22",
-        ColorSpaceChoice::Rec709Gamma24 => "rec709-24",
-        ColorSpaceChoice::DisplayP3 => "p3",
-        ColorSpaceChoice::Rec2020 => "rec2020",
-        ColorSpaceChoice::Rec2100Pq => "pq",
-        ColorSpaceChoice::Rec2100Hlg => "hlg",
+        ExportSpace::Srgb => "srgb",
+        ExportSpace::Rec709Gamma22 => "rec709-22",
+        ExportSpace::Rec709Gamma24 => "rec709-24",
+        ExportSpace::DisplayP3 => "p3",
+        ExportSpace::Rec2020 => "rec2020",
+        ExportSpace::Rec2100Pq => "pq",
+        ExportSpace::Rec2100Hlg => "hlg",
     }
 }
 
-pub(crate) fn medium_key(m: Medium) -> &'static str {
+pub(crate) fn space_label(s: ExportSpace) -> &'static str {
+    match s {
+        ExportSpace::Srgb => "sRGB",
+        ExportSpace::Rec709Gamma22 => "Rec. 709 (2.2)",
+        ExportSpace::Rec709Gamma24 => "Rec. 709 (2.4)",
+        ExportSpace::DisplayP3 => "Display P3",
+        ExportSpace::Rec2020 => "Rec. 2020",
+        ExportSpace::Rec2100Pq => "Rec. 2100 PQ",
+        ExportSpace::Rec2100Hlg => "Rec. 2100 HLG",
+    }
+}
+
+pub(crate) fn medium_key(m: SharpenMedium) -> &'static str {
     match m {
-        Medium::Screen => "screen",
-        Medium::MattePaper => "matte",
-        Medium::GlossyPaper => "glossy",
+        SharpenMedium::Screen => "screen",
+        SharpenMedium::MattePaper => "matte",
+        SharpenMedium::GlossyPaper => "glossy",
     }
 }
 
-pub(crate) fn amount_key(a: Amount) -> &'static str {
+pub(crate) fn medium_label(m: SharpenMedium) -> &'static str {
+    match m {
+        SharpenMedium::Screen => "Screen",
+        SharpenMedium::MattePaper => "Matte paper",
+        SharpenMedium::GlossyPaper => "Glossy paper",
+    }
+}
+
+pub(crate) fn amount_key(a: SharpenAmount) -> &'static str {
     match a {
-        Amount::Low => "low",
-        Amount::Standard => "standard",
-        Amount::High => "high",
+        SharpenAmount::Low => "low",
+        SharpenAmount::Standard => "standard",
+        SharpenAmount::High => "high",
+    }
+}
+
+pub(crate) fn amount_label(a: SharpenAmount) -> &'static str {
+    match a {
+        SharpenAmount::Low => "Low",
+        SharpenAmount::Standard => "Standard",
+        SharpenAmount::High => "High",
     }
 }
 

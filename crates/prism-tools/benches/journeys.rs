@@ -1,7 +1,6 @@
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
 use prism_core::export::{
-    ExportDepth, ExportEncoder, ExportFormat, ExportImage, ExportPixels, ExportSize, ExportSpace,
-    encode,
+    ExportDepth, ExportFormat, ExportImage, ExportPixels, ExportSize, ExportSpace, encode,
 };
 use prism_core::io::{MemorySource, SourceImage};
 use prism_core::render::{Encoded, NEVER_STALE, Render};
@@ -281,14 +280,8 @@ fn main() {
         );
     }
 
-    let encoder = ExportEncoder::Format(ExportFormat::Jpeg { quality: 92 });
-    assert_eq!(
-        encoder.depth(),
-        ExportDepth::Eight,
-        "a jpeg holds 8-bit samples"
-    );
     let out = timed("export: render full size", || {
-        eng.export_image(&rec, encoder, ExportSize::Original, None)
+        eng.export_image(&rec, ExportDepth::Eight, ExportSize::Original, None)
             .expect("export")
     });
     println!("{:>34} {}x{}", "", out.size.w, out.size.h);

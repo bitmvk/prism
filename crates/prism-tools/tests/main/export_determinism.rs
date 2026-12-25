@@ -6,7 +6,7 @@ use prism_core::export::ExportPixels;
 use prism_core::io::Cfa;
 use prism_core::params::RangeVal;
 use prism_core::render::{Display, NEVER_STALE, Render};
-use prism_core::{Combine, Engine, ExportEncoder, ExportFormat, ExportSize, RenderRequest, Size};
+use prism_core::{Combine, Engine, ExportDepth, ExportSize, RenderRequest, Size};
 
 const PHOTO: Size = Size::new(4096, 3072);
 const FIT_SCALE: f32 = 0.5;
@@ -76,8 +76,9 @@ fn exported(eng: &Engine, rec: &EditRecord) -> Vec<u8> {
 }
 
 fn exported_at(eng: &Engine, rec: &EditRecord, size: ExportSize) -> Vec<u8> {
-    let encoder = ExportEncoder::Format(ExportFormat::Png8);
-    let image = eng.export_image(rec, encoder, size, None).unwrap();
+    let image = eng
+        .export_image(rec, ExportDepth::Eight, size, None)
+        .unwrap();
     match image.pixels {
         ExportPixels::Rgb8(codes) => codes,
         ExportPixels::Rgb16(_) => unreachable!("an 8-bit PNG is exported from 8-bit codes"),

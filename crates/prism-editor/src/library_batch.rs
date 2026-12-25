@@ -330,10 +330,10 @@ fn export_in_turn(
         (range, choice, rendered)
     };
     turn.reach(Stage::Encoding)?;
-    let file = export::encode_file(rendered, choice, media)?;
+    let file = export::encode_file(rendered, media)?;
     turn.reach(Stage::Writing)?;
     let name = export::file_name(&stem, choice.format.extension());
-    media.write_export(location, &name, choice.mime(), &file.bytes)?;
+    media.write_export(location, &name, choice.encoder().mime(), &file.bytes)?;
     Ok(Done::Exported {
         warning: file.warning.is_some(),
         jpeg_for_want_of_heic: choices.sdr_is_jpeg_for_want_of_heic && range == DynamicRange::Sdr,

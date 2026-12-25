@@ -2,8 +2,8 @@ use crate::common::*;
 use prism_core::export::ExportDepth;
 use prism_core::testing::Gaussian;
 use prism_core::{
-    Engine, ExportEncoder, ExportFormat, ExportPixels, ExportSize, OutputTarget, SharpenAmount,
-    SharpenMedium, Sharpening, Size,
+    Engine, ExportFormat, ExportPixels, ExportSize, OutputTarget, SharpenAmount, SharpenMedium,
+    Sharpening, Size,
 };
 
 const SIZE: Size = Size { w: 320, h: 200 };
@@ -24,7 +24,7 @@ fn exported(
         ExportDepth::Sixteen => ExportFormat::Png16,
     };
     let img = eng
-        .export_image(rec, ExportEncoder::Format(format), size, sharpening)
+        .export_image(rec, format.depth(), size, sharpening)
         .unwrap();
     match img.pixels {
         ExportPixels::Rgb8(codes) => codes.into_iter().map(u16::from).collect(),

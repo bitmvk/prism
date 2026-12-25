@@ -933,7 +933,7 @@ fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> 
     let img = eng
         .export_image(
             rec,
-            prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+            prism_core::ExportDepth::Eight,
             prism_core::ExportSize::Original,
             None,
         )

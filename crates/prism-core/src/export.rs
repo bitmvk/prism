@@ -5,6 +5,7 @@ use crate::color::{
 use crate::error::{EngineError, Result};
 use crate::geom::Size;
 use crate::tiff_reader::{ByteOrder, Entry, TiffReader, field_type, tag};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 mod deflated_strips;
@@ -47,17 +48,6 @@ impl ExportFormat {
         matches!(self, Self::Jxl { .. } | Self::Avif { .. })
     }
 
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Png8 | Self::Png16 => "png",
-            Self::Jpeg { .. } => "jpg",
-            Self::WebP { .. } => "webp",
-            Self::Tiff8 | Self::Tiff16 => "tif",
-            Self::Jxl { .. } => "jxl",
-            Self::Avif { .. } => "avif",
-        }
-    }
-
     pub fn mime(self) -> &'static str {
         match self {
             Self::Png8 | Self::Png16 => "image/png",
@@ -76,29 +66,18 @@ pub enum ExportDepth {
     Sixteen,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportEncoder {
-    Format(ExportFormat),
-    Platform8Bit,
-}
-
-impl ExportEncoder {
-    pub fn depth(self) -> ExportDepth {
-        match self {
-            Self::Format(f) => f.depth(),
-            Self::Platform8Bit => ExportDepth::Eight,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExportSize {
+    #[default]
     Original,
     LongEdge(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExportSpace {
+    #[default]
     Srgb,
     Rec709Gamma22,
     Rec709Gamma24,
@@ -109,6 +88,16 @@ pub enum ExportSpace {
 }
 
 impl ExportSpace {
+    pub const ALL: [Self; 7] = [
+        Self::Srgb,
+        Self::Rec709Gamma22,
+        Self::Rec709Gamma24,
+        Self::DisplayP3,
+        Self::Rec2020,
+        Self::Rec2100Pq,
+        Self::Rec2100Hlg,
+    ];
+
     pub fn dynamic_range(self) -> DynamicRange {
         match self {
             Self::Rec2100Pq | Self::Rec2100Hlg => DynamicRange::Hdr,
@@ -164,18 +153,28 @@ pub struct Sharpening {
     pub amount: SharpenAmount,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SharpenMedium {
     Screen,
     MattePaper,
     GlossyPaper,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SharpenAmount {
     Low,
     Standard,
     High,
+}
+
+impl SharpenMedium {
+    pub const ALL: [Self; 3] = [Self::Screen, Self::MattePaper, Self::GlossyPaper];
+}
+
+impl SharpenAmount {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Standard, Self::High];
 }
 
 impl Sharpening {
@@ -213,15 +212,6 @@ pub struct ExportImage {
     pub size: Size,
     pub pixels: ExportPixels,
     pub space: ColorSpace,
-}
-
-impl ExportPixels {
-    pub fn depth(&self) -> ExportDepth {
-        match self {
-            Self::Rgb8(_) => ExportDepth::Eight,
-            Self::Rgb16(_) => ExportDepth::Sixteen,
-        }
-    }
 }
 
 impl ExportImage {

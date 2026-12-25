@@ -1,13 +1,13 @@
 use crate::State;
 use crate::export::{
-    BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,
-    SharpenChoice, SizeChoice,
+    BitDepthChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat, SharpenChoice,
 };
 use crate::framing::FramingLine;
 use crate::shelf::ShelfKind;
 use prism_core::DynamicRange;
 use prism_core::host::ModelId;
 use prism_core::tool::ToolId;
+use prism_core::{ExportSize, ExportSpace};
 use prism_ml::{Format, ModelFile, RunsOn};
 use rune::prefs::{Prefs, PrefsError};
 use rune::rune_json;
@@ -134,10 +134,10 @@ pub(crate) struct Settings {
     pub(crate) export_format: FileFormat,
     pub(crate) export_quality: ExportQuality,
     pub(crate) export_bit_depth: BitDepthChoice,
-    pub(crate) export_size: SizeChoice,
-    pub(crate) export_color_space: ColorSpaceChoice,
+    pub(crate) export_size: ExportSize,
+    pub(crate) export_color_space: ExportSpace,
     pub(crate) export_hdr_format: FileFormat,
-    pub(crate) export_hdr_space: ColorSpaceChoice,
+    pub(crate) export_hdr_space: ExportSpace,
     pub(crate) export_sharpening: SharpenChoice,
     pub(crate) export_location: ExportLocation,
     pub(crate) raw_vignette_correction: bool,
@@ -162,10 +162,10 @@ impl Default for Settings {
             export_format: FileFormat::default(),
             export_quality: ExportQuality::default(),
             export_bit_depth: BitDepthChoice::default(),
-            export_size: SizeChoice::default(),
-            export_color_space: ColorSpaceChoice::default(),
+            export_size: ExportSize::default(),
+            export_color_space: ExportSpace::default(),
             export_hdr_format: FileFormat::Avif,
-            export_hdr_space: ColorSpaceChoice::Rec2100Pq,
+            export_hdr_space: ExportSpace::Rec2100Pq,
             export_sharpening: SharpenChoice::default(),
             export_location: ExportLocation::default(),
             raw_vignette_correction: true,
@@ -704,10 +704,12 @@ mod tests {
         s.export_format = FileFormat::Jxl;
         s.export_quality = ExportQuality::Lossless;
         s.export_bit_depth = BitDepthChoice::High;
-        s.export_size = SizeChoice::LongEdge(3000);
-        s.export_color_space = ColorSpaceChoice::DisplayP3;
-        s.export_sharpening =
-            SharpenChoice::On(crate::export::Medium::Screen, crate::export::Amount::Low);
+        s.export_size = ExportSize::LongEdge(3000);
+        s.export_color_space = ExportSpace::DisplayP3;
+        s.export_sharpening = SharpenChoice::On(
+            prism_core::SharpenMedium::Screen,
+            prism_core::SharpenAmount::Low,
+        );
         s.export_location = ExportLocation::Folder {
             uri: "content://tree/x".into(),
             name: "Exports".into(),

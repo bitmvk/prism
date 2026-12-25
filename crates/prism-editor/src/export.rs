@@ -2,7 +2,7 @@ use crate::media::Media;
 use prism_core::edit::EditRecord;
 use prism_core::parallel::for_each_row_in_parallel;
 use prism_core::{
-    DynamicRange, Engine, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace,
+    DynamicRange, Engine, ExportDepth, ExportFormat, ExportImage, ExportSize, ExportSpace,
     SharpenAmount, SharpenMedium, Sharpening,
 };
 use serde::{Deserialize, Serialize};
@@ -83,10 +83,10 @@ impl FileFormat {
         }
     }
 
-    pub(crate) fn supports(self, space: ColorSpaceChoice) -> bool {
+    pub(crate) fn supports(self, space: ExportSpace) -> bool {
         let has_a_name_for_it = match self {
-            Self::Heic => space == ColorSpaceChoice::Srgb,
-            Self::Avif => space != ColorSpaceChoice::Rec709Gamma24,
+            Self::Heic => space == ExportSpace::Srgb,
+            Self::Avif => space != ExportSpace::Rec709Gamma24,
             _ => true,
         };
         has_a_name_for_it && self.holds(space.dynamic_range())
@@ -126,27 +126,6 @@ impl ExportQuality {
             Self::Lossless => "Lossless",
         }
     }
-
-    pub(crate) fn for_format(self, format: FileFormat) -> Option<u8> {
-        let q = if self == Self::Lossless && !format.has_lossless() {
-            Self::Maximum
-        } else {
-            self
-        };
-        let [smaller, high, max] = match format {
-            FileFormat::Jpeg | FileFormat::Heic => [80, 92, 100],
-            FileFormat::Webp => [75, 90, 100],
-            FileFormat::Jxl => [75, LIBJXL_VISUALLY_LOSSLESS_DISTANCE_1_QUALITY, 98],
-            FileFormat::Avif => [60, 80, 95],
-            FileFormat::Png | FileFormat::Tiff => return None,
-        };
-        match q {
-            Self::Smaller => Some(smaller),
-            Self::High => Some(high),
-            Self::Maximum => Some(max),
-            Self::Lossless => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,147 +138,18 @@ pub(crate) enum BitDepthChoice {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SizeChoice {
-    #[default]
-    Original,
-    LongEdge(u32),
-}
-
-impl SizeChoice {
-    pub(crate) const PRESETS: [u32; 3] = [4096, 2048, 1080];
-    pub(crate) const MIN_EDGE: u32 = 16;
-    pub(crate) const MAX_EDGE: u32 = 65535;
-
-    pub(crate) fn core(self) -> ExportSize {
-        match self {
-            Self::Original => ExportSize::Original,
-            Self::LongEdge(px) => ExportSize::LongEdge(px),
-        }
-    }
-
-    pub(crate) fn custom(self) -> bool {
-        matches!(self, Self::LongEdge(px) if !Self::PRESETS.contains(&px))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ColorSpaceChoice {
-    #[default]
-    Srgb,
-    Rec709Gamma22,
-    Rec709Gamma24,
-    DisplayP3,
-    Rec2020,
-    Rec2100Pq,
-    Rec2100Hlg,
-}
-
-impl ColorSpaceChoice {
-    pub(crate) const ALL: [ColorSpaceChoice; 7] = [
-        Self::Srgb,
-        Self::Rec709Gamma22,
-        Self::Rec709Gamma24,
-        Self::DisplayP3,
-        Self::Rec2020,
-        Self::Rec2100Pq,
-        Self::Rec2100Hlg,
-    ];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Srgb => "sRGB",
-            Self::Rec709Gamma22 => "Rec. 709 (2.2)",
-            Self::Rec709Gamma24 => "Rec. 709 (2.4)",
-            Self::DisplayP3 => "Display P3",
-            Self::Rec2020 => "Rec. 2020",
-            Self::Rec2100Pq => "Rec. 2100 PQ",
-            Self::Rec2100Hlg => "Rec. 2100 HLG",
-        }
-    }
-
-    pub(crate) fn dynamic_range(self) -> DynamicRange {
-        self.core().dynamic_range()
-    }
-
-    pub(crate) fn core(self) -> ExportSpace {
-        match self {
-            Self::Srgb => ExportSpace::Srgb,
-            Self::Rec709Gamma22 => ExportSpace::Rec709Gamma22,
-            Self::Rec709Gamma24 => ExportSpace::Rec709Gamma24,
-            Self::DisplayP3 => ExportSpace::DisplayP3,
-            Self::Rec2020 => ExportSpace::Rec2020,
-            Self::Rec2100Pq => ExportSpace::Rec2100Pq,
-            Self::Rec2100Hlg => ExportSpace::Rec2100Hlg,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum SharpenChoice {
     #[default]
     Off,
-    On(Medium, Amount),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Medium {
-    Screen,
-    MattePaper,
-    GlossyPaper,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Amount {
-    Low,
-    Standard,
-    High,
-}
-
-impl Medium {
-    pub(crate) const ALL: [Medium; 3] = [Self::Screen, Self::MattePaper, Self::GlossyPaper];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Screen => "Screen",
-            Self::MattePaper => "Matte paper",
-            Self::GlossyPaper => "Glossy paper",
-        }
-    }
-}
-
-impl Amount {
-    pub(crate) const ALL: [Amount; 3] = [Self::Low, Self::Standard, Self::High];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Low => "Low",
-            Self::Standard => "Standard",
-            Self::High => "High",
-        }
-    }
+    On(SharpenMedium, SharpenAmount),
 }
 
 impl SharpenChoice {
-    pub(crate) fn core(self) -> Option<Sharpening> {
-        let Self::On(m, a) = self else {
-            return None;
-        };
-        Some(Sharpening {
-            medium: match m {
-                Medium::Screen => SharpenMedium::Screen,
-                Medium::MattePaper => SharpenMedium::MattePaper,
-                Medium::GlossyPaper => SharpenMedium::GlossyPaper,
-            },
-            amount: match a {
-                Amount::Low => SharpenAmount::Low,
-                Amount::Standard => SharpenAmount::Standard,
-                Amount::High => SharpenAmount::High,
-            },
-        })
+    fn sharpening(self) -> Option<Sharpening> {
+        match self {
+            Self::Off => None,
+            Self::On(medium, amount) => Some(Sharpening { medium, amount }),
+        }
     }
 }
 
@@ -323,13 +173,35 @@ impl ExportLocation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Encoder {
+    Core(ExportFormat),
+    PlatformHeic { quality: u8 },
+}
+
+impl Encoder {
+    fn depth(self) -> ExportDepth {
+        match self {
+            Self::Core(format) => format.depth(),
+            Self::PlatformHeic { .. } => ExportDepth::Eight,
+        }
+    }
+
+    pub(crate) fn mime(self) -> &'static str {
+        match self {
+            Self::Core(format) => format.mime(),
+            Self::PlatformHeic { .. } => "image/heic",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ExportChoice {
     pub(crate) format: FileFormat,
     pub(crate) quality: ExportQuality,
     pub(crate) depth: BitDepthChoice,
-    pub(crate) size: SizeChoice,
-    pub(crate) space: ColorSpaceChoice,
+    pub(crate) size: ExportSize,
+    pub(crate) space: ExportSpace,
     pub(crate) sharpen: SharpenChoice,
     pub(crate) keep_location: bool,
 }
@@ -339,49 +211,57 @@ impl ExportChoice {
         self.space.dynamic_range()
     }
 
-    pub(crate) fn core_format(&self) -> Option<ExportFormat> {
-        let q = self.quality.for_format(self.format);
+    pub(crate) fn encoder(&self) -> Encoder {
+        let level = |smaller, high, maximum| match self.quality {
+            ExportQuality::Smaller => smaller,
+            ExportQuality::High => high,
+            ExportQuality::Maximum | ExportQuality::Lossless => maximum,
+        };
+        let lossy = self.quality != ExportQuality::Lossless;
         let high = self.depth == BitDepthChoice::High || self.dynamic_range() == DynamicRange::Hdr;
-        Some(match self.format {
+        Encoder::Core(match self.format {
+            FileFormat::Heic => {
+                return Encoder::PlatformHeic {
+                    quality: level(80, 92, 100),
+                };
+            }
             FileFormat::Jpeg => ExportFormat::Jpeg {
-                quality: q.unwrap_or(100),
+                quality: level(80, 92, 100),
             },
             FileFormat::Png if high => ExportFormat::Png16,
             FileFormat::Png => ExportFormat::Png8,
-            FileFormat::Webp => ExportFormat::WebP { quality: q },
+            FileFormat::Webp => ExportFormat::WebP {
+                quality: lossy.then_some(level(75, 90, 100)),
+            },
             FileFormat::Tiff if high => ExportFormat::Tiff16,
             FileFormat::Tiff => ExportFormat::Tiff8,
             FileFormat::Jxl => ExportFormat::Jxl {
-                quality: q,
+                quality: lossy.then_some(level(
+                    75,
+                    LIBJXL_VISUALLY_LOSSLESS_DISTANCE_1_QUALITY,
+                    98,
+                )),
                 sixteen_bit: high,
             },
             FileFormat::Avif => ExportFormat::Avif {
-                quality: q.unwrap_or(95),
+                quality: level(60, 80, 95),
                 ten_bit: high,
             },
-            FileFormat::Heic => return None,
         })
     }
 
-    pub(crate) fn effective_space(&self) -> ColorSpaceChoice {
+    pub(crate) fn effective_space(&self) -> ExportSpace {
         if self.format.supports(self.space) {
             self.space
         } else {
-            ColorSpaceChoice::Srgb
-        }
-    }
-
-    pub(crate) fn mime(&self) -> &'static str {
-        match self.core_format() {
-            Some(f) => f.mime(),
-            None => "image/heic",
+            ExportSpace::Srgb
         }
     }
 }
 
 pub(crate) struct RenderedPhoto {
     img: ExportImage,
-    encoder: ExportEncoder,
+    encoder: Encoder,
     exif: Option<Vec<u8>>,
     warning: Option<String>,
 }
@@ -397,16 +277,15 @@ pub(crate) fn render_photo(
     source_exif: Option<&[u8]>,
     choice: &ExportChoice,
 ) -> Result<RenderedPhoto, String> {
-    let encoder = choice
-        .core_format()
-        .map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
+    let encoder = choice.encoder();
+    let depth = encoder.depth();
     let mut out = rec.clone();
-    let output = choice.effective_space().core().output(encoder.depth());
+    let output = choice.effective_space().output(depth);
     out.edit(eng.registry(), |out| out.set_output(output));
     let mut img = eng
-        .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())
+        .export_image(&out, depth, choice.size, choice.sharpen.sharpening())
         .map_err(|e| e.to_string())?;
-    if encoder == ExportEncoder::Platform8Bit {
+    if let Encoder::PlatformHeic { .. } = encoder {
         img.crop_even().map_err(|e| e.to_string())?;
     }
     let (exif, warning) = exif_for(&img, source_exif, choice);
@@ -418,11 +297,7 @@ pub(crate) fn render_photo(
     })
 }
 
-pub(crate) fn encode_file(
-    photo: RenderedPhoto,
-    choice: &ExportChoice,
-    media: &dyn Media,
-) -> Result<EncodedFile, String> {
+pub(crate) fn encode_file(photo: RenderedPhoto, media: &dyn Media) -> Result<EncodedFile, String> {
     let RenderedPhoto {
         img,
         encoder,
@@ -430,14 +305,10 @@ pub(crate) fn encode_file(
         warning,
     } = photo;
     let bytes = match encoder {
-        ExportEncoder::Format(fmt) => {
-            prism_core::export::encode(&img, fmt, exif.as_deref()).map_err(|e| e.to_string())?
+        Encoder::Core(format) => {
+            prism_core::export::encode(&img, format, exif.as_deref()).map_err(|e| e.to_string())?
         }
-        ExportEncoder::Platform8Bit => media.encode_heic(
-            &img,
-            choice.quality.for_format(FileFormat::Heic).unwrap_or(92),
-            exif.as_deref(),
-        )?,
+        Encoder::PlatformHeic { quality } => media.encode_heic(&img, quality, exif.as_deref())?,
     };
     Ok(EncodedFile { bytes, warning })
 }
@@ -600,28 +471,31 @@ mod tests {
             quality: ExportQuality::Lossless,
             ..Default::default()
         };
-        assert_eq!(c.core_format(), Some(ExportFormat::WebP { quality: None }));
+        assert_eq!(
+            c.encoder(),
+            Encoder::Core(ExportFormat::WebP { quality: None })
+        );
         c.format = FileFormat::Avif;
         c.depth = BitDepthChoice::High;
         assert_eq!(
-            c.core_format(),
-            Some(ExportFormat::Avif {
+            c.encoder(),
+            Encoder::Core(ExportFormat::Avif {
                 quality: 95,
                 ten_bit: true
             })
         );
         c.format = FileFormat::Tiff;
-        assert_eq!(c.core_format(), Some(ExportFormat::Tiff16));
+        assert_eq!(c.encoder(), Encoder::Core(ExportFormat::Tiff16));
         c.format = FileFormat::Heic;
-        c.space = ColorSpaceChoice::DisplayP3;
-        assert_eq!(c.core_format(), None);
-        assert_eq!(c.effective_space(), ColorSpaceChoice::Srgb);
-        assert_eq!(c.mime(), "image/heic");
+        c.space = ExportSpace::DisplayP3;
+        assert_eq!(c.encoder(), Encoder::PlatformHeic { quality: 100 });
+        assert_eq!(c.effective_space(), ExportSpace::Srgb);
+        assert_eq!(c.encoder().mime(), "image/heic");
     }
 
     #[test]
     fn hdr_is_written_only_by_formats_that_can_say_so_and_never_at_8_bits() {
-        for space in [ColorSpaceChoice::Rec2100Pq, ColorSpaceChoice::Rec2100Hlg] {
+        for space in [ExportSpace::Rec2100Pq, ExportSpace::Rec2100Hlg] {
             for format in FileFormat::ALL {
                 let choice = ExportChoice {
                     format,
@@ -631,14 +505,12 @@ mod tests {
                 };
                 assert_eq!(
                     format.supports(space),
-                    choice
-                        .core_format()
-                        .is_some_and(ExportFormat::says_its_pixels_are_hdr),
+                    matches!(choice.encoder(), Encoder::Core(f) if f.says_its_pixels_are_hdr()),
                     "{format:?}"
                 );
                 if format.supports(space) {
-                    let depth = choice.core_format().unwrap().depth();
-                    assert_eq!(depth, prism_core::ExportDepth::Sixteen, "{format:?}");
+                    let depth = choice.encoder().depth();
+                    assert_eq!(depth, ExportDepth::Sixteen, "{format:?}");
                 }
             }
         }
@@ -654,18 +526,18 @@ mod tests {
             if format == FileFormat::Heic {
                 continue;
             }
-            for space in ColorSpaceChoice::ALL {
+            for space in ExportSpace::ALL {
                 let choice = ExportChoice {
                     format,
                     space,
                     ..Default::default()
                 };
                 if !format.supports(space) {
-                    assert_eq!(choice.effective_space(), ColorSpaceChoice::Srgb);
+                    assert_eq!(choice.effective_space(), ExportSpace::Srgb);
                     continue;
                 }
                 let rendered = render_photo(&eng, &photo.rec, None, &choice).unwrap();
-                let written = encode_file(rendered, &choice, &crate::media::NoMedia);
+                let written = encode_file(rendered, &crate::media::NoMedia);
                 assert!(written.is_ok(), "{format:?} {space:?}: {:?}", written.err());
             }
         }
@@ -703,7 +575,7 @@ mod tests {
         let flat = prism_core::testing::flat_source("flat", size, [grey; 3]);
         let photo = prism_core::testing::add_photo(&eng, flat);
         let rendered = render_photo(&eng, &photo.rec, None, choice).unwrap();
-        let file = encode_file(rendered, choice, &crate::media::NoMedia).unwrap();
+        let file = encode_file(rendered, &crate::media::NoMedia).unwrap();
         let image = image::load_from_memory(&file.bytes).unwrap().into_rgb16();
         image.pixels().map(|p| p.0[0]).collect()
     }
@@ -723,7 +595,7 @@ mod tests {
             "a grey between two codes mixes both"
         );
         let sharpened = ExportChoice {
-            sharpen: SharpenChoice::On(Medium::MattePaper, Amount::High),
+            sharpen: SharpenChoice::On(SharpenMedium::MattePaper, SharpenAmount::High),
             ..png.clone()
         };
         assert_eq!(
@@ -827,15 +699,39 @@ mod tests {
 
     #[test]
     fn choices_are_stored_by_name() {
-        let s =
-            serde_json::to_string(&SharpenChoice::On(Medium::MattePaper, Amount::High)).unwrap();
+        let s = serde_json::to_string(&SharpenChoice::On(
+            SharpenMedium::MattePaper,
+            SharpenAmount::High,
+        ))
+        .unwrap();
         assert_eq!(s, r#"{"on":["matte_paper","high"]}"#);
         let l: ExportLocation =
             serde_json::from_str(r#"{"folder":{"uri":"content://x","name":"X"}}"#).unwrap();
         assert_eq!(l.label(), "X");
         assert_eq!(
-            serde_json::to_string(&SizeChoice::LongEdge(2048)).unwrap(),
+            serde_json::to_string(&ExportSize::LongEdge(2048)).unwrap(),
             r#"{"long_edge":2048}"#
+        );
+        let named = |names: &[&str]| serde_json::to_string(names).unwrap();
+        assert_eq!(
+            serde_json::to_string(&ExportSpace::ALL).unwrap(),
+            named(&[
+                "srgb",
+                "rec709_gamma22",
+                "rec709_gamma24",
+                "display_p3",
+                "rec2020",
+                "rec2100_pq",
+                "rec2100_hlg",
+            ])
+        );
+        assert_eq!(
+            serde_json::to_string(&SharpenMedium::ALL).unwrap(),
+            named(&["screen", "matte_paper", "glossy_paper"])
+        );
+        assert_eq!(
+            serde_json::to_string(&SharpenAmount::ALL).unwrap(),
+            named(&["low", "standard", "high"])
         );
     }
 }
