@@ -66,10 +66,6 @@ impl<'a, 's> Slot<'a, 's> {
         &self.entries[self.index + 1..]
     }
 
-    pub fn outer(&self) -> Option<&'s Slot<'a, 's>> {
-        self.outer
-    }
-
     pub fn group(&self) -> Option<&'a MaskStack> {
         match self.outer?.entry() {
             StackEntry::Masked(m) => Some(m),
@@ -128,6 +124,24 @@ fn walk_level<'a, 's, B>(
         }
     }
     ControlFlow::Continue(())
+}
+
+pub(super) fn walk_raw_then_stack<'a, B>(
+    raw: Option<&'a RawBlock>,
+    stack: &'a [StackEntry],
+    mut visit: impl FnMut(Node<'a>, Option<&Slot<'a, '_>>) -> ControlFlow<B>,
+) -> Option<B> {
+    if let Some(raw) = raw {
+        if let ControlFlow::Break(b) = visit(Node::Instance(&raw.demosaic, Role::Demosaic), None) {
+            return Some(b);
+        }
+        for t in &raw.tools {
+            if let ControlFlow::Break(b) = visit(Node::Instance(t, Role::RawTool), None) {
+                return Some(b);
+            }
+        }
+    }
+    walk_entries(stack, |n, slot| visit(n, Some(slot)))
 }
 
 pub(super) fn walk_instances_mut<'a, B>(
@@ -232,19 +246,6 @@ impl StackEntry {
         })
         .is_some()
     }
-
-    pub fn holds_mask(&self, id: InstanceId) -> bool {
-        match self {
-            StackEntry::Masked(m) => m.holds_mask(id),
-            StackEntry::Tool(_) => false,
-        }
-    }
-}
-
-impl MaskStack {
-    pub fn holds_mask(&self, id: InstanceId) -> bool {
-        self.id == id || index_holding_mask(&self.entries, id).is_some()
-    }
 }
 
 pub fn index_holding(entries: &[StackEntry], id: InstanceId) -> Option<usize> {
@@ -267,21 +268,9 @@ pub fn index_holding_mask(entries: &[StackEntry], id: InstanceId) -> Option<usiz
 impl EditRecord {
     pub fn walk<'a, B>(
         &'a self,
-        mut visit: impl FnMut(Node<'a>, Option<&Slot<'a, '_>>) -> ControlFlow<B>,
+        visit: impl FnMut(Node<'a>, Option<&Slot<'a, '_>>) -> ControlFlow<B>,
     ) -> Option<B> {
-        if let Some(raw) = &self.raw {
-            if let ControlFlow::Break(b) =
-                visit(Node::Instance(&raw.demosaic, Role::Demosaic), None)
-            {
-                return Some(b);
-            }
-            for t in &raw.tools {
-                if let ControlFlow::Break(b) = visit(Node::Instance(t, Role::RawTool), None) {
-                    return Some(b);
-                }
-            }
-        }
-        walk_entries(&self.stack, |n, slot| visit(n, Some(slot)))
+        walk_raw_then_stack(self.raw.as_ref(), &self.stack, visit)
     }
 
     pub(super) fn walk_mut<'a, B>(

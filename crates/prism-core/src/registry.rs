@@ -2,8 +2,8 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::{ParamKind, ParamPath, ParamSpec, PathSeg};
 use crate::tool::{
-    FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat,
-    TexRef, ToolDef, ToolId, ToolKind, ToolOutput, When, WhenSkipped,
+    CropControls, FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl,
+    TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput, When, WhenSkipped,
 };
 use crate::wgsl::assemble::{
     LOOKS_UNDER_A_DAB, ShaderUnit, WHAT_A_DAB_FOUND, dab_unit, geometry_unit,
@@ -96,6 +96,7 @@ impl ValidatedTool {
             msg,
         };
         check_schema(&def).map_err(invalid)?;
+        check_hooks_against_the_manifest(&def).map_err(invalid)?;
         check_kind(&def).map_err(invalid)?;
         check_migration_steps(&def).map_err(invalid)?;
         let units = build_units(&def).map_err(|e| match blob_named_directly(&def, &e) {
@@ -604,6 +605,45 @@ fn check_declarations_against_shaders(def: &ToolDef, units: &[ShaderUnit]) -> Re
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+fn check_hooks_against_the_manifest(def: &ToolDef) -> Result<(), String> {
+    let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
+    if !def.callbacks.defines(Hook::Bake) && def.bake.is_some() {
+        return Err(needs("bake", "bake"));
+    }
+    match (&def.pick, def.callbacks.defines(Hook::Pick)) {
+        (Some(_), false) => return Err(needs("pick", "pick")),
+        (None, true) => {
+            return Err("`pick` in tool.luau needs `pick = \"<param path>\"` in tool.toml".into());
+        }
+        _ => {}
+    }
+    let crop_hooks_defined = CropControls::HOOKS
+        .iter()
+        .filter(|h| def.callbacks.defines(**h))
+        .count();
+    match (def.crop_controls(), crop_hooks_defined) {
+        (Some(_), n) if n < CropControls::HOOKS.len() => {
+            return Err("`[kind.crop]` in tool.toml needs `uncropped`, `cropping` and `framings` in tool.luau".into());
+        }
+        (None, n) if n > 0 || def.callbacks.defines(Hook::Cropped) => {
+            return Err("`uncropped`, `cropping`, `cropped` and `framings` in tool.luau need `[kind.crop]` in tool.toml".into());
+        }
+        _ => {}
+    }
+    let fill_declared = def.crop_controls().is_some_and(|c| c.fill.is_some());
+    match (fill_declared, def.callbacks.defines(Hook::FillBlocked)) {
+        (true, false) => return Err(needs("kind.crop.fill", "fill_blocked")),
+        (false, true) => {
+            return Err(
+                "`fill_blocked` in tool.luau needs `fill = \"<bool param>\"` in `[kind.crop]`"
+                    .into(),
+            );
+        }
+        _ => {}
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use crate::encoder_output::EncoderOutput;
 use crate::kotlin_bridge::{
     self, ACCESS_FULL, ACCESS_NONE, ACCESS_SELECTED_PHOTOS, ERROR_PREFIX, FD_FAILED, FD_PHOTO_GONE,
     KotlinMethod, PLATFORM_FIELD_END, SIZE_AND_ROW_BYTES_HEADER_BYTES, SIZE_HEADER_BYTES,
@@ -11,8 +12,8 @@ use jni::objects::{
 use jni::{JNIEnv, JavaVM};
 use prism_core::poison;
 use prism_editor::editor::platform::{
-    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420,
-    media_store_id, parse_media_store, sort_newest_first, unique_name,
+    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, Thumb, i420, media_store_id,
+    parse_media_store, sort_newest_first, unique_name,
 };
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
@@ -27,11 +28,7 @@ static ACTIVITY_RESUMES: AtomicU64 = AtomicU64::new(0);
 
 static IMAGE_CHANGES: AtomicU64 = AtomicU64::new(0);
 
-static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
-
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
-
-const HEIC_ENCODER_OUTPUT_FILE: &str = "export.heic.tmp";
 
 const ACCESS_CACHE_TTL: Duration = Duration::from_millis(500);
 
@@ -111,14 +108,6 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeImagesChanged<'loc
     _class: JClass<'local>,
 ) {
     IMAGE_CHANGES.fetch_add(1, Ordering::SeqCst);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeMemoryRanLow<'local>(
-    _env: JNIEnv<'local>,
-    _class: JClass<'local>,
-) {
-    MEMORY_WARNINGS.memory_ran_low();
 }
 
 fn call_kotlin<'local>(
@@ -329,10 +318,6 @@ impl Media for MediaStore {
         Some(changes + ACTIVITY_RESUMES.load(Ordering::SeqCst))
     }
 
-    fn memory_warnings(&self) -> Option<&MemoryWarnings> {
-        Some(&MEMORY_WARNINGS)
-    }
-
     fn files_dir(&self) -> Option<PathBuf> {
         files_dir()
     }
@@ -519,10 +504,10 @@ impl Media for MediaStore {
         exif: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let dir = files_dir().ok_or("no app folder for the HEIC encoder")?;
-        let path = dir.join(HEIC_ENCODER_OUTPUT_FILE);
+        let output = EncoderOutput::of_its_own_in(&dir);
         let yuv = i420(img);
         let (w, h) = (img.size.w as i32, img.size.h as i32);
-        let path_s = path.to_string_lossy().into_owned();
+        let path_s = output.path().to_string_lossy().into_owned();
         let err = with_bridge(|env, c| {
             let jyuv = unsafe { env.new_direct_byte_buffer(yuv.as_ptr().cast_mut(), yuv.len()) }?;
             let jexif = match exif {
@@ -550,12 +535,10 @@ impl Media for MediaStore {
             Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
         })?;
         drop(yuv);
-        let r = match err {
+        match err {
             Some(e) => Err(format!("HEIC: {e}")),
-            None => std::fs::read(&path).map_err(|e| format!("HEIC: {e}")),
-        };
-        let _ = std::fs::remove_file(&path);
-        r
+            None => std::fs::read(output.path()).map_err(|e| format!("HEIC: {e}")),
+        }
     }
 
     fn platform_diagnostics(&self) -> Option<String> {

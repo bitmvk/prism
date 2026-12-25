@@ -54,10 +54,6 @@ pub(crate) const EVERY_NATIVE_EXPORT: &[NativeExport] = &[
         kotlin_forwarder: "resumed",
     },
     NativeExport {
-        name: "nativeMemoryRanLow",
-        kotlin_forwarder: "memoryRanLow",
-    },
-    NativeExport {
         name: "nativeImagesChanged",
         kotlin_forwarder: "watchImages",
     },

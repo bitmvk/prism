@@ -23,7 +23,6 @@ SAME_SCALE = {"CONCATENATION", "MAX_POOL_2D", "RESIZE_BILINEAR", "PAD", "TRANSPO
 ZERO_POINT_THE_MEDIATEK_PLUGIN_TAKES_FOR_SYMMETRIC = 0
 CLOSEST_ZERO_POINT_IT_TAKES_FOR_ASYMMETRIC = -1
 INT8_TO_UINT8_OFFSET = 128
-MASK_THRESHOLD = 0.5
 
 def opname(m, op):
     c = m.operatorCodes[op.opcodeIndex]; return OPS[max(c.builtinCode, c.deprecatedBuiltinCode)]
@@ -218,8 +217,7 @@ def evaluate(a):
             t = time.perf_counter()
             it.invoke()
             dt = time.perf_counter() - t
-            y = it.get_tensor(o["index"]).reshape(il.SIZE, il.SIZE).astype(np.float32)
-            yield (y - y.min()) / max(float(y.max() - y.min()), 1e-9), dt
+            yield il.minmax(it.get_tensor(o["index"])), dt
 
     if os.path.exists(a.cache):
         refs = np.load(a.cache)
@@ -229,11 +227,8 @@ def evaluate(a):
     for p in a.files:
         ious, maes, ts = [], [], []
         for (y, dt), ref in zip(run(p), refs):
-            ref = ref.astype(np.float32)
-            x, r = y >= MASK_THRESHOLD, ref >= MASK_THRESHOLD
-            ious.append(float((x & r).sum() / max((x | r).sum(), 1)))
-            maes.append(float(np.abs(y - ref).mean()))
-            ts.append(dt)
+            iou, mae = il.iou_and_mae(y, ref.astype(np.float32))
+            ious.append(iou); maes.append(mae); ts.append(dt)
         w = int(np.argmin(ious))
         print(json.dumps(dict(file=os.path.basename(p), bytes=os.path.getsize(p), n=len(ious),
                               mean_iou=round(float(np.mean(ious)), 4), worst_iou=round(ious[w], 3),

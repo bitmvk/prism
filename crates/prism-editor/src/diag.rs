@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 const DIAG_FILE: &str = "diag.log";
 const MAX_RETAINED_BYTES: usize = 96 * 1024;
+const TRIMMED_WHILE_RUNNING_PAST_BYTES: usize = 2 * MAX_RETAINED_BYTES;
 const KIB_PER_MIB: u64 = 1024;
 const LONGEST_WAIT_FOR_THE_LINES_LOGGED_SO_FAR: Duration = Duration::from_secs(2);
 
@@ -111,11 +112,11 @@ fn retained_tail(bytes: &[u8], max: usize) -> &[u8] {
     &tail[at + 1..]
 }
 
-fn trim_to_fit(path: &Path) {
+fn trim_if_larger_than(largest: usize, path: &Path) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;
     };
-    if meta.len() <= MAX_RETAINED_BYTES as u64 {
+    if meta.len() <= largest as u64 {
         return;
     }
     let Ok(bytes) = std::fs::read(path) else {
@@ -158,11 +159,12 @@ fn append(path: &Path, LoggedLine { since_start, msg }: &LoggedLine) {
         return;
     };
     let _ = file.write_all(line.as_bytes());
-    let _ = file.flush();
+    drop(file);
+    trim_if_larger_than(TRIMMED_WHILE_RUNNING_PAST_BYTES, path);
 }
 
 fn write_each_until_the_log_is_gone(path: &Path, logged: &Receiver<ToTheWriter>) {
-    trim_to_fit(path);
+    trim_if_larger_than(MAX_RETAINED_BYTES, path);
     for next in logged {
         match next {
             ToTheWriter::Append(line) => append(path, &line),
@@ -334,11 +336,34 @@ mod tests {
         let path = dir.join(DIAG_FILE);
         let long: String = (0..20_000).map(|i| format!("line-{i:05}\n")).collect();
         std::fs::write(&path, &long).unwrap();
-        trim_to_fit(&path);
+        trim_if_larger_than(MAX_RETAINED_BYTES, &path);
         let kept = std::fs::read(&path).unwrap();
         assert!(kept.len() <= MAX_RETAINED_BYTES);
         assert_eq!(kept.first(), Some(&b'l'));
         assert_eq!(kept.last(), Some(&b'\n'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_that_grows_while_the_app_runs_stays_bounded_and_keeps_its_latest_lines() {
+        const LINES: usize = 100;
+        let dir = temp_dir("bounded");
+        let path = dir.join(DIAG_FILE);
+        let log = DiagLog::writing_to(path.clone());
+        let long = "x".repeat(8 * 1024);
+        for i in 0..LINES {
+            log.log(format!("line-{i} {long}"));
+        }
+        log.log("the last line".into());
+        log.wait_for_the_lines_logged_so_far();
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            kept.len() <= TRIMMED_WHILE_RUNNING_PAST_BYTES,
+            "{} bytes",
+            kept.len()
+        );
+        assert!(kept.starts_with("[+"), "it starts at a whole line");
+        assert!(kept.ends_with("the last line\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

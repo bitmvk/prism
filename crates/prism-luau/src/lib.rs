@@ -395,12 +395,7 @@ fn load(compiled: &Compiled, schema: &ParamSchema, limits: Limits) -> Result<Vm,
     Ok(vm)
 }
 
-fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
-    let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
-    load_hooks_compiled(def, &Compiled::of(script))
-}
-
-fn load_hooks_compiled(def: &ToolDef, compiled: &Compiled) -> Result<Vm, String> {
+fn load_hooks(def: &ToolDef, compiled: &Compiled) -> Result<Vm, String> {
     let vm = load(compiled, &def.params, HOOK_LIMITS)?;
     if vm.hooks.contains_key(&Hook::Stroke) && strokes_param(&def.params).is_none() {
         return Err("tool.luau: `stroke` needs exactly one `strokes` param in tool.toml".into());
@@ -418,10 +413,6 @@ fn strokes_param(specs: &[ParamSpec]) -> Option<&str> {
     }
 }
 
-pub fn check(def: &ToolDef) -> Result<(), String> {
-    load_hooks(def).map(|_| ())
-}
-
 pub fn attach(def: &mut ToolDef, host: &Host) -> Result<(), String> {
     attach_limited(def, host, BAKE_LIMITS)
 }
@@ -432,7 +423,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     };
     let host = host.narrowed_to(&def.name, &luau.needs)?;
     let compiled = Compiled::of(&luau);
-    let vm = load_hooks_compiled(def, &compiled)?;
+    let vm = load_hooks(def, &compiled)?;
     let mut has: Vec<Hook> = vm.hooks.keys().copied().collect();
     if !vm.migrations.is_empty() {
         has.push(Hook::Migrate);
@@ -474,6 +465,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     a.lua.set_app_data(bake::BakeState {
                         ml: s.host.ml_for(ctx),
                         host_reads: host_reads.clone(),
+                        source: ctx.source_size,
                     });
                     let r = f.call::<Value>(args);
                     a.lua.remove_app_data::<bake::BakeState>();
@@ -649,9 +641,9 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                             });
                             let r = f.call::<mlua::MultiValue>(args);
                             a.lua.remove_app_data::<bake::Pixels>();
-                            let r = conv(values::probe_from_lua(&r?));
-                            return_images_to_budget(a.lua);
-                            r
+                            let probed = conv(values::probe_from_lua(&r?));
+                            return_images_to_budget(a.lua)?;
+                            probed
                         });
                         Recorded::new(value, log.reads(), Default::default())
                     }),
@@ -757,8 +749,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     Ok(())
 }
 
-fn return_images_to_budget(lua: &Lua) {
-    let _ = lua.gc_collect();
+fn return_images_to_budget(lua: &Lua) -> mlua::Result<()> {
+    lua.gc_collect()
 }
 
 fn explained_by_its_inputs<T>(outcome: &mlua::Result<T>) -> bool {
@@ -946,6 +938,7 @@ impl Script {
         lua.set_app_data(bake::BakeState {
             ml: self.host.ml_for(&cx.ctx),
             host_reads: host_reads.clone(),
+            source: cx.ctx.source_size,
         });
         vm.meter.stopped_by(Some(cx.cancel.clone()));
         let r = vm.metered(|| {
@@ -963,8 +956,9 @@ impl Script {
         vm.meter.stopped_by(None);
         lua.remove_app_data::<bake::BakeState>();
         lua.remove_app_data::<bake::Pixels>();
-        return_images_to_budget(lua);
-        r.map_err(|e| vm.describe(&e))
+        let returned = return_images_to_budget(lua);
+        r.and_then(|blobs| returned.map(|()| blobs))
+            .map_err(|e| vm.describe(&e))
     }
 }
 

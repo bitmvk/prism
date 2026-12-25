@@ -36,10 +36,6 @@ pub enum PackageError {
     Invalid(String),
     #[error("tool.toml: {age}: the package's format is {}, this app reads format {PACKAGE_FORMAT}", say_format(.found))]
     OtherFormat { found: Option<i64>, age: PackageAge },
-    #[error(
-        "tool.toml: `{PACKAGE_FORMAT_KEY}` must be an integer such as {PACKAGE_FORMAT}, not {found}"
-    )]
-    FormatNotAnInteger { found: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,41 +61,26 @@ fn say_format(found: &Option<i64>) -> String {
     )
 }
 
-fn refuse_other_package_formats(manifest: &str) -> Result<(), PackageError> {
-    let table: toml::Table = toml::from_str(manifest)?;
-    let stated = table.get(PACKAGE_FORMAT_KEY);
-    if let Some(value) = stated.filter(|v| !v.is_integer()) {
-        return Err(PackageError::FormatNotAnInteger {
-            found: value.to_string(),
-        });
+fn parsed_manifest(manifest: &str) -> Result<Manifest, PackageError> {
+    #[derive(Deserialize)]
+    struct StatedFormat {
+        package: Option<i64>,
     }
-    let found = stated.and_then(toml::Value::as_integer);
+    let read = toml::from_str::<Manifest>(manifest);
+    let found = match &read {
+        Ok(m) => Some(m.package),
+        Err(_) => toml::from_str::<StatedFormat>(manifest)?.package,
+    };
     match age_of_package_format(found) {
         Some(age) => Err(PackageError::OtherFormat { found, age }),
-        None => Ok(()),
-    }
-}
-
-fn parsed_manifest(manifest: &str) -> Result<Manifest, PackageError> {
-    match toml::from_str::<Manifest>(manifest) {
-        Ok(m) => match age_of_package_format(Some(i64::from(m.package))) {
-            Some(age) => Err(PackageError::OtherFormat {
-                found: Some(i64::from(m.package)),
-                age,
-            }),
-            None => Ok(m),
-        },
-        Err(unreadable) => {
-            refuse_other_package_formats(manifest)?;
-            Err(unreadable.into())
-        }
+        None => Ok(read?),
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    package: u32,
+    package: i64,
     id: String,
     version: u32,
     name: String,
@@ -951,6 +932,7 @@ impl ToolDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::ValidatedTool;
 
     const MANIFEST_BODY: &str = r#"
 id = "test.includes"
@@ -970,6 +952,9 @@ name = "out"
 wgsl = "main.wgsl"
 writes = { name = "out", format = "rgba32f" }
 "#;
+
+    const A_PASS_THAT_DRAWS_BLACK: &str =
+        "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(0.0); }\n";
 
     fn manifest() -> &'static str {
         static STATED: std::sync::LazyLock<String> =
@@ -1083,7 +1068,7 @@ writes = { name = "out", format = "rgba32f" }
                 .unwrap_err()
                 .to_string();
             assert!(
-                said.contains("must be an integer") && said.contains(&not_an_integer),
+                said.contains("invalid type") && said.contains(&not_an_integer),
                 "{said}"
             );
         }
@@ -1139,7 +1124,7 @@ writes = { name = "out", format = "rgba32f" }
             build(&[
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
-                ("main.wgsl", "fn main() {}\n"),
+                ("main.wgsl", A_PASS_THAT_DRAWS_BLACK),
             ])
         };
         assert_eq!(with("").unwrap().bake, None);
@@ -1156,10 +1141,10 @@ writes = { name = "out", format = "rgba32f" }
             "without a bake callback no mode applies"
         );
         assert!(
-            manual.check_hooks().is_err(),
+            ValidatedTool::new(manual).is_err(),
             "a declared mode needs a bake hook"
         );
-        assert!(with("").unwrap().check_hooks().is_ok());
+        ValidatedTool::new(with("").unwrap()).unwrap();
     }
 
     #[test]
@@ -1325,7 +1310,8 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             "{unbounded}"
         );
 
-        let needs = def.check_hooks().unwrap_err();
+        let refusal = |def: ToolDef| ValidatedTool::new(def).map(drop).unwrap_err().to_string();
+        let needs = refusal(def);
         assert!(
             needs.contains("needs `uncropped`, `cropping` and `framings`"),
             "{needs}"
@@ -1334,12 +1320,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         undeclared
             .callbacks
             .set_cropped(std::sync::Arc::new(|_, _, _| Ok(Default::default())));
-        assert!(
-            undeclared
-                .check_hooks()
-                .unwrap_err()
-                .contains("need `[kind.crop]`")
-        );
+        assert!(refusal(undeclared).contains("need `[kind.crop]`"));
     }
 
     #[test]
@@ -1369,10 +1350,11 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             build(&[
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
-                ("main.wgsl", "fn main() {}\n"),
+                ("main.wgsl", A_PASS_THAT_DRAWS_BLACK),
             ])
         };
         assert_eq!(with("").unwrap().pick, None);
+        let refusal = |def: ToolDef| ValidatedTool::new(def).map(drop).unwrap_err().to_string();
         let top = with("pick = \"amount\"").unwrap();
         assert_eq!(top.pick, Some(param_path!("amount").clone()));
         assert!(with("pick = \"band.hue\"").is_ok());
@@ -1385,21 +1367,13 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             let e = r.unwrap_err().to_string();
             assert!(e.contains(&format!("`pick` names `{bad}`")), "{e}");
         }
-        assert!(
-            top.check_hooks()
-                .unwrap_err()
-                .contains("`pick` in tool.toml")
-        );
+        assert!(refusal(top).contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
         hook.callbacks
             .set_pick(std::sync::Arc::new(|_, _, _, _, _| Ok(Default::default())));
-        assert!(
-            hook.check_hooks()
-                .unwrap_err()
-                .contains("`pick` in tool.luau")
-        );
+        assert!(refusal(hook.clone()).contains("`pick` in tool.luau"));
         hook.pick = Some(param_path!("amount").clone());
-        assert!(hook.check_hooks().is_ok());
+        ValidatedTool::new(hook).unwrap();
     }
 
     #[test]

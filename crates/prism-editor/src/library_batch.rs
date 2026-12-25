@@ -75,7 +75,7 @@ impl Copied {
         let mut left_out = LeftOut::default();
         let mut kept = rec.clone();
         kept.edit(registry, |kept| {
-            keep_only_photo_independent_entries(registry, kept, &mut left_out)
+            keep_only_photo_independent_entries(kept, &mut left_out)
         });
         if kept.stack().is_empty() {
             return None;
@@ -93,11 +93,9 @@ impl Copied {
 }
 
 pub(crate) fn keep_only_photo_independent_entries(
-    registry: &Registry,
     rec: &mut RecordEdit<'_>,
     left_out: &mut LeftOut,
 ) {
-    let holds_pixel_derived_blob = |i: &Instance| holds_pixel_derived_blob(registry, i);
     rec.retain(|e| match e {
         StackEntry::Tool(i) => {
             let left = holds_pixel_derived_blob(i);
@@ -118,11 +116,9 @@ pub(crate) fn keep_only_photo_independent_entries(
     });
 }
 
-fn holds_pixel_derived_blob(registry: &Registry, i: &Instance) -> bool {
+fn holds_pixel_derived_blob(i: &Instance) -> bool {
     let mut holds = false;
-    i.for_each_blob(registry, &mut |_, binding| {
-        holds |= binding != BlobBinding::Lut3d
-    });
+    i.for_each_blob(&mut |_, binding| holds |= binding == BlobBinding::Data);
     holds
 }
 

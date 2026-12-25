@@ -57,7 +57,7 @@ impl prism_tools::ai_mask::MaskRunner for NoModels {
     fn input_size(
         &self,
         _: &prism_core::host::ModelId,
-        _: prism_tools::ai_mask::Quality,
+        _: prism_core::host::MlQuality,
     ) -> Option<u32> {
         None
     }
@@ -65,7 +65,7 @@ impl prism_tools::ai_mask::MaskRunner for NoModels {
     fn run(
         &self,
         model: &prism_core::host::ModelId,
-        _: prism_tools::ai_mask::Quality,
+        _: prism_core::host::MlQuality,
         _: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
     ) -> Result<prism_tools::ai_mask::MlMask, String> {
@@ -97,7 +97,6 @@ fn follower_of_the_host() -> prism_core::tool::ToolDef {
                 ctx.host.generation() as f32,
             ))
         }));
-    def.check_hooks().unwrap();
     def
 }
 

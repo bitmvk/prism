@@ -1,7 +1,7 @@
 use prism_core::RenderScale;
 use prism_core::color::WorkingSpace;
 use prism_core::edit::{Mask, MaskLayer, SourceId, StackEntry};
-use prism_core::host::ModelId;
+use prism_core::host::{MlQuality, ModelId};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::registry::Registry;
 use prism_core::render::{Coverage, Render};
@@ -11,7 +11,7 @@ use prism_ml::{
     Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError,
     ModelStore, RunsOn, Target,
 };
-use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, SUBJECT};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -57,7 +57,7 @@ const OLDER_BUILDS_SIDECAR: &str = concat!(
     "}",
 );
 
-fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
+fn installed_file(s: &prism_ml::ModelStore, id: &'static str) -> prism_ml::ModelFile {
     s.get(&ModelId::new(id))
         .expect("the model is installed")
         .manifest
@@ -112,6 +112,61 @@ fn install_checks_the_sha256_and_remove_deletes() {
     );
     s.remove(&ModelId::new("test.brightness")).unwrap();
     assert!(s.installed().is_empty());
+}
+
+#[test]
+fn a_download_that_goes_past_its_listed_size_is_stopped_there() {
+    let s = store("oversized");
+    let read = std::cell::Cell::new(0);
+    struct Endless<'a>(&'a std::cell::Cell<u64>);
+    impl std::io::Read for Endless<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            const ENOUGH_TO_FAIL_THE_TEST: u64 = 64 << 20;
+            if self.0.get() > ENOUGH_TO_FAIL_THE_TEST {
+                return Ok(0);
+            }
+            self.0.set(self.0.get() + buf.len() as u64);
+            Ok(buf.len())
+        }
+    }
+    let listed = MODEL.len() as u64;
+    let r = s.install_from(
+        &manifest(r#"{"type":"stretch"}"#),
+        SHA,
+        &mut Endless(&read),
+        listed,
+        &|done, _| assert!(done <= listed, "{done} of {listed}"),
+        &AtomicBool::new(false),
+    );
+    assert!(
+        matches!(
+            r,
+            Err(InstallError::BeforeTheInstalledModelWasTouched(
+                MlError::LargerThanListed
+            ))
+        ),
+        "{r:?} after {} bytes",
+        read.get()
+    );
+    assert_eq!(
+        std::fs::read_dir(s.dir()).unwrap().count(),
+        0,
+        "no part file is left"
+    );
+}
+
+#[test]
+fn removing_everything_empties_the_store_and_leaves_it_ready_to_install_into() {
+    let s = store("remove-everything");
+    let m = manifest(r#"{"type":"stretch"}"#);
+    install(&s, &m, SHA).unwrap();
+    std::fs::write(s.dir().join("photo"), b"a test photo").unwrap();
+    s.remove_everything().unwrap();
+    assert!(s.installed().is_empty() && s.get(&m.id).is_none());
+    assert!(!s.dir().exists());
+    s.remove_everything().unwrap();
+    install(&s, &m, SHA).unwrap();
+    assert_eq!(s.installed().len(), 1);
 }
 
 #[test]
@@ -187,17 +242,17 @@ fn runs_the_model_at_the_quality_size() {
             .collect(),
     };
     assert_eq!(
-        s.input_size(&ModelId::new("test.brightness"), Quality::Fast),
+        s.input_size(&ModelId::new("test.brightness"), MlQuality::Fast),
         Some(32)
     );
     assert_eq!(
-        s.input_size(&ModelId::new("test.brightness"), Quality::Best),
+        s.input_size(&ModelId::new("test.brightness"), MlQuality::Best),
         Some(64)
     );
     let mask = s
         .run(
             &ModelId::new("test.brightness"),
-            Quality::Best,
+            MlQuality::Best,
             &image,
             &WorkingSpace::default(),
         )
@@ -222,7 +277,7 @@ fn runs_the_model_at_the_quality_size() {
     let mask = k
         .run_model(
             &ModelId::new("test.brightness"),
-            Quality::Balanced,
+            MlQuality::Balanced,
             CPU,
             &image,
             &WorkingSpace::default(),
@@ -236,7 +291,7 @@ fn runs_the_model_at_the_quality_size() {
     assert!(
         s.run(
             &ModelId::new("missing"),
-            Quality::Fast,
+            MlQuality::Fast,
             &image,
             &WorkingSpace::default()
         )
@@ -259,7 +314,7 @@ fn a_cancelled_run_answers_cancelled() {
     assert!(matches!(
         s.run_model(
             &ModelId::new("test.brightness"),
-            Quality::Fast,
+            MlQuality::Fast,
             CPU,
             &image,
             &ws
@@ -270,7 +325,7 @@ fn a_cancelled_run_answers_cancelled() {
     assert!(
         s.run_model(
             &ModelId::new("test.brightness"),
-            Quality::Fast,
+            MlQuality::Fast,
             CPU,
             &image,
             &ws
@@ -448,7 +503,7 @@ fn real_model() {
     for i in 0..2 {
         let t = std::time::Instant::now();
         let mask = s
-            .run_model(&m.id, Quality::Balanced, CPU, &img, &ws)
+            .run_model(&m.id, MlQuality::Balanced, CPU, &img, &ws)
             .unwrap();
         let mean = mask.values.iter().sum::<f32>() / mask.values.len() as f32;
         println!(
@@ -581,7 +636,7 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
             &e.manifest,
             &e.sha256,
             &mut src,
-            1,
+            MODEL.len() as u64,
             &|_, _| {},
             &AtomicBool::new(false),
         ))
@@ -641,6 +696,8 @@ fn the_bench_spec_skips_cases_it_cannot_read() {
         BenchSpec::parse(br#"{"version":1,"cases":[]}"#).is_err(),
         "the spec itself must still be whole"
     );
+    let newer = br#"{"version":2,"photo":{"url":"-","sha256":"-","bytes":7},"cases":[]}"#;
+    assert!(BenchSpec::parse(newer).is_err());
 }
 
 #[test]
@@ -745,7 +802,7 @@ fn a_model_runs_on_the_targets_it_is_given() {
     let ws = WorkingSpace::default();
     let e = (s.run_model(
         &ModelId::new("test.brightness"),
-        Quality::Fast,
+        MlQuality::Fast,
         &[],
         &image,
         &ws,
@@ -753,13 +810,23 @@ fn a_model_runs_on_the_targets_it_is_given() {
     .unwrap_err();
     assert!(e.to_string().contains("can't run Brightness"), "{e}");
     assert!(
-        s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
-            .is_ok()
+        s.run(
+            &ModelId::new("test.brightness"),
+            MlQuality::Fast,
+            &image,
+            &ws
+        )
+        .is_ok()
     );
     s.set_targets(installed_file(&s, "test.brightness"), Vec::new());
     assert!(
-        s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
-            .is_err()
+        s.run(
+            &ModelId::new("test.brightness"),
+            MlQuality::Fast,
+            &image,
+            &ws
+        )
+        .is_err()
     );
 }
 

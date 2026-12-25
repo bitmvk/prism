@@ -187,14 +187,9 @@ impl Curve {
             knots.insert(0, Pt::new(last.x - 1.0, last.y));
             knots.push(Pt::new(first.x + 1.0, first.y));
         }
-        let tangents = match knots.len() {
-            0 | 1 => Vec::new(),
-            _ => fritsch_carlson_tangents(&knots),
-        };
         CurveEvaluator {
             periodic,
-            knots,
-            tangents,
+            spline: Spline::monotone(knots),
         }
     }
 }
@@ -206,45 +201,61 @@ pub(crate) struct StraightCurve {
 }
 
 #[derive(Clone, Debug)]
-pub struct CurveEvaluator {
-    periodic: bool,
+pub(crate) struct Spline {
     knots: Vec<Pt>,
     tangents: Vec<f32>,
 }
 
+impl Spline {
+    pub(crate) fn new(knots: Vec<Pt>, tangents: Vec<f32>) -> Self {
+        assert_eq!(knots.len(), tangents.len(), "a tangent for every knot");
+        Self { knots, tangents }
+    }
+
+    pub(crate) fn monotone(knots: Vec<Pt>) -> Self {
+        let tangents = fritsch_carlson_tangents(&knots);
+        Self::new(knots, tangents)
+    }
+
+    pub(crate) fn eval(&self, x: f32) -> Option<f32> {
+        let (first, last) = (self.knots.first()?, self.knots.last()?);
+        Some(if self.knots.len() == 1 || x <= first.x {
+            first.y
+        } else if x >= last.x {
+            last.y
+        } else {
+            cubic_hermite_between_knots(&self.knots, &self.tangents, x)
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CurveEvaluator {
+    periodic: bool,
+    spline: Spline,
+}
+
 impl CurveEvaluator {
     pub fn eval(&self, x: f32) -> f32 {
-        let pts = &self.knots;
-        if pts.is_empty() {
-            return x;
-        }
-        let x = if self.periodic { x.rem_euclid(1.0) } else { x };
-        if pts.len() == 1 {
-            return pts[0].y;
-        }
-        if x <= pts[0].x {
-            return pts[0].y;
-        }
-        if x >= pts[pts.len() - 1].x {
-            return pts[pts.len() - 1].y;
-        }
-        cubic_hermite_between_knots(pts, &self.tangents, x)
+        let within = if self.periodic { x.rem_euclid(1.0) } else { x };
+        self.spline.eval(within).unwrap_or(x)
     }
 
     pub(crate) fn straight(&self) -> Option<StraightCurve> {
-        let Some(first) = self.knots.first() else {
+        let knots = &self.spline.knots;
+        let Some(first) = knots.first() else {
             return Some(StraightCurve {
                 offset: 0.0,
                 slope: 1.0,
             });
         };
-        if self.knots.iter().all(|knot| knot.y == first.y) {
+        if knots.iter().all(|knot| knot.y == first.y) {
             return Some(StraightCurve {
                 offset: first.y,
                 slope: 0.0,
             });
         }
-        match self.knots[..] {
+        match knots[..] {
             [start, end] if !self.periodic && start.x == 0.0 && end.x == 1.0 => {
                 Some(StraightCurve {
                     offset: start.y,
@@ -263,8 +274,11 @@ fn merge_seam_knots(pts: &mut Vec<Pt>) {
     }
 }
 
-pub(crate) fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
+fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
     let n = pts.len();
+    if n < 2 {
+        return vec![0.0; n];
+    }
     let d: Vec<f32> = (0..n - 1)
         .map(|i| (pts[i + 1].y - pts[i].y) / (pts[i + 1].x - pts[i].x).max(1e-6))
         .collect();
@@ -295,7 +309,7 @@ pub(crate) fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
     m
 }
 
-pub(crate) fn cubic_hermite_between_knots(pts: &[Pt], m: &[f32], x: f32) -> f32 {
+fn cubic_hermite_between_knots(pts: &[Pt], m: &[f32], x: f32) -> f32 {
     let n = pts.len();
     let knots_at_or_before_x = pts[1..].partition_point(|p| p.x <= x);
     let i = knots_at_or_before_x.min(n - 2);
@@ -1013,20 +1027,6 @@ impl ParamSchema {
         Ok(())
     }
 
-    pub fn for_each_blob<'a>(
-        &self,
-        params: &'a Params,
-        f: &mut impl FnMut(&'a BlobRef, BlobBinding),
-    ) {
-        for spec in &self.specs {
-            match params.at(&ParamPath::key(&spec.key)) {
-                Some(ParamValue::Blob(Some(r))) => f(r, BlobBinding::Data),
-                Some(ParamValue::Lut3d(Some(lut))) => f(&lut.samples, BlobBinding::Lut3d),
-                _ => {}
-            }
-        }
-    }
-
     pub fn all_default(&self, params: &Params) -> bool {
         self.specs.iter().all(|spec| {
             let default = &self.defaults.0[&spec.key];
@@ -1067,7 +1067,6 @@ impl ParamSchema {
 pub enum BlobBinding {
     Data,
     Lut3d,
-    UnregisteredTool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1154,14 +1153,18 @@ impl<'a> IntoIterator for &'a ParamSchema {
 }
 
 impl ParamValue {
-    pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
+    pub fn for_each_blob<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
         match self {
-            ParamValue::Blob(Some(r)) => f(r),
-            ParamValue::Lut3d(Some(lut)) => f(&lut.samples),
-            ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob_ref(f)),
-            ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob_ref(f)),
+            ParamValue::Blob(Some(r)) => f(r, BlobBinding::Data),
+            ParamValue::Lut3d(Some(lut)) => f(&lut.samples, BlobBinding::Lut3d),
+            ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob(f)),
+            ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob(f)),
             _ => {}
         }
+    }
+
+    pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
+        self.for_each_blob(&mut |r, _| f(r));
     }
 
     pub fn matches_default(&self, default: &ParamValue) -> bool {
@@ -1610,6 +1613,31 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_names_every_blob_it_holds_however_deep() {
+        let blob = |name: &str| BlobRef(name.into());
+        let lut = ParamValue::Lut3d(Some(Lut3d {
+            samples: blob("lut"),
+            domain: Default::default(),
+            input: crate::lut::LutSpace::Srgb,
+            output: crate::lut::LutSpace::Srgb,
+        }));
+        let nested = ParamValue::Struct(BTreeMap::from([
+            ("a".into(), ParamValue::Blob(Some(blob("data")))),
+            ("b".into(), ParamValue::List(vec![lut])),
+            ("c".into(), ParamValue::Blob(None)),
+        ]));
+        let mut found = Vec::new();
+        nested.for_each_blob(&mut |r, binding| found.push((r.clone(), binding)));
+        assert_eq!(
+            found,
+            [
+                (blob("data"), BlobBinding::Data),
+                (blob("lut"), BlobBinding::Lut3d)
+            ]
+        );
+    }
 
     fn stroke_schema() -> ParamSchema {
         let spec = |key: &str, kind| ParamSpec {

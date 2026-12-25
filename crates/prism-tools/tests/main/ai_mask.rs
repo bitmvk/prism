@@ -3,14 +3,12 @@ use common::*;
 use prism_core::RenderScale;
 use prism_core::color::WorkingSpace;
 use prism_core::edit::{EditRecord, InstanceId, StackEntry};
-use prism_core::host::{MlSetting, MlSettings};
+use prism_core::host::{MlQuality, MlSetting, MlSettings};
 use prism_core::render::{Coverage, Render};
 use prism_core::tool::Caller;
 use prism_core::tool::CpuImage;
 use prism_core::{Combine, Engine, ParamValue, RenderRequest, Size};
-use prism_tools::ai_mask::{
-    MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality, SUBJECT,
-};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, SUBJECT};
 use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
@@ -122,7 +120,7 @@ fn bake_runs_the_model_at_its_input_size_and_stores_a_u8_mask() {
         log,
         vec![(
             "test.threshold".to_string(),
-            Quality::Best,
+            MlQuality::Best,
             Size::new(MODEL_INPUT, 48)
         )]
     );
@@ -490,7 +488,7 @@ fn shift_edge_moves_a_hard_edge_outward_and_inward_by_its_distance() {
 struct Shrinking(Mutex<Vec<Size>>);
 
 impl MaskRunner for Shrinking {
-    fn input_size(&self, _: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: MlQuality) -> Option<u32> {
         Some(MODEL_INPUT)
     }
 
@@ -501,7 +499,7 @@ impl MaskRunner for Shrinking {
     fn run(
         &self,
         _: &prism_core::host::ModelId,
-        _: Quality,
+        _: MlQuality,
         image: &CpuImage,
         _: &WorkingSpace,
     ) -> Result<MlMask, String> {
@@ -603,7 +601,7 @@ impl WithMatting {
 }
 
 impl MaskRunner for WithMatting {
-    fn input_size(&self, _: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: MlQuality) -> Option<u32> {
         Some(self.input)
     }
 
@@ -614,7 +612,7 @@ impl MaskRunner for WithMatting {
     fn run(
         &self,
         _: &prism_core::host::ModelId,
-        _: Quality,
+        _: MlQuality,
         image: &CpuImage,
         _: &WorkingSpace,
     ) -> Result<MlMask, String> {
@@ -667,7 +665,7 @@ fn bake_matting(
     name: &str,
     runner: Arc<WithMatting>,
     second_pass: bool,
-    matting_model: Option<&str>,
+    matting_model: Option<&'static str>,
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
     let prism_core::engine::KeyedEngine {
@@ -740,6 +738,18 @@ fn matting_is_skipped_without_a_model_and_follows_two_passes() {
     assert_eq!(runs[0], Size::new(900, 600));
     assert_eq!(size, Size::new(900, 600));
     assert!(!runner.mattes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_photo_too_small_for_every_matting_file_is_baked_at_the_size_of_the_model() {
+    let runner = Arc::new(WithMatting::new(600, vec![("m1024", 1024)]));
+    let (size, _) = bake_matting("ai-matting-too-big", runner.clone(), false, None);
+    assert!(
+        runner.mattes.lock().unwrap().is_empty(),
+        "a 1024 px tile is taller than the 1200 × 800 photo"
+    );
+    assert_eq!(*runner.runs.lock().unwrap(), [Size::new(600, 400)]);
+    assert_eq!(size, Size::new(600, 400));
 }
 
 #[test]
@@ -850,9 +860,9 @@ fn quality_matches_the_manifest() {
     let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
     assert_option_enum_matches_manifest(
         kind,
-        Quality::ALL,
-        Quality::key,
-        Quality::MANIFEST_DEFAULT,
+        &MlQuality::ALL,
+        MlQuality::key,
+        prism_tools::ai_mask::DEFAULT_QUALITY,
         "quality",
     );
 }

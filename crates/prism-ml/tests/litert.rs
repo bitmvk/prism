@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
+fn installed_file(s: &prism_ml::ModelStore, id: &'static str) -> prism_ml::ModelFile {
     s.get(&ModelId::new(id))
         .expect("the model is installed")
         .manifest
@@ -72,7 +72,8 @@ fn a_wrong_size_input_is_refused() {
 
 #[test]
 fn the_store_runs_a_tflite_model() {
-    use prism_tools::ai_mask::{MaskRunner, Quality};
+    use prism_core::host::MlQuality;
+    use prism_tools::ai_mask::MaskRunner;
     if !have_litert() {
         return;
     }
@@ -118,7 +119,7 @@ fn the_store_runs_a_tflite_model() {
         let mask = s
             .run(
                 &ModelId::new("test.brightness"),
-                Quality::Best,
+                MlQuality::Best,
                 &image,
                 &WorkingSpace::default(),
             )
@@ -160,7 +161,14 @@ fn the_performance_test_times_and_compares() {
         let mut src = bytes;
         let e = &c.entry;
         store
-            .install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &none)
+            .install_from(
+                &e.manifest,
+                &e.sha256,
+                &mut src,
+                bytes.len() as u64,
+                &|_, _| {},
+                &none,
+            )
             .unwrap();
     }
     let img = image::RgbImage::from_fn(80, 60, |x, _| {
@@ -215,7 +223,7 @@ fn real_bench() {
                 &spec_case.manifest,
                 &sha,
                 &mut src,
-                1,
+                bytes.len() as u64,
                 &|_, _| {},
                 &AtomicBool::new(false),
             )
@@ -242,8 +250,8 @@ fn real_bench() {
 fn real_tflite_model() {
     use prism_core::color::{Primaries, WorkingSpace};
     use prism_core::geom::Size;
+    use prism_core::host::MlQuality;
     use prism_core::tool::CpuImage;
-    use prism_tools::ai_mask::Quality;
     assert!(have_litert());
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
     let m: prism_ml::Manifest =
@@ -286,7 +294,7 @@ fn real_tflite_model() {
         let t = std::time::Instant::now();
         let targets = [Accelerator::Gpu, Accelerator::Cpu];
         let mask = s
-            .run_model(&m.id, Quality::Best, &targets, &img, &ws)
+            .run_model(&m.id, MlQuality::Best, &targets, &img, &ws)
             .unwrap();
         let took = t.elapsed();
         assert_eq!(mask.values.len(), reference.len(), "{:?}", mask.size);
@@ -482,7 +490,7 @@ fn the_performance_test_runs_matting_cases() {
             &e.manifest,
             &e.sha256,
             &mut src,
-            1,
+            bytes.len() as u64,
             &|_, _| {},
             &AtomicBool::new(false),
         ))

@@ -531,7 +531,7 @@ fn metadata_corrections_skip_the_probe_develop() {
 
 #[test]
 fn user_lens_profiles_replace_the_estimate_after_set() {
-    use prism_tools::lensfun::{Db, set_lens_profiles};
+    use prism_tools::lensfun::{IndexedDb, set_lens_profiles};
     let prism_core::engine::KeyedEngine {
         engine: eng,
         host_data: key,
@@ -573,7 +573,11 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
         </lensdatabase>"#,
         K[0], K[1], K[2]
     );
-    set_lens_profiles(&eng, &key, vec![Db::from_xml(&xml).unwrap()]);
+    set_lens_profiles(
+        &eng,
+        &key,
+        vec![std::sync::Arc::new(IndexedDb::from_xml(&xml).unwrap())],
+    );
     assert_eq!(
         eng.frame_probe_value(&rec, inst).unwrap(),
         None,

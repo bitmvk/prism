@@ -7,9 +7,10 @@ use crate::masks::tests::{Rt, settled};
 use crate::{Change, InFlight, Progress};
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
+use prism_core::host::MlQuality;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
 use prism_core::tool::{BakeCtx, BlobData, Recorded};
-use prism_tools::ai_mask::{MaskModels, MaskRunner, MlMask, Quality as ModelQuality};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, MlMask};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -67,7 +68,6 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
             prism_core::tool::Recorded::new(blobs, reads, Default::default())
         })
     }));
-    def.check_hooks().unwrap();
     (def, fx)
 }
 
@@ -508,7 +508,7 @@ fn only_params_the_bake_read_make_it_stale() {
 struct Threshold;
 
 impl MaskRunner for Threshold {
-    fn input_size(&self, model: &prism_core::host::ModelId, _: ModelQuality) -> Option<u32> {
+    fn input_size(&self, model: &prism_core::host::ModelId, _: MlQuality) -> Option<u32> {
         (model.as_str() == "test.threshold").then_some(64)
     }
 
@@ -519,7 +519,7 @@ impl MaskRunner for Threshold {
     fn run(
         &self,
         _: &prism_core::host::ModelId,
-        _: ModelQuality,
+        _: MlQuality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
     ) -> Result<MlMask, String> {
@@ -536,7 +536,7 @@ impl MaskRunner for Threshold {
 struct NoModels;
 
 impl MaskRunner for NoModels {
-    fn input_size(&self, _: &prism_core::host::ModelId, _: ModelQuality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: MlQuality) -> Option<u32> {
         None
     }
 
@@ -547,7 +547,7 @@ impl MaskRunner for NoModels {
     fn run(
         &self,
         model: &prism_core::host::ModelId,
-        _: ModelQuality,
+        _: MlQuality,
         _: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
     ) -> Result<MlMask, String> {
@@ -845,7 +845,7 @@ fn a_bake_in_flight_lands_on_the_open_photo_when_another_photo_fails_to_open() {
 
 #[test]
 fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
-    let mask = |two_pass, matting: Option<&str>| BakeTiming::Mask {
+    let mask = |two_pass, matting: Option<&'static str>| BakeTiming::Mask {
         model: "isnet-general".into(),
         two_pass,
         matting: matting.map(Into::into),
@@ -896,7 +896,7 @@ fn a_model_store_with_a_session_kept(name: &str) -> Arc<prism_ml::ModelStore> {
     store
         .run_model(
             &manifest.id,
-            ModelQuality::Balanced,
+            MlQuality::Balanced,
             &[prism_ml::Accelerator::Cpu],
             &image,
             &Default::default(),

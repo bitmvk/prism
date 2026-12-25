@@ -617,10 +617,6 @@ impl HostValuesRead {
         self.settings.keys().copied()
     }
 
-    pub fn ml_runs(&self) -> &[MlRun] {
-        &self.ml_runs
-    }
-
     pub fn is_empty(&self) -> bool {
         self.settings.is_empty() && self.ml_runs.is_empty()
     }
@@ -1823,48 +1819,6 @@ impl ToolDef {
     pub fn bake_mode(&self) -> Option<BakeMode> {
         self.callbacks.bake()?;
         Some(self.bake.unwrap_or_default())
-    }
-
-    pub fn check_hooks(&self) -> Result<(), String> {
-        let needs =
-            |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
-        if !self.callbacks.defines(Hook::Bake) && self.bake.is_some() {
-            return Err(needs("bake", "bake"));
-        }
-        match (&self.pick, self.callbacks.defines(Hook::Pick)) {
-            (Some(_), false) => return Err(needs("pick", "pick")),
-            (None, true) => {
-                return Err(
-                    "`pick` in tool.luau needs `pick = \"<param path>\"` in tool.toml".into(),
-                );
-            }
-            _ => {}
-        }
-        let crop_hooks_defined = CropControls::HOOKS
-            .iter()
-            .filter(|h| self.callbacks.defines(**h))
-            .count();
-        match (self.crop_controls(), crop_hooks_defined) {
-            (Some(_), n) if n < CropControls::HOOKS.len() => {
-                return Err("`[kind.crop]` in tool.toml needs `uncropped`, `cropping` and `framings` in tool.luau".into());
-            }
-            (None, n) if n > 0 || self.callbacks.defines(Hook::Cropped) => {
-                return Err("`uncropped`, `cropping`, `cropped` and `framings` in tool.luau need `[kind.crop]` in tool.toml".into());
-            }
-            _ => {}
-        }
-        let fill_declared = self.crop_controls().is_some_and(|c| c.fill.is_some());
-        match (fill_declared, self.callbacks.defines(Hook::FillBlocked)) {
-            (true, false) => return Err(needs("kind.crop.fill", "fill_blocked")),
-            (false, true) => {
-                return Err(
-                    "`fill_blocked` in tool.luau needs `fill = \"<bool param>\"` in `[kind.crop]`"
-                        .into(),
-                );
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     pub fn map_to_output(

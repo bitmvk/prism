@@ -6,14 +6,12 @@ use crate::manifest::{
 };
 use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
-use prism_core::files::{Durability, write_whole_file_or_none};
+use prism_core::files::{Durability, remove_dir_if_there, write_whole_file_or_none};
 use prism_core::geom::Size;
-use prism_core::host::ModelId;
+use prism_core::host::{MlQuality, ModelId};
 use prism_core::poison;
 use prism_core::tool::CpuImage;
-use prism_tools::ai_mask::{
-    InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality,
-};
+use prism_tools::ai_mask::{InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask};
 use prism_tools::sha256::RunningSha256;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -237,6 +235,17 @@ impl ModelStore {
         self.close_outside_the_locks(forgotten);
     }
 
+    pub fn remove_everything(&self) -> Result<()> {
+        let mut installed = poison::write(&self.installed);
+        let removed = remove_dir_if_there(&self.dir);
+        *installed = read_what_is_installed(&self.dir);
+        let forgotten = self.forget_what_was_known_where(|_| true);
+        drop(installed);
+        self.close_outside_the_locks(forgotten);
+        poison::lock(&self.targets).clear();
+        Ok(removed?)
+    }
+
     fn close_outside_the_locks(&self, sessions: Vec<Session>) {
         #[cfg(test)]
         if !sessions.is_empty() {
@@ -263,17 +272,16 @@ impl ModelStore {
         installed.retain(|i| i.manifest.id != *id);
         installed.extend(read_the_model_folder(&folder, id));
         installed.sort_by(by_name);
-        let forgotten = self.forget_what_was_known_of(id);
+        let forgotten = self.forget_what_was_known_where(|model| model == id);
         drop(installed);
         self.close_outside_the_locks(forgotten);
         changed
     }
 
     #[must_use = "the forgotten sessions are closed outside the locks"]
-    fn forget_what_was_known_of(&self, id: &ModelId) -> Vec<Session> {
-        let forgotten = poison::lock(&self.sessions).forget_where(|kept| kept == id);
-        poison::lock(&self.unsupported).retain(|(model, _), _| model != id);
-        forgotten
+    fn forget_what_was_known_where(&self, changed: impl Fn(&ModelId) -> bool) -> Vec<Session> {
+        poison::lock(&self.unsupported).retain(|(model, _), _| !changed(model));
+        poison::lock(&self.sessions).forget_where(changed)
     }
 
     pub fn install(
@@ -285,17 +293,11 @@ impl ModelStore {
         let untouched = InstallError::BeforeTheInstalledModelWasTouched;
         entry.manifest.validate().map_err(untouched)?;
         let mut resp = crate::http::get(&entry.url).map_err(untouched)?;
-        let total = resp
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok()?.parse().ok())
-            .unwrap_or(entry.bytes);
-        let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
         self.install_from(
             &entry.manifest,
             &entry.sha256,
-            &mut reader,
-            total,
+            &mut resp.body_mut().as_reader(),
+            entry.bytes,
             progress,
             cancel,
         )
@@ -306,12 +308,12 @@ impl ModelStore {
         manifest: &Manifest,
         sha256: &str,
         src: &mut dyn Read,
-        total: u64,
+        bytes: u64,
         progress: Progress,
         cancel: &AtomicBool,
     ) -> std::result::Result<(), InstallError> {
         let complete = self
-            .build_the_new_model_folder(manifest, sha256, src, total, progress, cancel)
+            .build_the_new_model_folder(manifest, sha256, src, bytes, progress, cancel)
             .map_err(InstallError::BeforeTheInstalledModelWasTouched)?;
         self.change_the_installed_model(&manifest.id, |folder| {
             let _ = std::fs::remove_dir_all(folder);
@@ -327,15 +329,22 @@ impl ModelStore {
         manifest: &Manifest,
         sha256: &str,
         src: &mut dyn Read,
-        total: u64,
+        bytes: u64,
         progress: Progress,
         cancel: &AtomicBool,
     ) -> Result<PathBuf> {
         manifest.validate()?;
         std::fs::create_dir_all(&self.dir)?;
-        check_space(&self.dir, total)?;
+        check_space(&self.dir, bytes)?;
         let part = download_part_of(&self.dir, manifest.id.as_str());
-        download_to_part(&part, src, sha256, &|done| progress(done, total), cancel)?;
+        download_to_part(
+            &part,
+            src,
+            bytes,
+            sha256,
+            &|done| progress(done, bytes),
+            cancel,
+        )?;
         let complete = self.unfinished_folder(&manifest.id);
         let built = Self::build_model_folder(&complete, &part, manifest);
         let _ = std::fs::remove_file(&part);
@@ -357,13 +366,9 @@ impl ModelStore {
     }
 
     pub fn remove(&self, id: &ModelId) -> Result<()> {
-        let removed =
-            self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            });
+        let removed = self.change_the_installed_model(id, remove_dir_if_there);
         poison::lock(&self.targets).retain(|file, _| file.id != *id);
-        removed
+        Ok(removed?)
     }
 
     pub(crate) fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
@@ -412,7 +417,7 @@ impl ModelStore {
     pub fn run_model(
         &self,
         id: &ModelId,
-        quality: Quality,
+        quality: MlQuality,
         targets: &[Accelerator],
         image: &CpuImage,
         working: &WorkingSpace,
@@ -846,14 +851,14 @@ pub fn mask_models_in(installed: &[Installed]) -> InstalledModels {
 }
 
 impl MaskRunner for ModelStore {
-    fn input_size(&self, model: &ModelId, quality: Quality) -> Option<u32> {
+    fn input_size(&self, model: &ModelId, quality: MlQuality) -> Option<u32> {
         Some(self.get(model)?.manifest.size_for(quality))
     }
 
     fn run(
         &self,
         model: &ModelId,
-        quality: Quality,
+        quality: MlQuality,
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> std::result::Result<MlMask, String> {
@@ -933,6 +938,7 @@ pub(crate) fn download_part_of(dir: &Path, name: &str) -> PathBuf {
 pub(crate) fn download_to_part(
     part: &Path,
     src: &mut dyn Read,
+    bytes: u64,
     sha256: &str,
     progress: &dyn Fn(u64),
     cancel: &AtomicBool,
@@ -951,9 +957,12 @@ pub(crate) fn download_to_part(
             if n == 0 {
                 break;
             }
+            done += n as u64;
+            if done > bytes {
+                return Err(MlError::LargerThanListed);
+            }
             hash.add(&buf[..n]);
             file.write_all(&buf[..n])?;
-            done += n as u64;
             progress(done);
         }
         match hash.in_lowercase_hex().eq_ignore_ascii_case(sha256) {
@@ -967,7 +976,7 @@ pub fn cancel_now(flag: &AtomicBool) {
     flag.store(true, Ordering::SeqCst);
 }
 
-pub fn is_cancelled(flag: &AtomicBool) -> bool {
+pub(crate) fn is_cancelled(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
 }
 
@@ -977,7 +986,8 @@ fn read_what_is_installed(dir: &Path) -> Vec<Installed> {
     };
     let mut installed: Vec<Installed> = (entries.filter_map(|e| e.ok()))
         .filter_map(|e| {
-            read_the_model_folder(&e.path(), &ModelId::new(e.file_name().to_string_lossy()))
+            let id = ModelId::try_from(e.file_name().into_string().ok()?).ok()?;
+            read_the_model_folder(&e.path(), &id)
         })
         .collect();
     installed.sort_by(by_name);
@@ -1086,7 +1096,7 @@ mod tests {
         for _ in 0..TILES_OF_A_MATTING_BAKE {
             let _ = MaskRunner::matting_models(&store);
             let _ = MaskRunner::subject_models(&store);
-            let _ = MaskRunner::input_size(&store, &id, Quality::Balanced);
+            let _ = MaskRunner::input_size(&store, &id, MlQuality::Balanced);
             let _ = MaskRunner::run_matting(&store, &id, &tile, &WorkingSpace::default(), &dist);
         }
         assert_eq!(
@@ -1159,7 +1169,7 @@ mod tests {
                 store
                     .run_model(
                         id,
-                        Quality::Balanced,
+                        MlQuality::Balanced,
                         &[Cpu],
                         &image,
                         &WorkingSpace::default(),

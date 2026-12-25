@@ -142,10 +142,6 @@ const POLLED: &[Polled] = &[
         owes: WAITS_ONLY_FOR_THE_USER,
     },
     Polled {
-        poll: |s, _| crate::lifecycle::trim_once_memory_ran_low(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
         poll: |s, p| value_entry::open_a_single_tap_whose_window_passed(s, p.clock),
         owes: |s| {
             s.matrix_taps

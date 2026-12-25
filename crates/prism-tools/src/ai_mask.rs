@@ -6,40 +6,19 @@ pub use prism_core::host::MlMask;
 use prism_core::host::{
     MattingChoice, Ml, MlChoice, MlKind, MlQuality, MlRequest, MlSettings, ModelId,
 };
+use prism_core::params::OptionKey;
 use prism_core::tool::CpuImage;
 use std::sync::Arc;
 
 pub const SUBJECT: &str = "bitmvk.mask.subject";
 
-option_enum!(pub enum Quality default Balanced {
-    Fast = "fast",
-    Balanced = "balanced",
-    Best = "best",
-});
-
-impl Quality {
-    pub fn of(p: &Params) -> Self {
-        Self::chosen_at(p, param_path!("quality")).unwrap_or(Self::MANIFEST_DEFAULT)
-    }
-}
-
-impl From<MlQuality> for Quality {
-    fn from(q: MlQuality) -> Self {
-        match q {
-            MlQuality::Fast => Quality::Fast,
-            MlQuality::Balanced => Quality::Balanced,
-            MlQuality::Best => Quality::Best,
-        }
-    }
-}
-
 pub trait MaskRunner: Send + Sync {
-    fn input_size(&self, model: &ModelId, quality: Quality) -> Option<u32>;
+    fn input_size(&self, model: &ModelId, quality: MlQuality) -> Option<u32>;
 
     fn run(
         &self,
         model: &ModelId,
-        quality: Quality,
+        quality: MlQuality,
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> Result<MlMask, String>;
@@ -188,9 +167,7 @@ impl Ml for MaskModels {
     ) -> Result<MlMask, String> {
         let model = &chosen.model;
         let run = |image: &CpuImage| -> Result<MlMask, String> {
-            let mask = self
-                .runner
-                .run(model, request.quality.into(), image, working)?;
+            let mask = self.runner.run(model, request.quality, image, working)?;
             let n = mask.size.w as usize * mask.size.h as usize;
             if mask.values.len() != n || n == 0 {
                 return Err(format!(
@@ -217,21 +194,34 @@ impl Ml for MaskModels {
         }
     }
 
-    fn input_size(&self, request: &MlRequest) -> Option<u32> {
+    fn input_size(&self, request: &MlRequest, source: Size) -> Option<u32> {
         let model = self.subject_model(request.model.as_ref()).ok()?;
-        let size = self.runner.input_size(&model, request.quality.into())?;
+        let size = self.runner.input_size(&model, request.quality)?;
         let coarse = if request.second_pass {
             size * TWO_PASS_INPUT
         } else {
             size
         };
-        let matting_runs = request.matting.is_some() && !self.installed.matting.is_empty();
+        let enough_for_matting = coarse.max(size * MATTING_INPUT);
+        let matting_runs = request.matting.as_ref().is_some_and(|stage| {
+            let input = shrunk_to_long_edge(source, enough_for_matting);
+            matting_for(&self.installed.matting, stage.preferred.as_ref(), input).is_some()
+        });
         Some(if matting_runs {
-            coarse.max(size * MATTING_INPUT)
+            enough_for_matting
         } else {
             coarse
         })
     }
+}
+
+fn shrunk_to_long_edge(size: Size, wanted: u32) -> Size {
+    let long = size.long_edge();
+    if long <= wanted {
+        return size;
+    }
+    let shrunk = |edge: u32| (u64::from(edge) * u64::from(wanted) / u64::from(long)) as u32;
+    Size::new(shrunk(size.w), shrunk(size.h))
 }
 
 const TWO_PASS_INPUT: u32 = 3;
@@ -247,9 +237,17 @@ pub fn model_param(model: Option<&ModelId>) -> prism_core::ParamValue {
 
 pub fn model_of(p: &Params) -> Option<ModelId> {
     match p.at(param_path!("model")) {
-        Some(prism_core::ParamValue::Text(t)) if !t.is_empty() => Some(ModelId::new(t.as_str())),
+        Some(prism_core::ParamValue::Text(id)) => ModelId::try_from(id.clone()).ok(),
         _ => None,
     }
+}
+
+pub const DEFAULT_QUALITY: MlQuality = MlQuality::Balanced;
+
+pub fn quality_of(p: &Params) -> MlQuality {
+    p.at_as::<OptionKey>(param_path!("quality"))
+        .and_then(|chosen| MlQuality::from_key(chosen.as_str()))
+        .unwrap_or(DEFAULT_QUALITY)
 }
 
 fn two_pass(

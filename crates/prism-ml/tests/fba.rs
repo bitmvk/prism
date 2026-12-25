@@ -3,7 +3,7 @@ use prism_core::geom::Size;
 use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest, ModelId};
 use prism_core::tool::CpuImage;
 use prism_ml::{Manifest, ModelStore};
-use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask};
 use prism_tools::matting;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,7 +97,7 @@ fn manifest(tile: u32, file: &str) -> Manifest {
     let mut m: Manifest = serde_json::from_value::<prism_ml::CatalogEntry>(m.clone())
         .unwrap()
         .manifest;
-    m.id = ModelId::new(format!("test.{file}"));
+    m.id = ModelId::try_from(format!("test.{file}")).unwrap();
     m
 }
 
@@ -109,14 +109,14 @@ struct Matting {
 }
 
 impl MaskRunner for Matting {
-    fn input_size(&self, _: &ModelId, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &ModelId, _: MlQuality) -> Option<u32> {
         None
     }
 
     fn run(
         &self,
         _: &ModelId,
-        _: Quality,
+        _: MlQuality,
         _: &CpuImage,
         _: &WorkingSpace,
     ) -> Result<MlMask, String> {
@@ -332,7 +332,7 @@ fn real_matting_bench() {
             &e.manifest,
             &e.sha256,
             &mut src,
-            1,
+            bytes.len() as u64,
             &|_, _| {},
             &AtomicBool::new(false),
         ))

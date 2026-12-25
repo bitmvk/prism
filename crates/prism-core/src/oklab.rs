@@ -1,5 +1,6 @@
 use crate::color::{Primaries, TransferFn};
 use crate::geom::Mat3;
+use std::sync::LazyLock;
 
 const XYZ_TO_OKLAB_LMS: Mat3 = Mat3([
     [0.8189330101, 0.3618667424, -0.1288597137],
@@ -18,6 +19,8 @@ const OKLAB_TO_COMPRESSED_LMS: Mat3 = Mat3([
     [1.0, -0.1055613458, -0.0638541728],
     [1.0, -0.0894841775, -1.2914855480],
 ]);
+
+static REC709_LMS: LazyLock<OklabLms> = LazyLock::new(|| OklabLms::of(&Primaries::REC709));
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OklabLms {
@@ -87,7 +90,7 @@ pub(crate) fn oklab_tint_of_wheel(hue_degrees: f32, saturation: f32) -> [f32; 2]
     }
     let light = saturated_srgb_at_wheel_hue_f64(f64::from(hue_degrees))
         .map(|encoded| TransferFn::Srgb.decode(encoded));
-    let [_, a, b] = OklabLms::of(&Primaries::REC709).oklab_of(light);
+    let [_, a, b] = REC709_LMS.oklab_of(light);
     let scale = f64::from(saturation) / a.hypot(b);
     [(a * scale) as f32, (b * scale) as f32]
 }

@@ -76,9 +76,10 @@ pub struct Timing {
 
 const TIMED_RUNS_AFTER_THE_FIRST: usize = 3;
 const MAX_SPEC_BYTES: u64 = 1 << 20;
-const MAX_EXTRA_FILE_BYTES: u64 = 64 << 20;
 
 impl BenchSpec {
+    pub const VERSION: u32 = 1;
+
     pub fn parse(json: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Raw {
@@ -90,6 +91,13 @@ impl BenchSpec {
         }
         let raw: Raw =
             serde_json::from_slice(json).map_err(|e| MlError::Manifest(e.to_string()))?;
+        if raw.version != Self::VERSION {
+            return Err(MlError::Manifest(format!(
+                "performance test version {} (this app reads {})",
+                raw.version,
+                Self::VERSION
+            )));
+        }
         Ok(Self {
             version: raw.version,
             photo: raw.photo,
@@ -161,16 +169,12 @@ impl BenchSpec {
                 continue;
             }
             let mut resp = crate::http::get(&file.url)?;
-            let mut body = resp
-                .body_mut()
-                .with_config()
-                .limit(MAX_EXTRA_FILE_BYTES)
-                .reader();
             let base = done;
             let part = crate::store::download_part_of(store.dir(), name);
             crate::store::download_to_part(
                 &part,
-                &mut body,
+                &mut resp.body_mut().as_reader(),
+                file.bytes,
                 &file.sha256,
                 &|d| progress(base + d, total),
                 cancel,
@@ -401,7 +405,7 @@ fn run_case(
     srgb: &[[f32; 3]],
     size: Size,
 ) -> Result<(Timing, Vec<f32>)> {
-    let edge = m.size_for(prism_tools::ai_mask::Quality::Best);
+    let edge = m.size_for(prism_core::host::MlQuality::Best);
     let to = image::input_size(&m.input, size, edge);
     let data = image::srgb_tensor(srgb, size, &m.input, to);
     let t = Instant::now();

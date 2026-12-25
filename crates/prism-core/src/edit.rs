@@ -14,6 +14,7 @@ mod walk;
 pub use blobs::{BlobContent, Blobs};
 pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
 pub use snapshots::{Snapshot, SnapshotId, UnixSeconds};
+use walk::walk_raw_then_stack;
 pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, index_of_entry, walk_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,6 +37,10 @@ pub enum IdError {
     Duplicate(InstanceId),
     #[error("instance id {} is not below the record's next id {next_id}", id.number())]
     NotBelowNext { id: InstanceId, next_id: u64 },
+    #[error("snapshot id {} is used twice", .0.number())]
+    DuplicateSnapshot(SnapshotId),
+    #[error("snapshot id {} is not below the record's next id {next_id}", id.number())]
+    SnapshotNotBelowNext { id: SnapshotId, next_id: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -343,16 +348,8 @@ impl Instance {
             && def.reports_identity(crate::tool::Caller::Plan, &self.0.params)?)
     }
 
-    pub fn for_each_blob<'a>(
-        &'a self,
-        registry: &Registry,
-        f: &mut impl FnMut(&'a BlobRef, BlobBinding),
-    ) {
-        match registry.tool(&self.0.tool) {
-            Some(def) => def.params.for_each_blob(&self.0.params, f),
-            None => (self.0.params.values())
-                .for_each(|v| v.for_each_blob_ref(&mut |r| f(r, BlobBinding::UnregisteredTool))),
-        }
+    pub fn for_each_blob<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
+        self.0.params.values().for_each(|v| v.for_each_blob(f));
     }
 }
 
@@ -843,7 +840,7 @@ impl EditRecord {
             ControlFlow::<()>::Continue(())
         });
         for snapshot in &self.snapshots {
-            walk_entries(snapshot.stack(), |n, _| {
+            walk_raw_then_stack(snapshot.raw(), snapshot.stack(), |n, _| {
                 collect_blob_refs(n, &mut used);
                 ControlFlow::<()>::Continue(())
             });
@@ -860,21 +857,7 @@ impl EditRecord {
     }
 
     pub fn check_ids(&self) -> Result<(), IdError> {
-        let mut seen = std::collections::HashSet::new();
-        let bad = self.walk(|n, _| {
-            let id = n.id();
-            if id.0 >= self.next_id {
-                ControlFlow::Break(IdError::NotBelowNext {
-                    id,
-                    next_id: self.next_id,
-                })
-            } else if !seen.insert(id) {
-                ControlFlow::Break(IdError::Duplicate(id))
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        bad.map_or(Ok(()), Err)
+        check_instance_ids(self.raw.as_ref(), &self.stack, self.next_id)
     }
 
     fn write_baked(
@@ -1126,13 +1109,28 @@ impl RecordEdit<'_> {
     }
 }
 
+fn check_instance_ids(
+    raw: Option<&RawBlock>,
+    stack: &[StackEntry],
+    next_id: u64,
+) -> Result<(), IdError> {
+    let mut seen = std::collections::HashSet::new();
+    let bad = walk_raw_then_stack(raw, stack, |n, _| {
+        let id = n.id();
+        if id.0 >= next_id {
+            ControlFlow::Break(IdError::NotBelowNext { id, next_id })
+        } else if !seen.insert(id) {
+            ControlFlow::Break(IdError::Duplicate(id))
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    bad.map_or(Ok(()), Err)
+}
+
 fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
-    for v in node
-        .instance()
-        .into_iter()
-        .flat_map(|i| i.params().values())
-    {
-        v.for_each_blob_ref(&mut |r| {
+    if let Some(instance) = node.instance() {
+        instance.for_each_blob(&mut |r, _| {
             used.insert(r);
         });
     }
@@ -1249,6 +1247,30 @@ wgsl = "main.wgsl"
         json["snapshots"][0]["stack"][0]["Tool"]["id"] = 900.into();
         let opened = SavedRecord::from_value(json).into_current(&no_tools());
         assert!(opened.is_err());
+    }
+
+    #[test]
+    fn a_saved_snapshot_has_an_id_of_its_own_that_the_record_gave() {
+        let (mut rec, _) = record_with_a_tool();
+        let [first, second] = rec.edit(&no_tools(), |rec| {
+            ["Snapshot 1", "Snapshot 2"].map(|name| rec.take_snapshot(name.into(), UnixSeconds(0)))
+        });
+        let saved = serde_json::to_value(&rec).unwrap();
+        let opened_with_the_second_named = |id: u64| {
+            let mut json = saved.clone();
+            json["snapshots"][1]["id"] = id.into();
+            SavedRecord::from_value(json).into_current(&no_tools())
+        };
+        assert!(opened_with_the_second_named(second.number()).is_ok());
+        assert!(matches!(
+            opened_with_the_second_named(first.number()),
+            Err(RecordError::Ids(IdError::DuplicateSnapshot(id))) if id == first
+        ));
+        let next = rec.next_id;
+        assert!(matches!(
+            opened_with_the_second_named(next),
+            Err(RecordError::Ids(IdError::SnapshotNotBelowNext { next_id, .. })) if next_id == next
+        ));
     }
 
     #[test]
@@ -1398,7 +1420,7 @@ wgsl = "main.wgsl"
             Err("this host only has settings".into())
         }
 
-        fn input_size(&self, _: &MlRequest) -> Option<u32> {
+        fn input_size(&self, _: &MlRequest, _: crate::geom::Size) -> Option<u32> {
             None
         }
     }

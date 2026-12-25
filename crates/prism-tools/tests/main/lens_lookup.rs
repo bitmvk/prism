@@ -2,6 +2,7 @@ use crate::common;
 use common::*;
 use prism_core::io::LensInfo;
 use prism_tools::lensfun;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn per_call(n: u32, mut f: impl FnMut()) -> Duration {
@@ -57,7 +58,8 @@ fn lens_lookup_timings() {
         });
         println!("profile, {name}: {t:?}/call");
     }
-    let user = [lensfun::IndexedDb::of(lensfun::db().clone())];
+    let as_large_as_the_database = Arc::new(lensfun::IndexedDb::of(lensfun::db().clone()));
+    let user = [as_large_as_the_database.clone()];
     for (name, info) in queries() {
         let t = per_call(50, || {
             drop(std::hint::black_box(lensfun::profile(&info, &user)))
@@ -74,13 +76,7 @@ fn lens_lookup_timings() {
         host_data: key,
     } = keyed_engine();
     let t = per_call(20, || {
-        lensfun::set_lens_profiles(
-            &eng,
-            &key,
-            vec![lensfun::db().clone(), lensfun::db().clone()],
-        )
+        lensfun::set_lens_profiles(&eng, &key, vec![as_large_as_the_database.clone(); 2])
     });
-    println!(
-        "set_lens_profiles, two user files as large as the database (cloned for the call): {t:?}/call"
-    );
+    println!("set_lens_profiles, two user files as large as the database: {t:?}/call");
 }

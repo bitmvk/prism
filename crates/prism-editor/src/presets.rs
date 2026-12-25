@@ -172,7 +172,7 @@ fn what_a_preset_keeps(registry: &Registry, rec: &EditRecord) -> (EditRecord, Le
             }
             StackEntry::Masked(_) => true,
         });
-        keep_only_photo_independent_entries(registry, kept, &mut left_out);
+        keep_only_photo_independent_entries(kept, &mut left_out);
         kept.retain(|e| !matches!(e, StackEntry::Masked(m) if m.entries().is_empty()));
     });
     (kept, left_out)

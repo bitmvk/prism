@@ -181,11 +181,12 @@ fn cancel(s: &mut State) {
 }
 
 fn remove_files(s: &mut State) {
-    if let Some(store) = &s.ai_bench.store {
-        let _ = std::fs::remove_dir_all(store.dir());
-    }
+    let removed = (s.ai_bench.store.as_ref()).map_or(Ok(()), |store| store.remove_everything());
     let mut sh = poison::lock(&s.ai_bench.shared);
-    sh.phase = Phase::Idle;
+    sh.phase = match removed {
+        Ok(()) => Phase::Idle,
+        Err(e) => Phase::Failed(e.to_string()),
+    };
     sh.rows.clear();
     sh.rev += 1;
 }

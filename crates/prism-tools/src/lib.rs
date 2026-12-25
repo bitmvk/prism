@@ -4,8 +4,6 @@ use prism_core::registry::{Extension, RegisterError, Registry, ValidatedTool};
 use prism_core::tool::{Ctx, ToolDef};
 use std::sync::Arc;
 
-#[macro_use]
-mod option_enum;
 pub mod ai_mask;
 pub mod catalogue;
 pub mod installed;
@@ -16,18 +14,17 @@ pub mod sources;
 pub use prism_luau as luau;
 
 pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
-    prism_luau::attach(def, &luau_host())?;
-    def.check_hooks()
+    prism_luau::attach(def, &luau_host())
 }
 
-pub fn luau_host() -> prism_luau::Host {
+fn luau_host() -> prism_luau::Host {
     prism_luau::Host {
         ml: Some(Arc::new(luau_ml)),
         lens_profiles: Some(Arc::new(lensfun::profile_for)),
     }
 }
 
-pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_core::host::Ml>> {
+fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_core::host::Ml>> {
     ctx.host.ml().cloned()
 }
 

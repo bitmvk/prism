@@ -78,6 +78,13 @@ pub fn move_into_place(from: &Path, to: &Path, durability: Durability) -> Result
     Ok(())
 }
 
+pub fn remove_dir_if_there(dir: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub fn sync_dir(dir: &Path) -> Result<()> {
     match File::open(dir)?.sync_all() {
         Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),

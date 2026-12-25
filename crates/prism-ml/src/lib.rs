@@ -16,7 +16,7 @@ pub use manifest::{
 };
 use prism_core::host::ModelId;
 pub use store::{
-    Installed, ModelStore, Progress, cancel_now, free_bytes, is_cancelled, mask_models_in,
+    Installed, ModelStore, Progress, cancel_now, free_bytes, mask_models_in,
     matting_files_gpu_ones_first,
 };
 
@@ -28,6 +28,8 @@ pub enum MlError {
     Http(String),
     #[error("the downloaded file is damaged (its checksum does not match)")]
     Checksum,
+    #[error("the downloaded file is damaged (it is larger than listed)")]
+    LargerThanListed,
     #[error("not enough space on this device: it needs {need_mb} MB, {free_mb} MB is free")]
     NoSpace { need_mb: u64, free_mb: u64 },
     #[error("the download was cancelled")]

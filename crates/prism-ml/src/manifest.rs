@@ -1,6 +1,6 @@
 use crate::litert::{Accelerator, Target};
 use crate::{MlError, Result};
-use prism_core::host::ModelId;
+use prism_core::host::{MlQuality, ModelId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,9 +226,6 @@ impl Manifest {
 
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(MlError::Manifest(format!("`{}`: {m}", self.id)));
-        if !self.id.is_well_formed() {
-            return bad("ids use letters, digits, `.`, `-` and `_`");
-        }
         if self.input.sizes.is_empty() || self.input.sizes.iter().any(|s| !(32..=4096).contains(s))
         {
             return bad("input sizes must be 32..=4096 px");
@@ -251,14 +248,13 @@ impl Manifest {
         Ok(())
     }
 
-    pub fn size_for(&self, quality: prism_tools::ai_mask::Quality) -> u32 {
-        use prism_tools::ai_mask::Quality as Q;
+    pub fn size_for(&self, quality: MlQuality) -> u32 {
         let mut s = self.input.sizes.clone();
         s.sort_unstable();
         match quality {
-            Q::Fast => s[0],
-            Q::Balanced => s[(s.len() - 1) / 2],
-            Q::Best => s[s.len() - 1],
+            MlQuality::Fast => s[0],
+            MlQuality::Balanced => s[(s.len() - 1) / 2],
+            MlQuality::Best => s[s.len() - 1],
         }
     }
 

@@ -13,12 +13,12 @@ use crate::{ButtonFeel, IntoButton};
 use crate::{State, ToastKind, tok, type_};
 use crate::{choose_in_record, report_refusal_of};
 use prism_core::edit::InstanceId;
-use prism_core::host::{MlSettings, ModelId};
+use prism_core::host::{MlQuality, MlSettings, ModelId};
 use prism_core::params::ParamValue;
 use prism_core::poison;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
-use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
+use prism_tools::ai_mask::{self, MaskModels};
 use rune::{El, col, el, row, text};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -931,7 +931,7 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
     s.ai.popup.take().is_some()
 }
 
-fn choose(s: &mut State, id: InstanceId, model: Option<ModelId>, quality: Option<ModelQuality>) {
+fn choose(s: &mut State, id: InstanceId, model: Option<ModelId>, quality: Option<MlQuality>) {
     let Some(eng) = s.engine.cloned() else { return };
     let choices = [
         model.map(|m| (param_path!("model"), ai_mask::model_param(Some(&m)))),
@@ -1285,14 +1285,14 @@ fn settings_card(s: &State, id: InstanceId, on: Surface) -> Option<[El; 2]> {
     if (current.as_ref().and_then(|m| s.ai.installed_model(m)))
         .is_some_and(|m| m.manifest.has_quality())
     {
-        let quality = ModelQuality::of(inst.params());
-        let buttons = ModelQuality::ALL
+        let quality = ai_mask::quality_of(inst.params());
+        let buttons = MlQuality::ALL
             .iter()
             .map(|&q| {
                 let label = match q {
-                    ModelQuality::Fast => "Fast",
-                    ModelQuality::Balanced => "Balanced",
-                    ModelQuality::Best => "Best",
+                    MlQuality::Fast => "Fast",
+                    MlQuality::Balanced => "Balanced",
+                    MlQuality::Best => "Best",
                 };
                 crate::segment_button(format!("ai-quality-{}", q as usize), label, q == quality)
                     .on_press(move |s: &mut State| {

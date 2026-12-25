@@ -313,14 +313,14 @@ pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
 pub const MODEL_INPUT: u32 = 64;
 
 pub struct Threshold(
-    pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>,
+    pub std::sync::Mutex<Vec<(String, prism_core::host::MlQuality, prism_core::Size)>>,
 );
 
 impl prism_tools::ai_mask::MaskRunner for Threshold {
     fn input_size(
         &self,
         model: &prism_core::host::ModelId,
-        _: prism_tools::ai_mask::Quality,
+        _: prism_core::host::MlQuality,
     ) -> Option<u32> {
         (model.as_str() == "test.threshold").then_some(MODEL_INPUT)
     }
@@ -332,7 +332,7 @@ impl prism_tools::ai_mask::MaskRunner for Threshold {
     fn run(
         &self,
         model: &prism_core::host::ModelId,
-        quality: prism_tools::ai_mask::Quality,
+        quality: prism_core::host::MlQuality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
     ) -> Result<prism_tools::ai_mask::MlMask, String> {

@@ -169,7 +169,7 @@ pub(crate) const NO_LENS_PROFILES: &str = "Add lensfun XML files to correct lens
 
 pub(crate) fn what_it_calibrates(file: &app_data::LensProfileFile) -> String {
     match &file.profiles {
-        Ok(db) => match db.lenses.len() {
+        Ok(profiles) => match profiles.db().lenses.len() {
             1 => "1 lens calibration".to_string(),
             n => format!("{n} lens calibrations"),
         },

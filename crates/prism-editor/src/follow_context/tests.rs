@@ -143,7 +143,6 @@ fn follower_that_gives_up_on_a_small_frame() -> prism_core::tool::ToolDef {
             false => ParamWrites::new(),
         })
     }));
-    def.check_hooks().unwrap();
     def
 }
 

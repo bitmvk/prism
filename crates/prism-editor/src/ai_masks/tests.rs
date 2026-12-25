@@ -44,7 +44,7 @@ fn with_store(rt: &mut Rt, name: &str, empty: bool) {
     replace_the_installed_models(&mut rt.state);
 }
 
-fn manifest_of(rt: &Rt, id: &str) -> Manifest {
+fn manifest_of(rt: &Rt, id: &'static str) -> Manifest {
     rt.state
         .ai
         .installed_model(&ModelId::new(id))
@@ -312,8 +312,8 @@ fn the_settings_dialog_changes_quality() {
     assert_eq!(rt.state.settings.ai_refine, Refine::TwoPass);
     tap(&mut rt, "ai-quality-2");
     assert_eq!(
-        ModelQuality::of(layer(&rt).params()),
-        ModelQuality::Best,
+        ai_mask::quality_of(layer(&rt).params()),
+        MlQuality::Best,
         "the quality is the layer's"
     );
     assert!(
@@ -815,11 +815,7 @@ fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise
         let s = &rt.state;
         let eng = s.engine.get().unwrap();
         let inst = s.find_instance(id).unwrap();
-        s.bakes.freshness(
-            eng.registry().tool(inst.tool()).unwrap(),
-            inst,
-            &eng.host_data(),
-        )
+        s.bakes.freshness(inst, &eng.host_data())
     };
     assert_eq!(freshness(&rt), crate::bakes::Freshness::Current);
     set_matting(&mut rt.state, &ModelId::new("modnet"));
@@ -950,11 +946,7 @@ fn freshness_of(rt: &Rt, id: InstanceId) -> crate::bakes::Freshness {
     let s = &rt.state;
     let eng = s.engine.get().unwrap();
     let inst = s.find_instance(id).unwrap();
-    s.bakes.freshness(
-        eng.registry().tool(inst.tool()).unwrap(),
-        inst,
-        &eng.host_data(),
-    )
+    s.bakes.freshness(inst, &eng.host_data())
 }
 
 #[test]
@@ -1010,14 +1002,14 @@ struct ListsCounted {
 }
 
 impl ai_mask::MaskRunner for ListsCounted {
-    fn input_size(&self, model: &ModelId, quality: ModelQuality) -> Option<u32> {
+    fn input_size(&self, model: &ModelId, quality: MlQuality) -> Option<u32> {
         self.store.input_size(model, quality)
     }
 
     fn run(
         &self,
         model: &ModelId,
-        quality: ModelQuality,
+        quality: MlQuality,
         image: &prism_core::tool::CpuImage,
         working: &prism_core::color::WorkingSpace,
     ) -> Result<ai_mask::MlMask, String> {
