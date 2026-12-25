@@ -231,7 +231,7 @@ impl<'a> Exec<'a> {
                 }
                 StackEntry::Masked(ms) => {
                     let read = r.union(self.back_entries(ms.entries(), r, walk)?);
-                    let masked = match self.entries_read_coverage(ms.entries())? {
+                    let masked = match self.res.entries_read_coverage(ms.entries()) {
                         true => read,
                         false => r,
                     };
@@ -279,7 +279,7 @@ impl<'a> Exec<'a> {
                 r = self.back_entries(&ms.entries()[..at], r, walk)?;
                 if let Some(plated) = self.plate_read_from(ms, r)? {
                     r = plated.union(self.mask_back(&ms.mask, plated, walk.live_reach));
-                } else if self.entries_read_coverage(ms.entries())? {
+                } else if self.res.entries_read_coverage(ms.entries()) {
                     r = r.union(self.mask_back(&ms.mask, r, walk.live_reach));
                 }
                 let bound = self.padded_px(self.pass.plan.layout.frame_of(ms.id), self.pass.scale);

@@ -3,7 +3,7 @@ use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Place, StackEntry,
 };
 use crate::geom::{Pt, Rect};
-use crate::params::{ParamPath, Params, Stroke, StrokePoint};
+use crate::params::{BlobRef, ParamPath, ParamValue, Params, Stroke, StrokePoint};
 use crate::plan::Layout;
 use crate::render::{Display, NEVER_STALE, Render, Stage, Working, WorkingAt};
 use crate::testing::Photo;
@@ -127,6 +127,19 @@ kind = { bool = { default = false } }
     )
 }
 
+fn demosaic_showing(light: &str) -> ToolDef {
+    tool(
+        "test.demosaic",
+        "input = \"mosaic\"",
+        "[kind]\ntype = \"demosaic\"\npatterns = [[2, 2]]\noutput = \"out\"\n[[kind.passes]]\nname = \"p\"\nwgsl = \"main.wgsl\"\nwrites = { name = \"out\", format = \"rgba32f\" }",
+        &format!(
+            "fn run(ctx: PassCtx, p: Params) -> vec4f {{ return vec4f(vec3f({light}), 1.0); }}"
+        ),
+    )
+}
+
+const LIGHT_OF_THE_PHOTOSITE: &str = "textureLoad(core_input, ctx.px, 0).r";
+
 fn stroke(row: usize, radius: f32) -> Stroke {
     let y = 0.1 + 0.1 * (row % 6) as f32;
     let points = [0.1, 0.9].map(|x| StrokePoint {
@@ -192,6 +205,17 @@ impl Edited {
         let inside = StackEntry::Tool(self.rec.instance(inside));
         let stack: MaskStack = self.rec.mask_stack("", mask).with_entries(vec![inside]);
         self.push(StackEntry::Masked(stack));
+    }
+
+    fn push_raw(&mut self, inst: Instance) {
+        let mut developed = self.rec.raw().cloned().expect("a mosaic is developed");
+        developed.tools.push(inst);
+        (self.rec).edit(self.eng.registry(), |rec| rec.set_raw(Some(developed)));
+    }
+
+    fn shown_at(&self, scale: RenderScale) -> Vec<[f32; 4]> {
+        let preview = Render::preview(RenderRequest::full(scale), NEVER_STALE);
+        (self.eng.render(&self.rec, &preview, Working).unwrap().0).data
     }
 
     fn layout(&self) -> Arc<Layout> {
@@ -659,14 +683,7 @@ fn a_probe_after_a_tool_that_reads_what_another_tool_stores_follows_edits_of_tha
 
 #[test]
 fn a_demosaic_that_reads_what_another_tool_stores_follows_edits_of_that_tool() {
-    let peeking = tool(
-        "test.demosaic",
-        "input = \"mosaic\"",
-        "[kind]\ntype = \"demosaic\"\npatterns = [[2, 2]]\noutput = \"out\"\n[[kind.passes]]\nname = \"p\"\nwgsl = \"main.wgsl\"\nwrites = { name = \"out\", format = \"rgba32f\" }",
-        &format!(
-            "fn run(ctx: PassCtx, p: Params) -> vec4f {{ return vec4f(vec3f({FLOW_OF_THE_FIRST_DAB}), 1.0); }}"
-        ),
-    );
+    let peeking = demosaic_showing(FLOW_OF_THE_FIRST_DAB);
     let (brush, inside) = (brush(), halving());
     let raw = crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.2);
     let mut edited = Edited::of(raw, &[peeking, brush.clone(), inside.clone()]);
@@ -818,4 +835,110 @@ kind = { list = { item = { float = { default = 0.0, min = 0.0, max = 1.0, unit =
     }
     assert!(follows_others("textureLoad(core_atlas, vec2i(0), 0).r", ""));
     assert!(follows_others("textureLoad(core_luts, vec3i(0), 0).r", ""));
+}
+
+const BLOB: &str = "[[params]]\nkey = \"levels\"\nlabel = \"Levels\"\nkind = \"blob\"\n";
+
+fn one_pixel_blob(value: f32) -> Blob {
+    Blob {
+        width: 1,
+        height: 1,
+        channels: 1,
+        data: BlobData::F32(vec![value]),
+    }
+}
+
+#[test]
+fn a_developed_photo_follows_what_the_blob_of_a_raw_tool_holds_now() {
+    let levelling = tool(
+        "test.levelling",
+        "input = \"mosaic\"",
+        &format!("[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"\n{BLOB}"),
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return vec4f(blob_levels_sample(ctx.pos, ctx.frame).r); }",
+    );
+    let raw = crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.2);
+    let demosaic = demosaic_showing(LIGHT_OF_THE_PHOTOSITE);
+    let mut edited = Edited::of(raw, &[demosaic, levelling.clone()]);
+    let inst = edited.rec.instance(&levelling);
+    let (id, held) = (inst.id(), BlobRef("named-by-hand".into()));
+    edited.push_raw(inst);
+    edited.set(id, |params| {
+        params.set("levels", ParamValue::Blob(Some(held.clone())))
+    });
+    let [dark, bright] = [0.1, 0.6].map(|value| {
+        edited.rec.edit(edited.eng.registry(), |rec| {
+            let blob = (held.clone(), one_pixel_blob(value));
+            rec.merge_blobs(&crate::edit::Blobs::from_saved([blob].into()));
+        });
+        edited.shown_at(RenderScale::new(0.5))
+    });
+    assert!(dark[0][0] < bright[0][0], "{:?} {:?}", dark[0], bright[0]);
+}
+
+fn matte_moving_right_with_strength() -> ToolDef {
+    filter(
+        "test.matte",
+        "output = \"mask\"\nmatte = true",
+        "writes = { name = \"out\", format = \"r32f\" }",
+        "fn run(ctx: PassCtx, p: Params) -> f32 { return clamp((f32(ctx.px.x) - 64.0 * p.strength) / 16.0, 0.0, 1.0); }",
+    )
+}
+
+fn a_range_mask_follows_the_mask_around_it(around: &ToolDef, before_it: Option<&ToolDef>) {
+    let (range, inside) = (range_mask(), halving());
+    let mut tools = vec![around.clone(), range.clone(), inside.clone()];
+    tools.extend(before_it.cloned());
+    let red_beside_blue = crate::testing::rgb_source("red-beside-blue", PHOTO, |x, _| {
+        [[0.8, 0.1, 0.1], [0.1, 0.1, 0.8]][(x >= PHOTO.w / 2) as usize]
+    });
+    let mut edited = Edited::of(red_beside_blue, &tools);
+    let layer = |source: Instance| MaskLayer {
+        source,
+        combine: Combine::Add,
+        density: 1.0,
+        invert: false,
+    };
+    let mask = |source: Instance| Mask {
+        layers: vec![layer(source)],
+        modifiers: vec![],
+        invert: false,
+    };
+    let source = edited.rec.instance(around);
+    let around_id = source.id();
+    let halved = StackEntry::Tool(edited.rec.instance(&inside));
+    let range = edited.rec.instance(&range);
+    let nested = (edited.rec.mask_stack("", mask(range))).with_entries(vec![halved]);
+    let mut entries: Vec<_> = (before_it.into_iter())
+        .map(|def| StackEntry::Tool(edited.rec.instance(def)))
+        .collect();
+    entries.push(StackEntry::Masked(nested));
+    let outer = (edited.rec.mask_stack("", mask(source))).with_entries(entries);
+    edited.push(StackEntry::Masked(outer));
+    for strength in [0.2, 0.6] {
+        edited.set(around_id, set_to("strength", strength));
+        let kept_from_before = edited.shown_at(RenderScale::SOURCE);
+        edited.eng.clear_caches();
+        assert!(
+            kept_from_before == edited.shown_at(RenderScale::SOURCE),
+            "strength {strength}"
+        );
+    }
+}
+
+#[test]
+fn a_range_mask_inside_a_matte_follows_edits_of_the_matte() {
+    a_range_mask_follows_the_mask_around_it(&matte_moving_right_with_strength(), None);
+}
+
+#[test]
+fn a_range_mask_after_a_tool_that_reads_the_coverage_follows_edits_of_the_mask_around_them() {
+    let mut mask = matte_moving_right_with_strength();
+    mask.tool.matte = false;
+    let shows_the_coverage = filter(
+        "test.coverage",
+        "",
+        "reads = [\"coverage\"]\nwrites = { name = \"out\", format = \"rgba32f\" }",
+        "fn run(ctx: PassCtx, p: Params, coverage: texture_2d<f32>) -> vec4f { return vec4f(textureLoad(coverage, ctx.px, 0).rrr, 1.0); }",
+    );
+    a_range_mask_follows_the_mask_around_it(&mask, Some(&shows_the_coverage));
 }

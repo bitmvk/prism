@@ -76,20 +76,9 @@ pub(crate) fn proxy_content_key(
     working_inputs: &WorkingInputs,
     res: RunView,
 ) -> Key<ProxyContentKey> {
-    let hash_without_id = |i: &Instance| {
-        (
-            i.tool(),
-            i.tool_version(),
-            res.runs(i),
-            i.params(),
-            i.opacity(),
-            i.blend(),
-        )
-            .content_hash()
-    };
-    let raw_ignoring_ids = res.record().raw().map_or(0, |r| {
-        r.tools.iter().fold(hash_without_id(&r.demosaic), |h, t| {
-            mix(h, hash_without_id(t))
+    let raw_ignoring_ids = res.record().raw().map_or(0, |raw| {
+        (raw.tools.iter()).fold(res.key_without_its_id(&raw.demosaic), |h, t| {
+            mix(h, res.key_without_its_id(t))
         })
     });
     working_inputs.developed_by(raw_ignoring_ids).key(())

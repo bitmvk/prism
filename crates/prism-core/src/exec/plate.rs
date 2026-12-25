@@ -68,7 +68,7 @@ impl<'a> Exec<'a> {
     }
 
     pub(super) fn plate_key(&self, mask: &Mask) -> u64 {
-        ("the plate under", self.layers_key(mask), mask.invert).content_hash()
+        ("the plate under", self.res.layers_key(mask), mask.invert).content_hash()
     }
 
     pub(super) fn plate(
