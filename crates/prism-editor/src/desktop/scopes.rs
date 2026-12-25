@@ -310,8 +310,7 @@ fn vectorscope(small: &[u8]) -> Vec<u8> {
     for p in small.as_chunks::<4>().0.iter() {
         let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
         let y = luma(p[0], p[1], p[2]);
-        let cb = (b - y) / 1.8556 / 255.0;
-        let cr = (r - y) / 1.5748 / 255.0;
+        let [cb, cr] = crate::export::bt709_chroma(r, b, y).map(|c| c / 255.0);
         let half = (n / 2) as f32;
         let x = (half + cb * VECTOR_REACH * half).clamp(0.0, (n - 1) as f32) as usize;
         let yy = (half - cr * VECTOR_REACH * half).clamp(0.0, (n - 1) as f32) as usize;

@@ -505,8 +505,9 @@ fn i420_row_pair(rgb: &[u8], w: usize, top: usize, luma: &mut [u8], cb: &mut [u8
         }
         let [r, g, b] = s;
         let l = bt709_luma(r, g, b);
-        *cb = code((b - l) / BT709_CB_DIVISOR + FULL_RANGE_CHROMA_ZERO);
-        *cr = code((r - l) / BT709_CR_DIVISOR + FULL_RANGE_CHROMA_ZERO);
+        let [blue, red] = bt709_chroma(r, b, l);
+        *cb = code(blue + FULL_RANGE_CHROMA_ZERO);
+        *cr = code(red + FULL_RANGE_CHROMA_ZERO);
     }
 }
 
@@ -516,6 +517,10 @@ const FULL_RANGE_CHROMA_ZERO: f32 = 128.0;
 
 pub(crate) fn bt709_luma(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub(crate) fn bt709_chroma(r: f32, b: f32, luma: f32) -> [f32; 2] {
+    [(b - luma) / BT709_CB_DIVISOR, (r - luma) / BT709_CR_DIVISOR]
 }
 
 const IMAGE_EXTENSIONS: [&str; 10] = [
