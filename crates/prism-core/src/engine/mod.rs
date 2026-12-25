@@ -54,7 +54,7 @@ use crate::internal::EncodeParams;
 use crate::io::{Cfa, EditStore, LightReference, SourceImage, SourceIo, SourcePixels};
 use crate::lock::Leaf;
 use crate::oklab::OklabLms;
-use crate::params::{BlobRef, ParamValue, Params};
+use crate::params::{BlobRef, Params};
 use crate::plan::Layout;
 use crate::raw::Original;
 use crate::registry::Registry;

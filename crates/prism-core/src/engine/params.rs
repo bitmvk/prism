@@ -25,7 +25,7 @@ impl Engine {
         rec: &mut EditRecord,
         id: InstanceId,
         path: &crate::params::ParamPath,
-        value: ParamValue,
+        value: crate::params::ParamValue,
     ) -> Result<()> {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
         let def = (self.registry.tool_arc(inst.tool()))

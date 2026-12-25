@@ -1300,6 +1300,7 @@ impl Caches {
         (uploads.len(), uploads.bytes())
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn frame_stats(&self) -> (usize, u64) {
         let frames = self.frames.lock();
         (frames.len(), frames.bytes())

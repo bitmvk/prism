@@ -123,7 +123,11 @@ impl Engine {
                 data: BlobData::u8_from(&data),
             });
             let mut source = rec.instance(&def);
-            source.write_param(&def, param_path!("bitmap"), ParamValue::Blob(Some(r)))?;
+            source.write_param(
+                &def,
+                param_path!("bitmap"),
+                crate::params::ParamValue::Blob(Some(r)),
+            )?;
             let ms = rec
                 .find_mask_stack_mut(stack)
                 .expect("checked above: the mask stack is in the record");
