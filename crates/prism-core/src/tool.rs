@@ -617,10 +617,6 @@ impl HostValuesRead {
         self.settings.keys().copied()
     }
 
-    pub fn ml_runs(&self) -> &[MlRun] {
-        &self.ml_runs
-    }
-
     pub fn is_empty(&self) -> bool {
         self.settings.is_empty() && self.ml_runs.is_empty()
     }

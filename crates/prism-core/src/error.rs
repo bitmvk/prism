@@ -230,12 +230,12 @@ pub enum Advice {
 
 #[derive(Default)]
 pub(crate) struct ToolFailures(
-    crate::lock::Leaf<std::collections::HashMap<(SourceId, InstanceId), Advice>>,
+    crate::lock::Leaf<std::collections::HashMap<(SourceId, InstanceId), (ToolId, ToolFailure)>>,
 );
 
 impl ToolFailures {
     pub(crate) fn remember(&self, at: (SourceId, InstanceId), tool: ToolId, failure: ToolFailure) {
-        self.0.lock().insert(at, Advice::Failed { tool, failure });
+        self.0.lock().insert(at, (tool, failure));
     }
 
     pub(crate) fn forget(&self, at: &(SourceId, InstanceId)) {
@@ -243,10 +243,7 @@ impl ToolFailures {
     }
 
     pub(crate) fn at(&self, at: &(SourceId, InstanceId)) -> Option<ToolFailure> {
-        match self.0.lock().get(at)? {
-            Advice::Failed { failure, .. } => Some(failure.clone()),
-            Advice::UsuallyBefore { .. } | Advice::UsuallyAfter { .. } => None,
-        }
+        self.0.lock().get(at).map(|(_, failure)| failure.clone())
     }
 
     pub(crate) fn forget_source(&self, source: &str) {
@@ -258,9 +255,12 @@ impl ToolFailures {
         failures
             .iter()
             .filter(|((s, at), _)| s == source && present(*at))
-            .map(|((_, at), advice)| Issue::Advisory {
+            .map(|((_, at), (tool, failure))| Issue::Advisory {
                 at: *at,
-                advice: advice.clone(),
+                advice: Advice::Failed {
+                    tool: tool.clone(),
+                    failure: failure.clone(),
+                },
             })
             .collect()
     }

@@ -66,10 +66,6 @@ impl<'a, 's> Slot<'a, 's> {
         &self.entries[self.index + 1..]
     }
 
-    pub fn outer(&self) -> Option<&'s Slot<'a, 's>> {
-        self.outer
-    }
-
     pub fn group(&self) -> Option<&'a MaskStack> {
         match self.outer?.entry() {
             StackEntry::Masked(m) => Some(m),
@@ -249,19 +245,6 @@ impl StackEntry {
             }
         })
         .is_some()
-    }
-
-    pub fn holds_mask(&self, id: InstanceId) -> bool {
-        match self {
-            StackEntry::Masked(m) => m.holds_mask(id),
-            StackEntry::Tool(_) => false,
-        }
-    }
-}
-
-impl MaskStack {
-    pub fn holds_mask(&self, id: InstanceId) -> bool {
-        self.id == id || index_holding_mask(&self.entries, id).is_some()
     }
 }
 

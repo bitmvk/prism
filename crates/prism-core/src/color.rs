@@ -236,10 +236,6 @@ impl TransferTable {
         Ok(TransferTable(samples))
     }
 
-    pub fn samples(&self) -> &[f32] {
-        &self.0
-    }
-
     fn decode(&self, v: f64) -> f64 {
         let t = &self.0;
         let last = t.len() - 1;
@@ -438,10 +434,6 @@ impl ColorSpace {
 
     pub fn from_icc(bytes: &[u8]) -> Result<ColorSpace, crate::icc::IccError> {
         crate::icc::parse(bytes)
-    }
-
-    pub fn to_xyz(&self) -> Mat3 {
-        self.primaries.to_xyz()
     }
 }
 

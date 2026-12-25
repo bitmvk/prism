@@ -1,9 +1,7 @@
 use crate::color::{Primaries, TransferFn};
 use crate::geom::Pt;
 use crate::oklab::OklabLms;
-use crate::params::{
-    COINCIDENT_STOPS_APART, RampStop, cubic_hermite_between_knots, fritsch_carlson_tangents,
-};
+use crate::params::{COINCIDENT_STOPS_APART, RampStop, Spline};
 
 const MONOTONE_TANGENT_RADIUS: f32 = 3.0;
 const CHROMA_BISECTION_STEPS: usize = 24;
@@ -15,25 +13,6 @@ type Chroma = [f32; 2];
 pub(crate) struct PerceptualRamp {
     smooth_runs: Vec<SmoothRun>,
     oklab: OklabLms,
-}
-
-#[derive(Clone, Debug)]
-struct Spline {
-    knots: Vec<Pt>,
-    tangents: Vec<f32>,
-}
-
-impl Spline {
-    fn eval(&self, t: f32) -> f32 {
-        let (first, last) = (self.knots[0], self.knots[self.knots.len() - 1]);
-        if t <= first.x {
-            return first.y;
-        }
-        if t >= last.x {
-            return last.y;
-        }
-        cubic_hermite_between_knots(&self.knots, &self.tangents, t)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,28 +86,23 @@ impl SmoothRun {
                 .map(|(&x, y)| Pt::new(x, y))
                 .collect()
         };
-        let grey_code_knots = knots_at(&mut grey_codes.into_iter());
-        let grey_code_tangents = match grey_code_knots.len() {
-            1 => vec![0.0],
-            _ => fritsch_carlson_tangents(&grey_code_knots),
-        };
         let chroma_tangents = chroma_tangents(&positions, &chromas);
         Self {
             end: positions[positions.len() - 1],
-            grey_code: Spline {
-                knots: grey_code_knots,
-                tangents: grey_code_tangents,
-            },
-            chroma: [0, 1].map(|axis| Spline {
-                knots: knots_at(&mut chromas.iter().map(|chroma| chroma[axis])),
-                tangents: chroma_tangents.iter().map(|m| m[axis]).collect(),
+            grey_code: Spline::monotone(knots_at(&mut grey_codes.into_iter())),
+            chroma: [0, 1].map(|axis| {
+                Spline::new(
+                    knots_at(&mut chromas.iter().map(|chroma| chroma[axis])),
+                    chroma_tangents.iter().map(|m| m[axis]).collect(),
+                )
             }),
         }
     }
 
     fn eval(&self, t: f32) -> (f32, Chroma) {
+        let at_t = |spline: &Spline| spline.eval(t).expect("a run of stops has a knot");
         let [a, b] = &self.chroma;
-        (self.grey_code.eval(t), [a.eval(t), b.eval(t)])
+        (at_t(&self.grey_code), [at_t(a), at_t(b)])
     }
 }
 
