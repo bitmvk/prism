@@ -3339,7 +3339,8 @@ fn crop_centre_on_screen(origin: [f32; 2], img: StageRect, r: Rect) -> (f32, f32
 }
 
 fn assert_framed(rt: &Runtime<State>, id: InstanceId, what: &str) {
-    let (z, pan) = crate::crop_frame::framed_for(&rt.state, id).expect("a crop box");
+    let crate::session::view::ViewTransform { zoom: z, pan } =
+        crate::crop_frame::framed_for(&rt.state, id).expect("a crop box");
     let zoom = rt.state.zoom();
     assert!(
         (zoom.zoom - z).abs() < 1e-3

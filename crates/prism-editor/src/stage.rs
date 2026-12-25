@@ -653,7 +653,7 @@ impl State {
 
     pub(crate) fn zoom(&self) -> ZoomView {
         let mut geometry = self.geometry;
-        geometry.crop_pan = matches!(crop_view(self), Some(CropView::Crop(_)));
+        geometry.crop_pan = crop_view(self).is_some();
         geometry.free_pan = self
             .session
             .drags
@@ -948,12 +948,11 @@ impl State {
     }
 
     pub(crate) fn crop_unsettled(&self) -> bool {
-        self.session.view.crop.settle.is_some()
-            && matches!(crop_view(self), Some(CropView::Crop(_)))
+        self.session.view.crop.settle.is_some() && crop_view(self).is_some()
     }
 
     pub(crate) fn hold_crop_tiles(&mut self) {
-        if matches!(crop_view(self), Some(CropView::Crop(_))) {
+        if crop_view(self).is_some() {
             if self.session.view.crop.settle != Some(f64::INFINITY) {
                 self.tile_worker.cancel();
             }
@@ -962,7 +961,7 @@ impl State {
     }
 
     pub(crate) fn release_crop_tiles(&mut self) {
-        if matches!(crop_view(self), Some(CropView::Crop(_))) {
+        if crop_view(self).is_some() {
             self.session.view.crop.settle = Some(self.clock + CROP_SETTLE_SECS);
         }
     }
@@ -1594,7 +1593,8 @@ pub(crate) fn handle_photo_magnify(
                 PhotoGesture::CropPinch,
             ),
         };
-        return crop_frame::pinch(s, id, e, tx);
+        crop_frame::pinch(s, id, e, tx);
+        return true;
     }
     answer_a_view_step(s, tx, |s, _| pinch_the_photo(s, e, aspect));
     true
@@ -1662,7 +1662,7 @@ pub(crate) fn handle_photo_wheel(
     if !s.has_preview {
         return false;
     }
-    if matches!(crop_view(s), Some(CropView::Crop(_))) {
+    if crop_view(s).is_some() {
         return true;
     }
     if e.touch {
@@ -2144,7 +2144,7 @@ pub(crate) fn photo_stage(
     }
     if s.has_preview
         && !s.session.stage.chrome_hidden
-        && !matches!(crop_view(s), Some(CropView::Crop(_)))
+        && crop_view(s).is_none()
         && (!baked_zoom.is_at_fit() || s.session.view.animation().is_some_and(|a| !a.to_fit))
         && !s.session.view.animation().is_some_and(|a| a.to_fit)
     {

@@ -1,9 +1,10 @@
 use crate::document::Progress;
-use crate::geometry::{ConvexUvQuad, StagePt, UvPt, UvRect};
+use crate::geometry::{Aspect, ConvexUvQuad, StagePt, StageSize, UvPt, UvRect};
 use crate::session::view::{CropDraft, CroppingInputs, How, ViewTransform};
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt, Rect, State, Tx,
-    ZOOM_ANIM_SECS, ZoomAnim, choose, crop_view, set_param_value, writes_that_change,
+    ZOOM_ANIM_SECS, ZOOMED_PAST_FIT, ZoomAnim, choose, crop_view, set_param_value,
+    writes_that_change,
 };
 use prism_core::edit::Instance;
 use prism_core::params::ParamPath;
@@ -159,7 +160,7 @@ impl State {
         let mut drawn = view.unwrap_or_else(|| inst.params().clone());
         let def = self.engine.get()?.registry().tool(inst.tool())?;
         if let Some(draft) = draft {
-            draft.shape.write_to(def, &mut drawn);
+            draft.shape.write_to(def, &mut drawn)?;
         }
         Some(Cow::Owned(inst.with_params(def, drawn).ok()?))
     }
@@ -289,113 +290,124 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
     true
 }
 
-fn crop_outline(s: &State, id: InstanceId) -> Option<(CropOutline, Rect)> {
-    let inst = s.find_instance(id)?;
-    let def = s.cropping_tool(id)?;
-    let ctx = s.tool_ctx_cached(inst)?;
-    let drawn = s.drawn_instance(id)?;
-    let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, drawn.params()))?;
-    let frame = s.hook_value(
-        def,
-        def.callbacks
-            .bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame),
-    )?;
-    let outline = CropOutline::of_handles(&s.hook_value(
-        def,
-        def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx),
-    )?)?;
-    (frame.width() > 0.0 && frame.height() > 0.0).then_some((outline, frame))
+struct DrawnCrop<'a> {
+    def: &'a ToolDef,
+    ctx: Ctx,
+    drawn: Cow<'a, Instance>,
+    frame: Rect,
+    outline: CropOutline,
 }
 
-fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
-    let (outline, frame) = crop_outline(s, id)?;
-    Some((outline.bounds, frame))
-}
+impl<'a> DrawnCrop<'a> {
+    fn of(s: &'a State, id: InstanceId) -> Option<Self> {
+        let def = s.cropping_tool(id)?;
+        let ctx = s.tool_ctx_cached(s.find_instance(id)?)?;
+        let drawn = s.drawn_instance(id)?;
+        let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, drawn.params()))?;
+        let frame = s.hook_value(
+            def,
+            def.callbacks
+                .bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame),
+        )?;
+        let handles = s.hook_value(
+            def,
+            def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx),
+        )?;
+        let outline = CropOutline::of_handles(&handles)?;
+        (frame.width() > 0.0 && frame.height() > 0.0).then_some(Self {
+            def,
+            ctx,
+            drawn,
+            frame,
+            outline,
+        })
+    }
 
-fn box_uv(rect: Rect, frame: Rect) -> (UvRect, crate::geometry::Aspect) {
-    let (w, h) = (frame.width(), frame.height());
-    (
-        UvRect::new(
-            (rect.min.x - frame.min.x) / w,
-            (rect.min.y - frame.min.y) / h,
-            (rect.max.x - frame.min.x) / w,
-            (rect.max.y - frame.min.y) / h,
-        ),
-        crate::geometry::Aspect::width_per_height(w, h),
-    )
-}
-
-pub(crate) fn framed_by_the_crop(
-    s: &State,
-    id: InstanceId,
-) -> Option<(ConvexUvQuad, crate::geometry::Aspect)> {
-    let (outline, frame) = crop_outline(s, id)?;
-    let corners = outline.corners.map(|at| {
-        UvPt::new(
-            (at.x - frame.min.x) / frame.width(),
-            (at.y - frame.min.y) / frame.height(),
-        )
-    });
-    let def = s.cropping_tool(id)?;
-    let ctx = s.tool_ctx_cached(s.find_instance(id)?)?;
-    let output = s.hook_value(
-        def,
-        def.callbacks.bounds(
+    fn output(&self, s: &State) -> Option<Rect> {
+        let bounds = self.def.callbacks.bounds(
             Caller::Gesture,
-            s.drawn_instance(id)?.params(),
-            &ctx,
-            ctx.frame,
-        ),
-    )?;
-    let aspect = crate::geometry::Aspect::width_per_height(output.width(), output.height());
+            self.drawn.params(),
+            &self.ctx,
+            self.ctx.frame,
+        );
+        s.hook_value(self.def, bounds)
+    }
+
+    fn uv(&self, at: Pt) -> UvPt {
+        UvPt::new(
+            (at.x - self.frame.min.x) / self.frame.width(),
+            (at.y - self.frame.min.y) / self.frame.height(),
+        )
+    }
+
+    fn box_on_frame(&self) -> BoxOnFrame {
+        let (min, max) = (
+            self.uv(self.outline.bounds.min),
+            self.uv(self.outline.bounds.max),
+        );
+        BoxOnFrame {
+            uv: UvRect::new(min.u, min.v, max.u, max.v),
+            frame_aspect: aspect_of(self.frame),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BoxOnFrame {
+    uv: UvRect,
+    frame_aspect: Aspect,
+}
+
+fn aspect_of(r: Rect) -> Aspect {
+    Aspect::width_per_height(r.width(), r.height())
+}
+
+pub(crate) fn framed_by_the_crop(s: &State, id: InstanceId) -> Option<(ConvexUvQuad, Aspect)> {
+    let crop = DrawnCrop::of(s, id)?;
+    let corners = crop.outline.corners.map(|at| crop.uv(at));
+    let aspect = aspect_of(crop.output(s)?);
     Some((
         ConvexUvQuad::of_corners(corners),
         aspect.or_square_unless_usable(),
     ))
 }
 
-fn framed(
-    s: &State,
-    uv: crate::geometry::UvRect,
-    aspect: crate::geometry::Aspect,
-) -> (f32, StagePt) {
+fn view_framing(s: &State, BoxOnFrame { uv, frame_aspect }: BoxOnFrame) -> ViewTransform {
     let stage = s.zoom().stage_size();
-    let fit = s.zoom().fit_rect(stage, aspect);
+    let fit = s.zoom().fit_rect(stage, frame_aspect);
     let inset = s.zoom().inset_in(stage);
     let (bw, bh) = (
         fit.size.width * (uv.u1 - uv.u0),
         fit.size.height * (uv.v1 - uv.v0),
     );
     if bw <= 0.0 || bh <= 0.0 {
-        return (1.0, StagePt::ORIGIN);
+        return ViewTransform::FIT;
     }
     let z = ((stage.width - 2.0 * inset) / bw)
         .min((stage.height - 2.0 * inset) / bh)
         .clamp(1.0, s.zoom().max_zoom(s.session.shown.frame_px).max(1.0));
-    if z <= 1.001 {
-        return (1.0, StagePt::ORIGIN);
+    if z <= ZOOMED_PAST_FIT {
+        return ViewTransform::FIT;
     }
     let (w, h) = (fit.size.width * z, fit.size.height * z);
     let centre = [(uv.u0 + uv.u1) * 0.5, (uv.v0 + uv.v1) * 0.5];
     let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1]));
-    (
-        z,
-        s.zoom()
-            .clamp_pan(stage, crate::geometry::StageSize::new(w, h), pan),
-    )
+    ViewTransform {
+        zoom: z,
+        pan: s.zoom().clamp_pan(stage, StageSize::new(w, h), pan),
+    }
 }
 
 fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
-    let Some((rect, frame)) = crop_box(s, id) else {
+    let Some(crop) = DrawnCrop::of(s, id).map(|crop| crop.box_on_frame()) else {
         return false;
     };
-    let (uv, aspect) = box_uv(rect, frame);
-    let (z, pan) = framed(s, uv, aspect);
-    s.session.view.crop.framed = Some((id, uv, s.zoom().stage_size()));
-    let from_pan = s.zoom().clamped_pan(aspect);
-    if (z - s.zoom().zoom).abs() < 1e-4
-        && (pan.x - from_pan.x).abs() < 0.25
-        && (pan.y - from_pan.y).abs() < 0.25
+    let to = view_framing(s, crop);
+    s.session.view.crop.framed = Some(id);
+    let from_pan = s.zoom().clamped_pan(crop.frame_aspect);
+    if (to.zoom - s.zoom().zoom).abs() < 1e-4
+        && (to.pan.x - from_pan.x).abs() < 0.25
+        && (to.pan.y - from_pan.y).abs() < 0.25
     {
         return false;
     }
@@ -404,20 +416,16 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
             start_clock: tx.clock().max(s.clock),
             duration: ZOOM_ANIM_SECS,
             from_zoom: s.zoom().zoom,
-            to_zoom: z,
+            to_zoom: to.zoom,
             from_pan,
-            to_pan: pan,
-            to_fit: z <= 1.001,
+            to_pan: to.pan,
+            to_fit: to == ViewTransform::FIT,
             free: false,
             anchor: None,
         });
         tx.wake_after(Duration::ZERO);
     } else {
-        let framed = match z <= 1.001 {
-            true => ViewTransform::FIT,
-            false => ViewTransform { zoom: z, pan },
-        };
-        s.set_view(framed, s.view_how_now());
+        s.set_view(to, s.view_how_now());
     }
     tx.instant();
     true
@@ -428,12 +436,7 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
         s.session.view.crop.framed = None;
         return false;
     };
-    let entering = !s
-        .session
-        .view
-        .crop
-        .framed
-        .is_some_and(|(at, _, _)| at == id);
+    let entering = s.session.view.crop.framed != Some(id);
     if (!entering
         && (s.session.shown.fit.crop_view() != Some(CropView::Crop(id))
             || s.session.stage.anim.is_some()))
@@ -448,28 +451,23 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn follow(s: &mut State, id: InstanceId) {
-    let Some((rect, frame)) = crop_box(s, id) else {
+    let Some(crop) = DrawnCrop::of(s, id).map(|crop| crop.box_on_frame()) else {
         return;
     };
-    let (uv, aspect) = box_uv(rect, frame);
-    let (z, pan) = framed(s, uv, aspect);
+    let framed = view_framing(s, crop);
     s.begin_zoom_gesture();
-    let framed = match z <= 1.001 {
-        true => ViewTransform::FIT,
-        false => ViewTransform { zoom: z, pan },
-    };
     s.set_view(framed, How::GestureStep);
-    s.session.view.crop.framed = Some((id, uv, s.zoom().stage_size()));
+    s.session.view.crop.framed = Some(id);
 }
 
 pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
-    let Some((rect, frame)) = crop_box(s, id) else {
+    let Some(crop) = DrawnCrop::of(s, id).map(|crop| crop.box_on_frame()) else {
         return;
     };
-    let (uv, aspect) = box_uv(rect, frame);
+    let BoxOnFrame { uv, frame_aspect } = crop;
     let stage = s.zoom().stage_size();
     let inset = s.zoom().inset_in(stage);
-    let img = s.zoom().image_rect(stage, aspect);
+    let img = s.zoom().image_rect(stage, frame_aspect);
     let x = |u: f32| img.origin.x + u * img.size.width;
     let y = |v: f32| img.origin.y + v * img.size.height;
     let tol = 0.5;
@@ -486,18 +484,19 @@ fn crop_controls(s: &State, id: InstanceId) -> Option<&CropControls> {
     s.cropping_tool(id)?.crop_controls()
 }
 
-pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) {
     s.canvas_drag = None;
     if let Some(draft) = &mut s.session.view.crop.draft {
         draft.orphaned_at_secs = None;
     }
     let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
-    let Some((r, frame)) = crop_box(s, id) else {
+    let drawn = DrawnCrop::of(s, id).map(|crop| (crop.outline.bounds, crop.frame));
+    let Some((r, frame)) = drawn else {
         if ended {
             commit_crop_draft(s);
             s.end_view_gesture();
         }
-        return true;
+        return;
     };
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
     let (w, h) = (r.width().max(1e-6), r.height().max(1e-6));
@@ -533,15 +532,11 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         follow(s, id);
         tx.instant();
     }
-    true
 }
 
 fn pinch_point(s: &State, at: StagePt, frame: Rect, r: Rect) -> Option<Pt> {
     let stage = s.zoom().stage_size();
-    let img = s.zoom().image_rect(
-        stage,
-        crate::geometry::Aspect::width_per_height(frame.width(), frame.height()),
-    );
+    let img = s.zoom().image_rect(stage, aspect_of(frame));
     if img.size.is_empty() || !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
@@ -559,8 +554,6 @@ fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
 }
 
 #[cfg(test)]
-pub(crate) fn framed_for(s: &State, id: InstanceId) -> Option<(f32, StagePt)> {
-    let (rect, frame) = crop_box(s, id)?;
-    let (uv, aspect) = box_uv(rect, frame);
-    Some(framed(s, uv, aspect))
+pub(crate) fn framed_for(s: &State, id: InstanceId) -> Option<ViewTransform> {
+    Some(view_framing(s, DrawnCrop::of(s, id)?.box_on_frame()))
 }
