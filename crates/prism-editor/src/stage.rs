@@ -1683,49 +1683,26 @@ struct DrawnPhoto {
 
 struct TilesOnStage<'a> {
     s: &'a State,
-    pyramid: tiles::Pyramid,
-    visible_uv: UvRect,
+    view: tiles::FrameInView,
     displayed_width_px: f32,
-    target_level: u8,
     photo: StageRect,
 }
 
-type TileRange = (u32, u32, u32, u32);
-
 impl<'a> TilesOnStage<'a> {
     fn of(s: &'a State, lay: &StageLayout) -> Option<Self> {
-        let frame = s.session.shown.base_frame_px;
-        if frame.width == 0 || frame.height == 0 {
-            return None;
-        }
-        let pyramid = tiles::Pyramid::new(frame);
-        let displayed_width_px = lay.baked.displayed_width_px(lay.aspect);
-        Some(Self {
+        let shown = &s.session.shown;
+        let frame = shown.base_frame_px;
+        (!frame.is_empty()).then(|| Self {
             s,
-            target_level: pyramid.target_level(displayed_width_px),
-            pyramid,
-            visible_uv: lay.baked.visible_uv(lay.aspect),
-            displayed_width_px,
+            view: tiles::FrameInView::new(shown.fit.crop_view(), frame, lay.aspect, &lay.baked),
+            displayed_width_px: lay.baked.displayed_width_px(lay.aspect),
             photo: lay.baked.image_rect(lay.size, lay.aspect),
         })
     }
 
-    fn grid(&self, namespace: tiles::TileNamespace, level: u8) -> tiles::TileGrid {
-        tiles::TileGrid {
-            namespace,
-            crop: self.s.session.shown.fit.crop_view(),
-            frame_px: self.s.session.shown.base_frame_px,
-            level,
-        }
-    }
-
-    fn visible_in(&self, level: u8) -> TileRange {
-        self.pyramid.visible_tile_range(level, self.visible_uv)
-    }
-
-    fn visible_and_their_neighbours_in(&self, level: u8) -> TileRange {
-        let (tx0, tx1, ty0, ty1) = self.visible_in(level);
-        let (columns, rows) = self.pyramid.grid_dims(level);
+    fn visible_and_their_neighbours_in(&self, level: u8) -> tiles::TileRange {
+        let (tx0, tx1, ty0, ty1) = self.view.visible_in(level);
+        let (columns, rows) = self.view.pyramid.grid_dims(level);
         (
             tx0.saturating_sub(1),
             tx1.saturating_add(1).min(columns - 1),
@@ -1736,14 +1713,18 @@ impl<'a> TilesOnStage<'a> {
 
     fn original_is_ready(&self) -> bool {
         let drawn = self.s.session.doc.drawn_version();
-        let grid = self.grid(tiles::TileNamespace::Original, self.target_level);
-        slots_of(grid, self.visible_in(self.target_level))
+        self.view
+            .visible_tiles(tiles::TileNamespace::Original, self.view.target_level)
             .all(|slot| self.s.session.rendered.tiles.has_fresh(&slot, drawn))
     }
 
     fn filter(&self, level: u8) -> ImageFilter {
-        let shows_single_pixels = level == self.target_level
-            && self.pyramid.display_scale(level, self.displayed_width_px) >= 1.0 - 1e-3;
+        let shows_single_pixels = level == self.view.target_level
+            && self
+                .view
+                .pyramid
+                .display_scale(level, self.displayed_width_px)
+                >= 1.0 - 1e-3;
         match shows_single_pixels {
             true => ImageFilter::Nearest,
             false => ImageFilter::Linear,
@@ -1754,10 +1735,10 @@ impl<'a> TilesOnStage<'a> {
         &self,
         version: DrawnVersion,
         grid: tiles::TileGrid,
-        range: TileRange,
+        range: tiles::TileRange,
     ) -> impl Iterator<Item = El> {
         let filter = self.filter(grid.level);
-        slots_of(grid, range).filter_map(move |slot| {
+        grid.tiles_in(range).filter_map(move |slot| {
             let tile = self.s.session.rendered.tiles.get(&slot)?;
             let is_shown = tile.edit_rev == version && tile.pixels.size() != (0, 0);
             is_shown.then(|| {
@@ -1768,33 +1749,24 @@ impl<'a> TilesOnStage<'a> {
     }
 
     fn of_the_original(&self) -> Vec<El> {
-        let level = self.target_level;
+        let level = self.view.target_level;
         let version = self.s.session.doc.drawn_version();
-        let grid = self.grid(tiles::TileNamespace::Original, level);
+        let grid = self.view.grid(tiles::TileNamespace::Original, level);
         let range = self.visible_and_their_neighbours_in(level);
         self.drawn_at(version, grid, range).collect()
     }
 
     fn of_the_edit(&self) -> Vec<El> {
-        let edited = |level| self.grid(tiles::TileNamespace::Edited, level);
-        let whole_level =
-            (self.s).best_uniform_edited_level(&self.pyramid, self.visible_uv, self.target_level);
-        if let Some((level, version)) = whole_level {
+        let edited = |level| self.view.grid(tiles::TileNamespace::Edited, level);
+        if let Some((level, version)) = self.s.best_uniform_edited_level(&self.view) {
             let range = self.visible_and_their_neighbours_in(level);
             return self.drawn_at(version, edited(level), range).collect();
         }
         let version = self.s.session.shown.fit.drawn();
-        (0..=self.target_level)
-            .flat_map(|level| self.drawn_at(version, edited(level), self.visible_in(level)))
+        (0..=self.view.target_level)
+            .flat_map(|level| self.drawn_at(version, edited(level), self.view.visible_in(level)))
             .collect()
     }
-}
-
-fn slots_of(
-    grid: tiles::TileGrid,
-    (tx0, tx1, ty0, ty1): TileRange,
-) -> impl Iterator<Item = tiles::TileRef> {
-    (ty0..=ty1).flat_map(move |ty| (tx0..=tx1).map(move |tx| grid.tile(tx, ty)))
 }
 
 fn laid_over(photo: StageRect, layer: El) -> El {

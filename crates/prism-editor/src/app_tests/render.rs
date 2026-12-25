@@ -3182,13 +3182,11 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     settle(&mut rt, "zoomed level 1", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let pyramid = tiles::Pyramid::new(rt.state.session.shown.base_frame_px);
-    let visible_uv = rt.state.zoom().visible_uv(aspect);
-    let target_lvl = pyramid.target_level(rt.state.zoom().displayed_width_px(aspect));
+    let view = (rt.state.frame_in_view(rt.state.zoom())).expect("the photo is zoomed");
+    let target_lvl = view.target_level;
     assert!(target_lvl >= 1);
     assert_eq!(
-        rt.state
-            .best_uniform_edited_level(&pyramid, visible_uv, target_lvl),
+        rt.state.best_uniform_edited_level(&view),
         Some((target_lvl, rt.state.session.doc.drawn_version())),
         "target level stays displayed over any coarser level of the same rev"
     );
@@ -5820,11 +5818,10 @@ fn a_given_up_tile_leaves_the_rest_of_its_level_to_commit_and_settle() {
         s.session.rendered.last_settled_tiles, drawn,
         "the level settles without its given-up column"
     );
-    let pyramid = tiles::Pyramid::new(s.session.shown.base_frame_px);
-    let uv = s.zoom().visible_uv(s.preview_aspect());
     let level = visible[0].level;
+    let view = s.frame_in_view(s.zoom()).expect("the photo is zoomed");
     assert_eq!(
-        s.best_uniform_edited_level(&pyramid, uv, level),
+        s.best_uniform_edited_level(&view),
         Some((level, drawn)),
         "the target level is the one drawn"
     );
@@ -5958,10 +5955,9 @@ fn a_view_moved_onto_staged_tiles_commits_and_draws_them() {
         assert!(s.visible_tiles_fresh(tiles::TileNamespace::Edited));
     });
     rt.frame(1.0 / 60.0);
-    let pyramid = tiles::Pyramid::new(frame_px);
-    let uv = rt.state.zoom().visible_uv(rt.state.preview_aspect());
+    let view = (rt.state.frame_in_view(rt.state.zoom())).expect("the photo is zoomed");
     assert_eq!(
-        rt.state.best_uniform_edited_level(&pyramid, uv, level),
+        rt.state.best_uniform_edited_level(&view),
         Some((level, rt.state.session.doc.drawn_version())),
         "the committed level is the one drawn"
     );

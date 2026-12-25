@@ -109,141 +109,53 @@ impl State {
         }
     }
 
-    pub(crate) fn visible_tile_list(
-        &self,
-        ns: tiles::TileNamespace,
-        crop_view: Option<CropView>,
-        frame_px: crate::geometry::ImageSize,
-        level: u8,
-    ) -> Vec<tiles::TileRef> {
-        let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || frame_px.is_empty() {
-            return Vec::new();
-        }
-        let pyramid = tiles::Pyramid::new(frame_px);
-        let aspect = crate::geometry::Aspect::of_frame(frame_px);
-        let uv = z.visible_uv(aspect);
-        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
-        let mut out = Vec::with_capacity(((tx1 - tx0 + 1) * (ty1 - ty0 + 1)) as usize);
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                out.push(tiles::TileRef {
-                    namespace: ns,
-                    crop: crop_view,
-                    frame_px,
-                    level,
-                    tx,
-                    ty,
-                });
-            }
-        }
-        out
+    pub(crate) fn frame_in_view(&self, zoom: ZoomView) -> Option<tiles::FrameInView> {
+        let shown = &self.session.shown;
+        (zoom.is_zoomed() && !shown.base_frame_px.is_empty()).then(|| {
+            tiles::FrameInView::new(
+                shown.fit.crop_view(),
+                shown.base_frame_px,
+                crate::geometry::Aspect::of_frame(shown.base_frame_px),
+                &zoom,
+            )
+        })
     }
 
     pub(crate) fn on_screen_tiles(&self, ns: tiles::TileNamespace) -> tiles::OnScreen {
-        let z = self.effective_tile_zoom();
-        let frame_px = self.session.shown.base_frame_px;
-        tiles::OnScreen {
-            protected: self.visible_tile_slots(ns),
-            crop: self.session.shown.fit.crop_view(),
-            frame_px,
-            drawn: self.session.doc.drawn_version(),
-            visible_uv: (z.is_zoomed() && !frame_px.is_empty())
-                .then(|| z.visible_uv(crate::geometry::Aspect::of_frame(frame_px))),
-        }
-    }
-
-    fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileRef> {
-        let mut out = HashSet::new();
-        let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || self.session.shown.base_frame_px.is_empty() {
-            return out;
-        }
-        let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
-        let aspect = crate::geometry::Aspect::of_frame(self.session.shown.base_frame_px);
-        let uv = z.visible_uv(aspect);
-        let level = pyramid.target_level(z.displayed_width_px(aspect));
-        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                out.insert(
-                    tiles::TileGrid {
-                        namespace: ns,
-                        crop: self.session.shown.fit.crop_view(),
-                        frame_px: self.session.shown.base_frame_px,
-                        level,
-                    }
-                    .tile(tx, ty),
-                );
-                if ns == tiles::TileNamespace::Original {
-                    out.insert(
-                        tiles::TileGrid {
-                            namespace: tiles::TileNamespace::Edited,
-                            crop: self.session.shown.fit.crop_view(),
-                            frame_px: self.session.shown.base_frame_px,
-                            level,
-                        }
-                        .tile(tx, ty),
-                    );
-                }
-            }
-        }
-        let lower = [
-            tiles::Pyramid::coarse_level(level),
-            level.saturating_sub(self.drag_detail().level_drop),
-        ];
-        for coarse in lower
+        let view = self.frame_in_view(self.effective_tile_zoom());
+        let protected = view.iter().flat_map(|view| {
+            let target = view.target_level;
+            let and_the_edit_under_it = (ns == tiles::TileNamespace::Original)
+                .then_some((tiles::TileNamespace::Edited, target));
+            let and_coarser_ones = [
+                tiles::Pyramid::coarse_level(target),
+                target.saturating_sub(self.drag_detail().level_drop),
+            ]
             .into_iter()
-            .filter(|&l| ns == tiles::TileNamespace::Edited && l < level)
-        {
-            let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, uv);
-            for ty in cy0..=cy1 {
-                for tx in cx0..=cx1 {
-                    out.insert(
-                        tiles::TileGrid {
-                            namespace: ns,
-                            crop: self.session.shown.fit.crop_view(),
-                            frame_px: self.session.shown.base_frame_px,
-                            level: coarse,
-                        }
-                        .tile(tx, ty),
-                    );
-                }
-            }
+            .filter(move |&level| ns == tiles::TileNamespace::Edited && level < target)
+            .map(move |level| (ns, level));
+            [(ns, target)]
+                .into_iter()
+                .chain(and_the_edit_under_it)
+                .chain(and_coarser_ones)
+                .flat_map(|(ns, level)| view.visible_tiles(ns, level))
+        });
+        tiles::OnScreen {
+            protected: protected.collect(),
+            crop: self.session.shown.fit.crop_view(),
+            frame_px: self.session.shown.base_frame_px,
+            drawn: self.session.doc.drawn_version(),
+            visible_uv: view.as_ref().map(|view| view.visible_uv),
         }
-        out
     }
 
     pub(crate) fn visible_tiles_fresh(&self, ns: tiles::TileNamespace) -> bool {
-        let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || self.session.shown.base_frame_px.is_empty() {
-            return true;
-        }
-        let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
-        let aspect = crate::geometry::Aspect::of_frame(self.session.shown.base_frame_px);
-        let uv = z.visible_uv(aspect);
-        let level = pyramid.target_level(z.displayed_width_px(aspect));
-        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                let slot = tiles::TileGrid {
-                    namespace: ns,
-                    crop: self.session.shown.fit.crop_view(),
-                    frame_px: self.session.shown.base_frame_px,
-                    level,
-                }
-                .tile(tx, ty);
-                let drawn = self.session.doc.drawn_version();
-                if !self
-                    .session
-                    .rendered
-                    .slot_is_fresh(&slot, drawn, self.engine.epoch())
-                {
-                    return false;
-                }
-            }
-        }
-        true
+        let (drawn, epoch) = (self.session.doc.drawn_version(), self.engine.epoch());
+        self.frame_in_view(self.effective_tile_zoom())
+            .is_none_or(|view| {
+                view.visible_tiles(ns, view.target_level)
+                    .all(|slot| self.session.rendered.slot_is_fresh(&slot, drawn, epoch))
+            })
     }
 
     pub(crate) fn margin_rings_are_owed(&self) -> bool {
@@ -258,22 +170,10 @@ impl State {
     }
 
     pub(crate) fn edited_tiles_in_view(&self) -> Option<tiles::TilesInView> {
-        let z = self.effective_tile_zoom();
-        let frame_px = self.session.shown.base_frame_px;
-        if !z.is_zoomed() || frame_px.is_empty() {
-            return None;
-        }
-        let pyramid = tiles::Pyramid::new(frame_px);
-        let aspect = crate::geometry::Aspect::of_frame(frame_px);
-        let level = pyramid.target_level(z.displayed_width_px(aspect));
+        let view = self.frame_in_view(self.effective_tile_zoom())?;
         Some(tiles::TilesInView {
-            grid: tiles::TileGrid {
-                namespace: tiles::TileNamespace::Edited,
-                crop: self.session.shown.fit.crop_view(),
-                frame_px,
-                level,
-            },
-            range: pyramid.visible_tile_range(level, z.visible_uv(aspect)),
+            grid: view.grid(tiles::TileNamespace::Edited, view.target_level),
+            range: view.visible_in(view.target_level),
             drawn: self.session.doc.drawn_version(),
             epoch: self.engine.epoch(),
         })
@@ -288,71 +188,37 @@ impl State {
 
     pub(crate) fn best_uniform_edited_level(
         &self,
-        pyramid: &tiles::Pyramid,
-        visible_uv: crate::geometry::UvRect,
-        target_level: u8,
+        view: &tiles::FrameInView,
     ) -> Option<(u8, DrawnVersion)> {
-        let mut best: Option<(DrawnVersion, u8)> = None;
-        for lvl in 0..=target_level {
-            let (lx0, lx1, ly0, ly1) = pyramid.visible_tile_range(lvl, visible_uv);
+        let (drawn, epoch) = (self.session.doc.drawn_version(), self.engine.epoch());
+        let rendered = &self.session.rendered;
+        let the_version_shown_all_over = |level: u8| {
             let mut common: Option<DrawnVersion> = None;
-            let mut uniform = true;
-            'check: for ty in ly0..=ly1 {
-                for tx in lx0..=lx1 {
-                    let slot = tiles::TileGrid {
-                        namespace: tiles::TileNamespace::Edited,
-                        crop: self.session.shown.fit.crop_view(),
-                        frame_px: self.session.shown.base_frame_px,
-                        level: lvl,
-                    }
-                    .tile(tx, ty);
-                    if self.session.rendered.given_up_tiles.has_given_up(
-                        &slot,
-                        self.session.doc.drawn_version(),
-                        self.engine.epoch(),
-                    ) {
-                        continue;
-                    }
-                    let Some(tile) = self.session.rendered.tiles.get(&slot) else {
-                        uniform = false;
-                        break 'check;
-                    };
-                    if tile.edit_rev < self.session.shown.fit.drawn()
-                        || tile.pixels.size() == (0, 0)
-                    {
-                        uniform = false;
-                        break 'check;
-                    }
-                    match common {
-                        None => common = Some(tile.edit_rev),
-                        Some(r) if r == tile.edit_rev => {}
-                        Some(_) => {
-                            uniform = false;
-                            break 'check;
-                        }
-                    }
+            for slot in view.visible_tiles(tiles::TileNamespace::Edited, level) {
+                if rendered.given_up_tiles.has_given_up(&slot, drawn, epoch) {
+                    continue;
                 }
+                let tile = rendered.tiles.get(&slot)?;
+                if tile.edit_rev < self.session.shown.fit.drawn()
+                    || tile.pixels.size() == (0, 0)
+                    || common.is_some_and(|version| version != tile.edit_rev)
+                {
+                    return None;
+                }
+                common = Some(tile.edit_rev);
             }
-            if uniform
-                && let Some(rev) = common
-                && best.is_none_or(|b| (rev, lvl) > b)
-            {
-                best = Some((rev, lvl));
-            }
-        }
-        best.map(|(rev, lvl)| (lvl, rev))
+            common
+        };
+        (0..=view.target_level)
+            .filter_map(|level| Some((the_version_shown_all_over(level)?, level)))
+            .max()
+            .map(|(version, level)| (level, version))
     }
 
     pub(crate) fn displayed_edited_tile_rev(&self) -> Option<DrawnVersion> {
-        if !self.zoom().is_zoomed() || self.session.shown.base_frame_px.is_empty() {
-            return None;
-        }
-        let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
-        let aspect = crate::geometry::Aspect::of_frame(self.session.shown.base_frame_px);
-        let uv = self.zoom().visible_uv(aspect);
-        let level = pyramid.target_level(self.zoom().displayed_width_px(aspect));
-        self.best_uniform_edited_level(&pyramid, uv, level)
-            .map(|(_, rev)| rev)
+        let view = self.frame_in_view(self.zoom())?;
+        self.best_uniform_edited_level(&view)
+            .map(|(_, version)| version)
     }
 
     pub(crate) fn commit_a_settled_level(
@@ -361,12 +227,16 @@ impl State {
         version: DrawnVersion,
         by: CommitBy,
     ) {
-        let visible = self.visible_tile_list(grid.namespace, grid.crop, grid.frame_px, grid.level);
-        if !self
-            .session
-            .rendered
-            .visible_set_settled(&visible, version, self.engine.epoch())
-        {
+        let zoom = self.effective_tile_zoom();
+        if !zoom.is_zoomed() || grid.frame_px.is_empty() {
+            return;
+        }
+        let aspect = crate::geometry::Aspect::of_frame(grid.frame_px);
+        let range = tiles::Pyramid::new(grid.frame_px)
+            .visible_tile_range(grid.level, zoom.visible_uv(aspect));
+        let visible: Vec<tiles::TileRef> = grid.tiles_in(range).collect();
+        let rendered = &self.session.rendered;
+        if !rendered.visible_set_settled(&visible, version, self.engine.epoch()) {
             return;
         }
         let original = &self.session.original;
@@ -436,11 +306,9 @@ impl State {
         let (Some(eng), Some(view_rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
         };
-        let frame_px = self.session.shown.base_frame_px;
-        let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || frame_px.is_empty() {
+        let Some(view) = self.frame_in_view(self.effective_tile_zoom()) else {
             return;
-        }
+        };
         let rec = match ns {
             tiles::TileNamespace::Edited => view_rec,
             tiles::TileNamespace::Original => {
@@ -451,184 +319,102 @@ impl State {
                 })
             }
         };
-        let crop_view = self.session.shown.fit.crop_view();
-        let pyramid = tiles::Pyramid::new(frame_px);
-        let aspect = crate::geometry::Aspect::of_frame(frame_px);
-        let visible_uv = z.visible_uv(aspect);
-        let target = pyramid.target_level(z.displayed_width_px(aspect));
         let unsettled = ns == tiles::TileNamespace::Edited && self.crop_unsettled();
         let dragging = ns == tiles::TileNamespace::Edited && quality == Quality::Interactive;
         let level = if dragging {
-            target.saturating_sub(self.drag_detail().level_drop)
+            view.target_level
+                .saturating_sub(self.drag_detail().level_drop)
         } else if unsettled {
-            tiles::Pyramid::coarse_level(target)
+            tiles::Pyramid::coarse_level(view.target_level)
         } else {
-            target
+            view.target_level
         };
-        let (gx, gy) = pyramid.grid_dims(level);
-        let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
+        let around = tiles::TilesInView {
+            grid: view.grid(ns, level),
+            range: view.visible_in(level),
+            drawn: self.session.doc.drawn_version(),
+            epoch: self.engine.epoch(),
+        };
+        self.commit_a_settled_level(around.grid, around.drawn, CommitBy::TilesStagedEarlier);
         let session_id = self.session.id();
         let generation = self.preview_asks.current().0;
-        let edit_rev = self.session.doc.drawn_version();
-        self.commit_a_settled_level(
-            tiles::TileGrid {
-                namespace: ns,
-                crop: crop_view,
-                frame_px,
-                level,
-            },
-            edit_rev,
-            CommitBy::TilesStagedEarlier,
-        );
-        let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
         let live = (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive);
         let a_drag_redevelops_the_raw = live.is_some_and(|id| develops_the_raw(&rec, id));
         let life = self.session.life();
         let fit = self.fit_room();
 
-        let make_batch = |lvl: u8,
-                          bx0: u32,
-                          bx1: u32,
-                          by0: u32,
-                          by1: u32,
+        let make_batch = |level: u8,
+                          (tx0, tx1, ty0, ty1): tiles::TileRange,
                           is_visible: bool,
                           is_coarse_pass: bool,
-                          q: Quality| {
-            let scale = RenderScale::new(pyramid.level_scale(lvl));
-            let develop = match a_drag_redevelops_the_raw {
-                true => pyramid.develop_scale_of_the_level_alone(lvl),
-                false => pyramid.develop_scale(lvl, fit),
-            };
-            tiles::TileBatchJob {
-                eng: eng.clone(),
-                grid: tiles::TileGrid {
-                    namespace: ns,
-                    crop: crop_view,
-                    frame_px,
-                    level: lvl,
-                },
-                version: edit_rev,
-                generation,
-                tx0: bx0,
-                tx1: bx1,
-                ty0: by0,
-                ty1: by1,
-                scale,
-                develop,
-                binned: lvl == 0 && uses_binned_stage,
-                rec: rec.clone(),
-                session_id,
-                life: life.clone(),
-                is_visible,
-                is_coarse_pass,
-                quality: q,
-                live,
-            }
-        };
-
-        let mut jobs = Vec::new();
-
-        let around = tiles::TilesInView {
-            grid: tiles::TileGrid {
-                namespace: ns,
-                crop: crop_view,
-                frame_px,
-                level,
+                          quality: Quality| tiles::TileBatchJob {
+            eng: eng.clone(),
+            grid: view.grid(ns, level),
+            version: around.drawn,
+            generation,
+            tx0,
+            tx1,
+            ty0,
+            ty1,
+            scale: RenderScale::new(view.pyramid.level_scale(level)),
+            develop: match a_drag_redevelops_the_raw {
+                true => view.pyramid.develop_scale_of_the_level_alone(level),
+                false => view.pyramid.develop_scale(level, fit),
             },
-            range: (tx0, tx1, ty0, ty1),
-            drawn: edit_rev,
-            epoch: engine_epoch,
+            binned: level == 0 && uses_binned_stage,
+            rec: rec.clone(),
+            session_id,
+            life: life.clone(),
+            is_visible,
+            is_coarse_pass,
+            quality,
+            live,
         };
-        let mut missing_bounds_asked = |asked: AskedAs,
-                                        lvl: u8,
-                                        rx0: u32,
-                                        rx1: u32,
-                                        ry0: u32,
-                                        ry1: u32|
-         -> Vec<tiles::TileRange> {
+
+        let rendered = &mut self.session.rendered;
+        let last_zoom_final_ms = rendered.last_zoom_final_ms;
+        let mut missing = |asked: AskedAs, level: u8, range: tiles::TileRange| {
             let mut missing = Vec::new();
-            for ty in ry0..=ry1 {
-                for tx in rx0..=rx1 {
-                    let slot = tiles::TileRef {
-                        namespace: ns,
-                        crop: crop_view,
-                        frame_px,
-                        level: lvl,
-                        tx,
-                        ty,
-                    };
-                    if self.session.rendered.tiles.has_fresh(&slot, edit_rev) {
-                        self.session.rendered.tiles.touch(&slot);
-                        continue;
-                    }
-                    if self
-                        .session
-                        .rendered
-                        .tiles
-                        .has_staged_or_committed(&slot, edit_rev)
-                        || self.session.rendered.given_up_tiles.has_given_up(
-                            &slot,
-                            edit_rev,
-                            engine_epoch,
-                        )
-                        || (asked == AskedAs::AMarginRing
-                            && (self.session.rendered.margin_rings_landed)
-                                .has_landed(&slot, around))
-                    {
-                        continue;
-                    }
-                    missing.push((tx, ty));
+            for slot in view.grid(ns, level).tiles_in(range) {
+                if rendered.tiles.has_fresh(&slot, around.drawn) {
+                    rendered.tiles.touch(&slot);
+                } else if !rendered.slot_may_commit(&slot, around.drawn, around.epoch)
+                    && !(asked == AskedAs::AMarginRing
+                        && rendered.margin_rings_landed.has_landed(&slot, around))
+                {
+                    missing.push((slot.tx, slot.ty));
                 }
             }
             tiles::rectangles_covering(&missing)
         };
 
-        let mut missing_bounds = |lvl: u8, rx0: u32, rx1: u32, ry0: u32, ry1: u32| {
-            missing_bounds_asked(AskedAs::OnScreen, lvl, rx0, rx1, ry0, ry1)
-        };
-        let target_missing = missing_bounds(level, tx0, tx1, ty0, ty1);
-
+        let mut jobs = Vec::new();
+        let target_missing = missing(AskedAs::OnScreen, level, around.range);
         if ns == tiles::TileNamespace::Edited
             && !unsettled
             && !dragging
             && level > 0
-            && self.session.rendered.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
+            && last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
             && !target_missing.is_empty()
         {
             let coarse = tiles::Pyramid::coarse_level(level);
-            let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, visible_uv);
-            for (cvx0, cvx1, cvy0, cvy1) in missing_bounds(coarse, cx0, cx1, cy0, cy1) {
-                jobs.push(make_batch(
-                    coarse,
-                    cvx0,
-                    cvx1,
-                    cvy0,
-                    cvy1,
-                    true,
-                    true,
-                    Quality::Quick,
-                ));
+            for range in missing(AskedAs::OnScreen, coarse, view.visible_in(coarse)) {
+                jobs.push(make_batch(coarse, range, true, true, Quality::Quick));
             }
         }
-
         let the_visible_tiles_are_in_hand = target_missing.is_empty();
-        for (vx0, vx1, vy0, vy1) in target_missing {
-            jobs.push(make_batch(
-                level, vx0, vx1, vy0, vy1, true, unsettled, quality,
-            ));
+        for range in target_missing {
+            jobs.push(make_batch(level, range, true, unsettled, quality));
         }
-
         if ns == tiles::TileNamespace::Edited
             && quality == Quality::Final
             && !unsettled
             && the_visible_tiles_are_in_hand
         {
-            for (rx0, rx1, ry0, ry1) in the_margin_rings_around((tx0, tx1, ty0, ty1), (gx, gy)) {
-                for (bx0, bx1, by0, by1) in
-                    missing_bounds_asked(AskedAs::AMarginRing, level, rx0, rx1, ry0, ry1)
-                {
-                    jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
+            for ring in the_margin_rings_around(around.range, view.pyramid.grid_dims(level)) {
+                for range in missing(AskedAs::AMarginRing, level, ring) {
+                    jobs.push(make_batch(level, range, false, false, quality));
                 }
             }
         }
@@ -2518,9 +2304,7 @@ fn zoom_tiles_are_stale(s: &State) -> bool {
 fn margin_ring_slots_of(view: tiles::TilesInView) -> impl Iterator<Item = tiles::TileRef> {
     let grid = view.grid;
     let dims = tiles::Pyramid::new(grid.frame_px).grid_dims(grid.level);
-    the_margin_rings_around(view.range, dims).flat_map(move |(rx0, rx1, ry0, ry1)| {
-        (ry0..=ry1).flat_map(move |ty| (rx0..=rx1).map(move |tx| grid.tile(tx, ty)))
-    })
+    the_margin_rings_around(view.range, dims).flat_map(move |ring| grid.tiles_in(ring))
 }
 
 fn the_margin_rings_around(

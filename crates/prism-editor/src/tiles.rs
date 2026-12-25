@@ -70,6 +70,10 @@ impl TileGrid {
             ty,
         }
     }
+
+    pub(crate) fn tiles_in(self, (tx0, tx1, ty0, ty1): TileRange) -> impl Iterator<Item = TileRef> {
+        (ty0..=ty1).flat_map(move |ty| (tx0..=tx1).map(move |tx| self.tile(tx, ty)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,6 +138,52 @@ pub(crate) struct Pyramid {
     pub frame_px: crate::geometry::ImageSize,
     pub level0_scale: f32,
     pub max_level: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameInView {
+    pub(crate) pyramid: Pyramid,
+    pub(crate) visible_uv: UvRect,
+    pub(crate) target_level: u8,
+    crop: Option<CropView>,
+}
+
+impl FrameInView {
+    pub(crate) fn new(
+        crop: Option<CropView>,
+        frame_px: ImageSize,
+        aspect: crate::geometry::Aspect,
+        zoom: &crate::stage::ZoomView,
+    ) -> Self {
+        let pyramid = Pyramid::new(frame_px);
+        Self {
+            pyramid,
+            visible_uv: zoom.visible_uv(aspect),
+            target_level: pyramid.target_level(zoom.displayed_width_px(aspect)),
+            crop,
+        }
+    }
+
+    pub(crate) fn grid(&self, namespace: TileNamespace, level: u8) -> TileGrid {
+        TileGrid {
+            namespace,
+            crop: self.crop,
+            frame_px: self.pyramid.frame_px,
+            level,
+        }
+    }
+
+    pub(crate) fn visible_in(&self, level: u8) -> TileRange {
+        self.pyramid.visible_tile_range(level, self.visible_uv)
+    }
+
+    pub(crate) fn visible_tiles(
+        &self,
+        namespace: TileNamespace,
+        level: u8,
+    ) -> impl Iterator<Item = TileRef> + use<> {
+        self.grid(namespace, level).tiles_in(self.visible_in(level))
+    }
 }
 
 const SCALE_STEP_PER_LEVEL: f32 = std::f32::consts::SQRT_2;
@@ -270,7 +320,7 @@ impl Pyramid {
         &self,
         level: u8,
         visible_uv: crate::geometry::UvRect,
-    ) -> (u32, u32, u32, u32) {
+    ) -> TileRange {
         let crate::geometry::ImageSize {
             width: lw,
             height: lh,
