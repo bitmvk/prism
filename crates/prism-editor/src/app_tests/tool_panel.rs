@@ -712,7 +712,7 @@ fn wheel_hue_ramp_is_the_applied_tint() {
         });
         let [_, a, b] = rendered(&rec);
         let applied = (b - base_b).atan2(a - base_a).to_degrees();
-        let drawn = oklab_hue(widgets::hue_srgb(hue));
+        let drawn = oklab_hue(prism_core::saturated_srgb_at_wheel_hue(hue));
         assert!(
             hue_difference(applied, drawn).abs() < 0.1,
             "at {hue}° the wheel shows {drawn:.2}° and the tool applies {applied:.2}°"
@@ -727,7 +727,7 @@ fn wheel_rim_stays_near_the_applied_tint() {
     for degrees in 0..360 {
         let hue = degrees as f32;
         let rim = widgets::wheel_srgb(hue, 1.0);
-        let ramp = widgets::hue_srgb(hue);
+        let ramp = prism_core::saturated_srgb_at_wheel_hue(hue);
         assert!(
             hue_difference(hsv_hue(rim), hsv_hue(ramp)).abs() < 0.01,
             "the fitted shaping changed the HSV hue at {hue}°"
@@ -757,7 +757,7 @@ fn wheel_has_no_ridges_at_the_hue_corners() {
             })
             .fold(0.0, f32::max)
     };
-    let ramp = sharpest(&widgets::hue_srgb);
+    let ramp = sharpest(&prism_core::saturated_srgb_at_wheel_hue);
     assert!(ramp < 0.0015, "the hue ramp bends by {ramp} per degree²");
     for radius in [0.25, 0.5, 0.75, 1.0] {
         let disc = sharpest(&|hue| widgets::wheel_srgb(hue, radius));

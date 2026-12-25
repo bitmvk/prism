@@ -85,12 +85,7 @@ fn f16(b: u16) -> f32 {
 }
 
 fn linear(v: u8) -> f32 {
-    let v = v as f32 / 255.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
+    prism_core::color::srgb_decode(f32::from(v) / 255.0)
 }
 
 fn manifest(tile: u32, file: &str) -> Manifest {

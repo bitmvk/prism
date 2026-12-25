@@ -286,18 +286,35 @@ const HLG_A: f64 = 0.178_832_77;
 const HLG_B: f64 = 0.284_668_92;
 const HLG_C: f64 = 0.559_910_73;
 
+macro_rules! srgb_curve_computed_in {
+    ($float:ty, $visibility:vis fn $encode:ident, $decode:ident) => {
+        $visibility fn $encode(light: $float) -> $float {
+            if light <= 0.003_130_8 {
+                light * 12.92
+            } else {
+                1.055 * light.powf(1.0 / 2.4) - 0.055
+            }
+        }
+
+        $visibility fn $decode(encoded: $float) -> $float {
+            if encoded <= 0.04045 {
+                encoded / 12.92
+            } else {
+                ((encoded + 0.055) / 1.055).powf(2.4)
+            }
+        }
+    };
+}
+
+srgb_curve_computed_in!(f32, pub fn srgb_encode, srgb_decode);
+srgb_curve_computed_in!(f64, fn srgb_encode_f64, srgb_decode_f64);
+
 impl TransferFn {
     pub fn decode(&self, v: f64) -> f64 {
         match self {
             TransferFn::Linear => v,
             TransferFn::Gamma(g) => v.max(0.0).powf(*g),
-            TransferFn::Srgb => {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            }
+            TransferFn::Srgb => srgb_decode_f64(v),
             TransferFn::Pq => {
                 let p = v.max(0.0).powf(1.0 / PQ_M2);
                 ((p - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * p)).powf(1.0 / PQ_M1)
@@ -318,13 +335,7 @@ impl TransferFn {
         match self {
             TransferFn::Linear => l,
             TransferFn::Gamma(g) => l.max(0.0).powf(1.0 / *g),
-            TransferFn::Srgb => {
-                if l <= 0.003_130_8 {
-                    l * 12.92
-                } else {
-                    1.055 * l.powf(1.0 / 2.4) - 0.055
-                }
-            }
+            TransferFn::Srgb => srgb_encode_f64(l),
             TransferFn::Pq => {
                 let p = l.max(0.0).powf(PQ_M1);
                 ((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p)).powf(PQ_M2)
@@ -686,6 +697,33 @@ impl OutputTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_srgb_curve_is_the_same_in_single_and_double_precision() {
+        const ONE_STEP_OF_A_16_BIT_CODE: f64 = 1.0 / 65535.0;
+        let codes = (0..=u8::MAX).map(|code| f32::from(code) / 255.0);
+        let samples = (0..=4096).map(|i| i as f32 / 4096.0);
+        for v in codes.chain(samples) {
+            let encoded = f64::from(srgb_encode(v)) - TransferFn::Srgb.encode(f64::from(v));
+            let decoded = f64::from(srgb_decode(v)) - TransferFn::Srgb.decode(f64::from(v));
+            assert!(
+                encoded.abs() < ONE_STEP_OF_A_16_BIT_CODE / 32.0,
+                "{v}: {encoded}"
+            );
+            assert!(
+                decoded.abs() < ONE_STEP_OF_A_16_BIT_CODE / 32.0,
+                "{v}: {decoded}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_8_bit_srgb_code_comes_back_from_linear_light() {
+        for code in 0..=u8::MAX {
+            let light = srgb_decode(f32::from(code) / 255.0);
+            assert_eq!((srgb_encode(light) * 255.0).round() as u8, code);
+        }
+    }
 
     #[test]
     fn working_linear_one_is_sdr_white_at_the_pq_and_hlg_reference_levels() {

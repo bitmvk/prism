@@ -1079,19 +1079,11 @@ pub(crate) fn wheel_srgb(hue: f32, radius: f32) -> [f32; 3] {
     let sat = (table_lookup(&tables.sat, hue) * r.powf(WHEEL_SAT_POWER)).clamp(0.0, 1.0);
     let u = (r / WHEEL_VAL_RADIUS).min(1.0).powf(WHEEL_VAL_POWER);
     let val = (1.0 - table_lookup(&tables.val, hue) * u).clamp(0.0, 1.0);
-    hue_srgb(hue).map(|c| val * (1.0 - sat + sat * c))
+    prism_core::saturated_srgb_at_wheel_hue(hue).map(|c| val * (1.0 - sat + sat * c))
 }
 
 pub(crate) fn wheel_color(hue: f32, radius: f32) -> Color {
     color_from_srgb(wheel_srgb(hue, radius))
-}
-
-pub(crate) fn hue_srgb(hue: f32) -> [f32; 3] {
-    [0.0, 120.0, 240.0].map(|peak| {
-        let away = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
-        let near = |corner: f32| (1.0 - (away - corner).abs() * 4.0).max(0.0).powi(3);
-        (2.0 - away).clamp(0.0, 1.0) + (near(2.0) - near(1.0)) / 24.0
-    })
 }
 
 fn color_from_srgb([r, g, b]: [f32; 3]) -> Color {
@@ -1649,12 +1641,7 @@ pub(crate) fn curve_hist_kind(key: &str, label: &str, periodic: bool) -> CurveHi
 }
 
 pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    if v <= 0.003_130_8 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    }
+    prism_core::color::srgb_encode(v.clamp(0.0, 1.0))
 }
 
 #[derive(Clone, Copy)]

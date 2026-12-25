@@ -271,14 +271,7 @@ fn real_tflite_model() {
     .unwrap();
     drop(bytes);
     let photo = image::open(var("PRISM_ML_PHOTO")).unwrap().to_rgb8();
-    let linear = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
+    let linear = |v: u8| prism_core::color::srgb_decode(f32::from(v) / 255.0);
     let img = CpuImage {
         size: Size::new(photo.width(), photo.height()),
         data: (photo.pixels())
