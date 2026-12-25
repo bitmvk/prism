@@ -609,12 +609,7 @@ pub fn light_at_ev(ev: f32) -> f32 {
 
 pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {
     let img = eng
-        .export_image(
-            rec,
-            prism_core::ExportEncoder::Format(fmt),
-            prism_core::ExportSize::Original,
-            None,
-        )
+        .export_image(rec, fmt.depth(), prism_core::ExportSize::Original, None)
         .unwrap();
     prism_core::export::encode(&img, fmt, None).unwrap()
 }

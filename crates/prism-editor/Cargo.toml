@@ -29,7 +29,6 @@ wgpu.workspace = true
 bytemuck.workspace = true
 resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
 image.workspace = true
-jpeg-decoder = { version = "0.3", default-features = false }
 serde.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json.workspace = true

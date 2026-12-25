@@ -81,7 +81,9 @@ struct Follower {
 
 impl SourceTable {
     pub(crate) fn memory_follows(&self, caches: &Arc<Caches>, staging: &Arc<Staging>) {
-        self.followers.lock().push(Follower {
+        let mut followers = self.followers.lock();
+        followers.retain(|follower| follower.caches.strong_count() > 0);
+        followers.push(Follower {
             caches: Arc::downgrade(caches),
             staging: Arc::downgrade(staging),
         });
@@ -156,6 +158,18 @@ mod tests {
         let size = Size::new(1024, 1024);
         let img = Img::new(eng.gpu(), size, wgpu::TextureFormat::R32Float, "large");
         img.fill_rows(eng.gpu(), |_, row: &mut [f32]| row.fill(1.0));
+    }
+
+    #[test]
+    fn memory_of_an_engine_that_is_gone_is_no_longer_followed() {
+        let registry = || crate::registry::Registry::new(crate::registry::DeviceLimits::DESKTOP);
+        let eng = crate::engine::KeyedEngine::new(crate::testing::gpu(), registry()).engine;
+        for _ in 0..3 {
+            drop(eng.with_registry(registry()));
+        }
+        let _alive = eng.with_registry(registry());
+        let photo = add_photo(&eng, rgb_source("photo", Size::new(8, 8), |_, _| [0.5; 3]));
+        assert_eq!(photo.handle.0.table.followers.lock().len(), 2);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::State;
 use crate::app_tests::{element_rect, exported_files, exports_of, opened, settle, tap, toast_text};
-use crate::export::{Amount, BitDepthChoice, ColorSpaceChoice, FileFormat, Medium, SharpenChoice};
+use crate::export::{BitDepthChoice, FileFormat, SharpenChoice};
+use prism_core::{ExportSpace, SharpenAmount, SharpenMedium};
 use rune::{Runtime, TextEdit};
 
 fn shown(rt: &Runtime<State>, key: &str) -> bool {
@@ -121,7 +122,7 @@ fn heic_is_offered_where_the_phone_encodes_it_in_srgb() {
             .unwrap()
             .choice
             .effective_space(),
-        ColorSpaceChoice::Srgb
+        ExportSpace::Srgb
     );
     let f = press_export(&mut rt);
     assert_eq!(
@@ -161,11 +162,14 @@ fn sharpening_picks_a_medium_then_an_amount() {
     let choice = |rt: &Runtime<State>| rt.state.export_form.panel.as_ref().unwrap().choice.sharpen;
     assert_eq!(
         choice(&rt),
-        SharpenChoice::On(Medium::MattePaper, Amount::Standard)
+        SharpenChoice::On(SharpenMedium::MattePaper, SharpenAmount::Standard)
     );
     tap(&mut rt, "export-amount-high");
     tap(&mut rt, "export-sharpen-screen");
-    assert_eq!(choice(&rt), SharpenChoice::On(Medium::Screen, Amount::High));
+    assert_eq!(
+        choice(&rt),
+        SharpenChoice::On(SharpenMedium::Screen, SharpenAmount::High)
+    );
     let f = press_export(&mut rt);
     assert!(f.bytes.starts_with(&[0xFF, 0xD8]));
     tap(&mut rt, "export");
@@ -361,6 +365,11 @@ fn the_export_rules_say_per_format_what_applies_and_why_not() {
                     format.has_lossless(),
                     "{format:?}: a lossless quality it lacks is shown as maximum"
                 );
+                let as_shown = ExportChoice {
+                    quality: q.shown,
+                    ..c.clone()
+                };
+                assert_eq!(as_shown.encoder(), c.encoder(), "{format:?}");
             }
             Err(why) => assert!(
                 !format.lossy() && why.contains("lossless"),
@@ -384,11 +393,11 @@ fn the_export_rules_say_per_format_what_applies_and_why_not() {
         "HEIC only where it can be written"
     );
     let sharpened = ExportChoice {
-        sharpen: SharpenChoice::On(Medium::ALL[0], Amount::Standard),
+        sharpen: SharpenChoice::On(SharpenMedium::ALL[0], SharpenAmount::Standard),
         ..Default::default()
     };
     assert_eq!(
         ExportRules::of(&sharpened, true).sharpening,
-        Some((Medium::ALL[0], Amount::Standard))
+        Some((SharpenMedium::ALL[0], SharpenAmount::Standard))
     );
 }

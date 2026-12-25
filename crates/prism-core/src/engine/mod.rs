@@ -44,15 +44,13 @@ use crate::exec::{
     Switches, reaches_into, source_frame,
 };
 use crate::exec::{instance_failed, tool_failed};
-use crate::export::{
-    ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening,
-};
+use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
     BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res, storage, uniform,
 };
 use crate::internal::EncodeParams;
-use crate::io::{Cfa, EditStore, IoError, LightReference, SourceImage, SourceIo, SourcePixels};
+use crate::io::{Cfa, EditStore, LightReference, SourceImage, SourceIo, SourcePixels};
 use crate::lock::Leaf;
 use crate::oklab::OklabLms;
 use crate::params::{BlobRef, ParamValue, Params};

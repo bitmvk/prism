@@ -108,7 +108,40 @@ fn ops(list: &[u8]) -> Vec<Op<'_>> {
     out
 }
 
-pub(crate) fn parse_gain_maps(list: &[u8]) -> Vec<OpcodeGainMap> {
+#[derive(Default)]
+pub(crate) struct Opcodes {
+    gain_maps: [Vec<OpcodeGainMap>; 2],
+    vignettes: Vec<OpcodeVignette>,
+    warps: Vec<OpcodeWarp>,
+}
+
+impl Opcodes {
+    pub(crate) fn parsed(list2: &[u8], list3: &[u8]) -> Self {
+        Self {
+            gain_maps: [list2, list3].map(parse_gain_maps),
+            vignettes: [list2, list3]
+                .into_iter()
+                .flat_map(parse_vignettes)
+                .collect(),
+            warps: parse_warps(list3),
+        }
+    }
+
+    pub(crate) fn gain_map(&self, first_stage: Stage, layout: &Layout) -> Option<GainMap> {
+        let [list2, list3] = &self.gain_maps;
+        to_gain_map(&[(first_stage, list2), (Stage::Rgb, list3)], layout)
+    }
+
+    pub(crate) fn radial_vignetting(&self, frame: &StageFrame) -> Option<GainGrid> {
+        vignette_grid(&self.vignettes, frame)
+    }
+
+    pub(crate) fn lens_warp(&self, frame: &StageFrame) -> Option<LensWarp> {
+        to_lens_warp(&self.warps, frame)
+    }
+}
+
+fn parse_gain_maps(list: &[u8]) -> Vec<OpcodeGainMap> {
     ops(list)
         .into_iter()
         .filter(|op| op.id == GAIN_MAP_ID)
@@ -188,11 +221,11 @@ pub(crate) struct Layout<'a> {
 
 pub(crate) const MAX_CELLS: u32 = 64;
 
-pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Option<GainMap> {
-    let maps: Vec<(Stage, &Layout, &OpcodeGainMap)> = lists
+fn to_gain_map(lists: &[(Stage, &[OpcodeGainMap])], l: &Layout) -> Option<GainMap> {
+    let maps: Vec<(Stage, &OpcodeGainMap)> = lists
         .iter()
-        .flat_map(|(stage, layout, maps)| maps.iter().map(move |m| (*stage, layout, m)))
-        .filter(|(_, l, m)| {
+        .flat_map(|&(stage, maps)| maps.iter().map(move |m| (stage, m)))
+        .filter(|(_, m)| {
             let pitch_within_an_8x8_period = m.row_pitch <= 8 && m.col_pitch <= 8;
             let covers_whole_stage = m.top < m.row_pitch
                 && m.left < m.col_pitch
@@ -201,9 +234,8 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
             pitch_within_an_8x8_period && covers_whole_stage
         })
         .collect();
-    let first = maps.first()?;
-    let swap = first.1.orientation.transposes();
-    let pitch = |(stage, l, m): &(Stage, &Layout, &OpcodeGainMap)| match stage {
+    let swap = l.orientation.transposes();
+    let pitch = |(stage, m): &(Stage, &OpcodeGainMap)| match stage {
         Stage::Cfa => [m.col_pitch, m.row_pitch],
         Stage::Rgb => [
             lcm(m.col_pitch, l.cfa_period[0]),
@@ -218,14 +250,14 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
     }
     let most_points_per_cell = maps
         .iter()
-        .map(|(_, _, m)| m.points_h as u64 * m.points_v as u64)
+        .map(|(_, m)| m.points_h as u64 * m.points_v as u64)
         .max()?;
     if most_points_per_cell * (pw * ph) as u64 > ProbeValue::MAX_DATA as u64 {
         return None;
     }
     let frame_space_planes: Vec<Vec<GainGrid>> = maps
         .iter()
-        .map(|(stage, l, m)| {
+        .map(|(stage, m)| {
             let n = match stage {
                 Stage::Cfa => 1,
                 Stage::Rgb => m.map_planes,
@@ -233,22 +265,19 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
             (0..n).map(|p| to_frame(&m.grid(p), l)).collect()
         })
         .collect();
-    let frame = |l: &Layout| {
-        if swap { [l.crop[1], l.crop[0]] } else { l.crop }
-    };
+    let [fw, fh] = if swap { [l.crop[1], l.crop[0]] } else { l.crop };
     let mut grids = Vec::with_capacity((period[0] * period[1]) as usize);
     for oy in 0..period[1] {
         for ox in 0..period[0] {
             let mut cell: Option<GainGrid> = None;
-            for (mi, &(stage, l, m)) in maps.iter().enumerate() {
-                let [fw, fh] = frame(l);
-                let (cx, cy) = l.orientation.map(
-                    ox.min(fw - 1) as usize,
-                    oy.min(fh - 1) as usize,
-                    l.crop[0] as usize,
-                    l.crop[1] as usize,
-                );
-                let (sx, sy) = (cx as u32 + l.crop_origin[0], cy as u32 + l.crop_origin[1]);
+            let (cx, cy) = l.orientation.map(
+                ox.min(fw - 1) as usize,
+                oy.min(fh - 1) as usize,
+                l.crop[0] as usize,
+                l.crop[1] as usize,
+            );
+            let (sx, sy) = (cx as u32 + l.crop_origin[0], cy as u32 + l.crop_origin[1]);
+            for (mi, &(stage, m)) in maps.iter().enumerate() {
                 debug_assert!(m.left < m.col_pitch && m.top < m.row_pitch);
                 if (sx + m.col_pitch - m.left) % m.col_pitch != 0
                     || (sy + m.row_pitch - m.top) % m.row_pitch != 0
@@ -378,7 +407,7 @@ pub(crate) struct OpcodeWarp {
     centre: [f64; 2],
 }
 
-pub(crate) fn parse_warps(list: &[u8]) -> Vec<OpcodeWarp> {
+fn parse_warps(list: &[u8]) -> Vec<OpcodeWarp> {
     let mut out = Vec::new();
     let mut skip_next = false;
     for op in ops(list) {
@@ -549,7 +578,7 @@ fn tangential_shift_bound_px(m: f64, max_abs_kt: f64) -> f64 {
     4.0 * m * max_abs_kt
 }
 
-pub(crate) fn to_lens_warp(warps: &[OpcodeWarp], f: &StageFrame) -> Option<LensWarp> {
+fn to_lens_warp(warps: &[OpcodeWarp], f: &StageFrame) -> Option<LensWarp> {
     let m = opcode_model(warps, f)?;
     crate::warp::fill_frame(m.centre, m.size, m.ratio)
 }
@@ -609,7 +638,7 @@ pub(crate) struct OpcodeVignette {
     centre: [f64; 2],
 }
 
-pub(crate) fn parse_vignettes(list: &[u8]) -> Vec<OpcodeVignette> {
+fn parse_vignettes(list: &[u8]) -> Vec<OpcodeVignette> {
     ops(list)
         .into_iter()
         .filter(|op| op.id == FIX_VIGNETTE_RADIAL_ID && op.params.len() == 7 * 8)
@@ -649,8 +678,8 @@ pub(crate) fn within_the_gains_shading_tools_accept(map: GainMap) -> GainMap {
 
 const VIGNETTE_GRID_SIDE: u32 = 33;
 
-pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Option<GainGrid> {
-    if vignettes.is_empty() || vignettes.iter().any(|(_, f)| !f.valid()) {
+fn vignette_grid(vignettes: &[OpcodeVignette], f: &StageFrame) -> Option<GainGrid> {
+    if vignettes.is_empty() || !f.valid() {
         return None;
     }
     let n = VIGNETTE_GRID_SIDE;
@@ -658,10 +687,10 @@ pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Optio
     for j in 0..n {
         for i in 0..n {
             let (u, v) = (i as f64 / (n - 1) as f64, j as f64 / (n - 1) as f64);
+            let p = f.stage_pos(u, v);
             let mut g = 1.0f64;
-            for (op, f) in vignettes {
+            for op in vignettes {
                 let (c, m) = f.centre(op.centre);
-                let p = f.stage_pos(u, v);
                 let r2 = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)) / (m * m).max(1e-12);
                 g *= 1.0 + op.k.iter().rev().fold(0.0, |acc, k| (acc + k) * r2);
             }
@@ -902,7 +931,7 @@ pub(crate) mod tests {
                 color: &color,
                 cfa_period: [2, 2],
             };
-            let gm = to_gain_map(&[(Stage::Cfa, layout, maps.clone())]).unwrap();
+            let gm = to_gain_map(&[(Stage::Cfa, &maps)], &layout).unwrap();
             assert_eq!(gm.period(), [2, 2]);
             let size = if o.transposes() {
                 Size::new(ch, cw)
@@ -956,7 +985,7 @@ pub(crate) mod tests {
             color: &rggb,
             cfa_period: [2, 2],
         };
-        let gm = to_gain_map(&[(Stage::Rgb, layout, maps)]).unwrap();
+        let gm = to_gain_map(&[(Stage::Rgb, &maps)], &layout).unwrap();
         assert_eq!(
             gm.period(),
             [2, 2],
@@ -993,7 +1022,7 @@ pub(crate) mod tests {
             color: &color,
             cfa_period: [2, 2],
         };
-        assert!(to_gain_map(&[(Stage::Cfa, layout, maps)]).is_none());
+        assert!(to_gain_map(&[(Stage::Cfa, &maps)], &layout).is_none());
     }
 
     #[test]
@@ -1044,27 +1073,10 @@ pub(crate) mod tests {
             cfa_period: [2, 2],
         };
         let start = std::time::Instant::now();
-        assert!(to_gain_map(&[(Stage::Cfa, layout, maps.clone())]).is_none());
+        assert!(to_gain_map(&[(Stage::Cfa, &maps)], &layout).is_none());
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
-        let layout = Layout {
-            stage: [64, 64],
-            crop_origin: [0, 0],
-            crop: [64, 64],
-            orientation: Orient::Normal,
-            color: &color,
-            cfa_period: [2, 2],
-        };
-        assert!(to_gain_map(&[(Stage::Cfa, layout, vec![maps[4].clone()])]).is_some());
-        let layout = Layout {
-            stage: [64, 64],
-            crop_origin: [0, 0],
-            crop: [64, 64],
-            orientation: Orient::Normal,
-            color: &color,
-            cfa_period: [2, 2],
-        };
-        let with_8 = vec![maps[3].clone(), maps[4].clone()];
-        assert!(to_gain_map(&[(Stage::Cfa, layout, with_8)]).is_none());
+        assert!(to_gain_map(&[(Stage::Cfa, &maps[4..5])], &layout).is_some());
+        assert!(to_gain_map(&[(Stage::Cfa, &maps[3..5])], &layout).is_none());
     }
 
     pub(crate) fn rectilinear_params(sets: &[[f64; 6]], centre: [f64; 2]) -> Vec<u8> {
@@ -1337,7 +1349,7 @@ pub(crate) mod tests {
             crop: [301, 201],
             orientation: Orient::Rotate90,
         };
-        let grid = vignette_grid(&[(v[0].clone(), f)]).unwrap();
+        let grid = vignette_grid(&v[..1], &f).unwrap();
         assert!(
             (grid.gain_at(0.5, 0.5) - 1.0).abs() < 1e-4,
             "the centre is flat; a corner gets the full polynomial at r ≈ 1"
@@ -1371,7 +1383,7 @@ pub(crate) mod tests {
                 FIX_VIGNETTE_RADIAL_ID,
                 vignette_params(k, [0.5, 0.5]),
             )]));
-            vignette_grid(&[(v[0].clone(), f)])
+            vignette_grid(&v[..1], &f)
         };
         assert!(
             grid([0.0005, 0.0, 0.0, 0.0, 0.0]).is_none(),

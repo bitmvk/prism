@@ -6,10 +6,11 @@ use prism_core::jpeg;
 use prism_core::orientation::{apply_orientation, size_once_upright};
 use prism_core::poison;
 use prism_core::raw::{
-    HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, RAW_EXTENSIONS, has_raw_signature, is_raw_name,
+    self, HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, RAW_EXTENSIONS, has_raw_signature, is_raw_name,
 };
 use rune::FileHandle;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -459,12 +460,10 @@ pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Th
 }
 
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
-    let src = memory_source(bytes);
-    if has_raw_signature(&src.bytes) {
+    let bytes = Arc::new(bytes);
+    if has_raw_signature(&bytes) {
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
-        if let Ok(Some((size, rgba))) =
-            prism_core::Engine::embedded_preview_at_least(&src, long_edge)
-        {
+        if let Ok(Some((size, rgba))) = raw::embedded_preview_at_least(bytes.clone(), long_edge) {
             let img =
                 image::RgbaImage::from_raw(size.w, size.h, rgba).ok_or("bad embedded preview")?;
             return Ok(fit_thumb(image::DynamicImage::ImageRgba8(img), long_edge));
@@ -472,7 +471,7 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
     }
     let decode = || -> image::ImageResult<image::DynamicImage> {
         let scaled = crate::guard(
-            || Ok(scaled_jpeg(&src.bytes, long_edge)),
+            || Ok(scaled_jpeg(&bytes, long_edge)),
             |why| {
                 eprintln!("prism: the scaled JPEG decoder panicked: {why}");
             },
@@ -480,7 +479,7 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
         let (mut img, orientation) = match scaled.ok().flatten() {
             Some(scaled) => scaled,
             None => {
-                let (dec, orientation) = decoder(&src.bytes)?;
+                let (dec, orientation) = decoder(&bytes)?;
                 (image::DynamicImage::from_decoder(dec)?, orientation)
             }
         };
@@ -491,55 +490,13 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
     Ok(fit_thumb(img, long_edge))
 }
 
-const MAX_JPEG_DECODING_BUFFER_BYTES: usize = 512 << 20;
-
-fn scaled_jpeg(
-    bytes: &[u8],
-    long_edge: u32,
-) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
+fn scaled_jpeg(bytes: &[u8], long_edge: u32) -> Option<(image::DynamicImage, Orientation)> {
     if !bytes.starts_with(jpeg::START_OF_IMAGE) {
         return None;
     }
-    let mut dec = jpeg_decoder::Decoder::new(bytes);
-    dec.set_max_decoding_buffer_size(MAX_JPEG_DECODING_BUFFER_BYTES);
-    dec.read_info().ok()?;
-    let info = dec.info()?;
-    if !matches!(
-        info.pixel_format,
-        jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8
-    ) {
-        return None;
-    }
-    let (width, height) = (u32::from(info.width), u32::from(info.height));
-    let long = width.max(height);
-    if long / 2 < long_edge {
-        return None;
-    }
-    let fit = |side: u32| (u64::from(side) * u64::from(long_edge)).div_ceil(u64::from(long)) as u16;
-    let (width, height) = dec.scale(fit(width), fit(height)).ok()?;
-    let pixels = dec.decode().ok()?;
-    let (width, height) = (u32::from(width), u32::from(height));
-    let img = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => {
-            image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, pixels)?)
-        }
-        jpeg_decoder::PixelFormat::L8 => {
-            image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(width, height, pixels)?)
-        }
-        _ => return None,
-    };
-    let orientation = dec
-        .exif_data()
-        .and_then(image::metadata::Orientation::from_exif_chunk)
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    Some((img, orientation))
-}
-
-fn memory_source(bytes: Vec<u8>) -> prism_core::io::MemorySource {
-    prism_core::io::MemorySource {
-        id: prism_core::edit::SourceId(String::new()),
-        bytes: std::sync::Arc::new(bytes),
-    }
+    let jpeg = jpeg::ScalableJpeg::read(bytes)?;
+    let halves_at_least = jpeg.long_edge() / 2 >= long_edge;
+    halves_at_least.then(|| jpeg.decode_at_least(long_edge))?
 }
 
 fn decoder(
@@ -556,33 +513,10 @@ fn decoder(
 }
 
 const HEADER_READ_BYTES: u64 = 512 * 1024;
-const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
-const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
 
 fn upright_aspect(stored: Size, orientation: Orientation) -> f32 {
     let upright = size_once_upright(stored, orientation);
     Aspect::of_frame(ImageSize::new(upright.w, upright.h)).ratio()
-}
-
-fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
-    let orientation = u8::try_from(crate::exif::ifd0_orientation(head)?).ok()?;
-    let sizes: Vec<(u32, u32)> = head
-        .windows(jpeg::START_OF_IMAGE_AND_NEXT_MARKER.len())
-        .enumerate()
-        .filter(|(_, w)| *w == jpeg::START_OF_IMAGE_AND_NEXT_MARKER)
-        .filter_map(|(at, _)| jpeg::colour_frame_size(&head[at..]))
-        .collect();
-    let repeats = |size: (u32, u32)| sizes.iter().filter(|s| **s == size).count();
-    let (w, h) = sizes
-        .iter()
-        .copied()
-        .filter(|&(w, h)| w.max(h) >= MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
-        .filter(|&size| repeats(size) < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE)
-        .min_by_key(|&(w, h)| w.max(h))?;
-    Some(upright_aspect(
-        Size::new(w, h),
-        Orientation::from_exif(orientation).unwrap_or(Orientation::NoTransforms),
-    ))
 }
 
 pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
@@ -598,11 +532,11 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         .reader()
         .and_then(|r| r.take(HEADER_READ_BYTES).read_to_end(&mut head))
         .map_err(|e| e.to_string())?;
-    let raw = has_raw_signature(&head);
-    if !raw && let Ok(a) = aspect(&head) {
+    let is_raw = has_raw_signature(&head);
+    if !is_raw && let Ok(a) = aspect(&head) {
         return Ok(a);
     }
-    if !raw
+    if !is_raw
         && is_heif(&head)
         && let Some((w, h)) = heif_size(&head)
         && w > 0
@@ -610,10 +544,7 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     {
         return Ok(w as f32 / h as f32);
     }
-    if raw && let Some(a) = raw_preview_aspect_in_its_head(&head) {
-        return Ok(a);
-    }
-    if raw && let Some(a) = crate::exif::tiff_raw_aspect(&head) {
+    if is_raw && let Some(a) = raw::aspect_in_head(&head) {
         return Ok(a);
     }
     let bytes = if (head.len() as u64) < HEADER_READ_BYTES {
@@ -621,22 +552,18 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     } else {
         handle.read_bytes().map_err(|e| e.to_string())?
     };
-    let src = memory_source(bytes);
-    if raw {
-        if let Some(a) = crate::exif::tiff_raw_aspect(&src.bytes) {
+    let bytes = Arc::new(bytes);
+    if is_raw {
+        if let Some(a) = raw::aspect_in_tiff_directories(&bytes) {
             return Ok(a);
         }
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
-        if let Ok(Some(a)) = prism_core::Engine::raw_aspect(&src) {
-            return Ok(a);
-        }
-        if let Ok(Some((size, _))) =
-            prism_core::Engine::embedded_preview_at_least(&src, MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
-        {
+        let smallest = raw::SMALLEST_PREVIEW_WITH_THE_ASPECT_OF_ITS_RAW;
+        if let Ok(Some((size, _))) = raw::embedded_preview_at_least(bytes.clone(), smallest) {
             return Ok(upright_aspect(size, Orientation::NoTransforms));
         }
     }
-    aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
+    aspect(&bytes).map_err(|e| format!("can't read its size: {e}"))
 }
 
 const HEIF_BRANDS: [&[u8; 4]; 12] = [

@@ -672,8 +672,13 @@ impl State {
                     let rendered =
                         export::render_photo(&eng, &rec, source_exif.as_deref(), &choice)?;
                     drop(photo_source);
-                    let file = export::encode_file(rendered, &choice, &*media)?;
-                    let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
+                    let file = export::encode_file(rendered, &*media)?;
+                    let name = media.write_export(
+                        &location,
+                        &name,
+                        choice.encoder().mime(),
+                        &file.bytes,
+                    )?;
                     Ok(ExportOut {
                         name,
                         location: location.label(),

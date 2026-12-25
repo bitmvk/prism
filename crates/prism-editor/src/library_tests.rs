@@ -1565,7 +1565,8 @@ fn a_batch_exports_each_photo_in_its_own_range() {
 
 #[test]
 fn hdr_exports_have_their_own_format_and_space_in_settings() {
-    use crate::export::{ColorSpaceChoice, FileFormat};
+    use crate::export::FileFormat;
+    use prism_core::ExportSpace;
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
@@ -1581,9 +1582,9 @@ fn hdr_exports_have_their_own_format_and_space_in_settings() {
     );
     let s = &rt.state.settings;
     assert_eq!(s.export_hdr_format, FileFormat::Jxl);
-    assert_eq!(s.export_hdr_space, ColorSpaceChoice::Rec2100Hlg);
+    assert_eq!(s.export_hdr_space, ExportSpace::Rec2100Hlg);
     assert_eq!(s.export_format, FileFormat::Jpeg);
-    assert_eq!(s.export_color_space, ColorSpaceChoice::Srgb);
+    assert_eq!(s.export_color_space, ExportSpace::Srgb);
 }
 
 fn the_engines_data_changes(rt: &mut Rt) {
@@ -2277,7 +2278,7 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     tap(&mut rt, "setting-export-size-ok");
     assert_eq!(
         rt.state.settings.export_size,
-        crate::export::SizeChoice::LongEdge(80),
+        prism_core::ExportSize::LongEdge(80),
         "OK takes the typed size"
     );
     tap(&mut rt, "settings-back");
@@ -2466,15 +2467,16 @@ fn settings_hold_the_export_defaults() {
     );
     tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_LOCATION);
     use crate::export::*;
+    use prism_core::{ExportSize, ExportSpace, SharpenAmount, SharpenMedium};
     let st = &rt.state.settings;
     assert_eq!(st.export_format, FileFormat::Jxl);
     assert_eq!(st.export_quality, ExportQuality::Lossless);
     assert_eq!(st.export_bit_depth, BitDepthChoice::High);
-    assert_eq!(st.export_size, SizeChoice::LongEdge(2048));
-    assert_eq!(st.export_color_space, ColorSpaceChoice::Rec2020);
+    assert_eq!(st.export_size, ExportSize::LongEdge(2048));
+    assert_eq!(st.export_color_space, ExportSpace::Rec2020);
     assert_eq!(
         st.export_sharpening,
-        SharpenChoice::On(Medium::GlossyPaper, Amount::Low)
+        SharpenChoice::On(SharpenMedium::GlossyPaper, SharpenAmount::Low)
     );
     assert!(st.keep_location);
     assert_eq!(st.export_location, ExportLocation::PrismAlbum);
@@ -2482,7 +2484,7 @@ fn settings_hold_the_export_defaults() {
 
 #[test]
 fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
-    use crate::export::SizeChoice;
+    use prism_core::ExportSize;
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
@@ -2501,7 +2503,7 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
         Screen::Settings,
         "Back closed only the dialog"
     );
-    assert_eq!(rt.state.settings.export_size, SizeChoice::Original);
+    assert_eq!(rt.state.settings.export_size, ExportSize::Original);
     assert!(
         rt.state.lib.settings.size_edge.is_none(),
         "the field doesn't come back"
@@ -2518,7 +2520,7 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "3000"));
     tap(&mut rt, "setting-export-size-ok");
     assert!(!has(&rt, "settings-dialog"));
-    assert_eq!(rt.state.settings.export_size, SizeChoice::LongEdge(3000));
+    assert_eq!(rt.state.settings.export_size, ExportSize::LongEdge(3000));
     assert_eq!(text_of(&rt, "setting-export-size-detail"), "3000 px");
     assert!(rt.state.lib.settings.size_edge.is_none());
 }
@@ -2898,7 +2900,7 @@ fn a_desktop_settings_dropdown_and_dialog_take_clicks_above_the_settings() {
     tap(&mut rt, "setting-export-size-ok");
     assert_eq!(
         rt.state.settings.export_size,
-        crate::export::SizeChoice::LongEdge(3000)
+        prism_core::ExportSize::LongEdge(3000)
     );
     assert!(settings_float(&rt), "and closing it leaves Settings open");
 }

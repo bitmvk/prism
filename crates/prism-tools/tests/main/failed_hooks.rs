@@ -321,7 +321,7 @@ fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
         .expect("the preview runs the tool");
     let exported = eng.export_image(
         &rec,
-        prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+        prism_core::ExportDepth::Eight,
         prism_core::ExportSize::Original,
         None,
     );
@@ -383,7 +383,7 @@ fn a_tool_whose_identity_hook_fails_is_left_out_marked_on_its_row_and_refuses_ex
 fn export_refusal(eng: &Engine, rec: &prism_core::EditRecord) -> String {
     let exported = eng.export_image(
         rec,
-        prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+        prism_core::ExportDepth::Eight,
         prism_core::ExportSize::Original,
         None,
     );
@@ -454,7 +454,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
     );
     let exported = eng.export_image(
         &rec,
-        prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+        prism_core::ExportDepth::Eight,
         prism_core::ExportSize::Original,
         None,
     );

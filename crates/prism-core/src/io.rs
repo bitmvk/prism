@@ -32,13 +32,12 @@ pub enum IoError {
 
 pub(crate) const PX_PER_MEGAPIXEL: u64 = 1_000_000;
 
-pub(crate) fn check_megapixels(
-    width: u32,
-    height: u32,
-    max_megapixels: u32,
-) -> Result<(), IoError> {
-    if max_megapixels > 0 && width as u64 * height as u64 > max_megapixels as u64 * PX_PER_MEGAPIXEL
-    {
+pub(crate) fn exceeds_megapixels(size: Size, max_megapixels: u32) -> bool {
+    max_megapixels > 0 && size.w as u64 * size.h as u64 > max_megapixels as u64 * PX_PER_MEGAPIXEL
+}
+
+pub fn check_megapixels(width: u32, height: u32, max_megapixels: u32) -> Result<(), IoError> {
+    if exceeds_megapixels(Size::new(width, height), max_megapixels) {
         return Err(IoError::TooLarge {
             width,
             height,
@@ -866,6 +865,13 @@ mod saved_record_tests {
     use super::*;
     use crate::edit::{IdError, Instance, InstanceId, RecordError, SourceRef, StackEntry};
     use crate::registry::{DeviceLimits, Registry};
+
+    #[test]
+    fn the_megapixel_cap_is_a_strict_limit_that_zero_disables() {
+        assert!(!exceeds_megapixels(Size::new(8000, 8000), 64));
+        assert!(exceeds_megapixels(Size::new(8001, 8000), 64));
+        assert!(!exceeds_megapixels(Size::new(u32::MAX, u32::MAX), 0));
+    }
 
     fn admit(saved: SavedRecord) -> Result<EditRecord, RecordError> {
         saved.into_current(&Registry::new(DeviceLimits::DESKTOP))

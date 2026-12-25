@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{c_char, c_int, c_void};
+use std::ptr::NonNull;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Samples<'a> {
@@ -12,7 +14,6 @@ pub enum Samples<'a> {
 pub struct Image<'a> {
     pub width: u32,
     pub height: u32,
-    pub has_alpha: bool,
     pub samples: Samples<'a>,
 }
 
@@ -57,7 +58,6 @@ pub struct Options<'a> {
 struct PrismJxlParams {
     width: u32,
     height: u32,
-    channels: u32,
     bits: u32,
     lossless: i32,
     quality: f32,
@@ -74,6 +74,7 @@ struct PrismJxlParams {
 
 unsafe extern "C" {
     fn prism_jxl_runner_create() -> *mut c_void;
+    fn prism_jxl_runner_destroy(runner: *mut c_void);
     fn prism_jxl_encode(
         p: *const PrismJxlParams,
         runner: *mut c_void,
@@ -87,57 +88,36 @@ unsafe extern "C" {
     fn prism_jxl_free(out: *mut u8);
 }
 
-struct ParallelRunner(std::ptr::NonNull<c_void>);
+struct ParallelRunner(NonNull<c_void>);
 
 unsafe impl Send for ParallelRunner {}
 
-static IDLE_PARALLEL_RUNNERS: std::sync::Mutex<Vec<ParallelRunner>> =
-    std::sync::Mutex::new(Vec::new());
+static IDLE_RUNNER: Mutex<Option<ParallelRunner>> = Mutex::new(None);
 
-struct BorrowedRunner(Option<ParallelRunner>);
+fn idle_runner() -> MutexGuard<'static, Option<ParallelRunner>> {
+    IDLE_RUNNER.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
-impl BorrowedRunner {
-    fn take() -> Result<Self, String> {
-        let idle = IDLE_PARALLEL_RUNNERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop();
-        let runner = match idle {
-            Some(runner) => runner,
-            None => std::ptr::NonNull::new(unsafe { prism_jxl_runner_create() })
-                .map(ParallelRunner)
-                .ok_or_else(|| "JPEG XL: out of memory for the thread pool".to_string())?,
-        };
-        Ok(Self(Some(runner)))
-    }
-
-    fn as_ptr(&self) -> *mut c_void {
-        self.0
-            .as_ref()
-            .expect("a borrowed runner is held until it is dropped")
-            .0
-            .as_ptr()
+impl ParallelRunner {
+    fn idle_or_new() -> Result<Self, String> {
+        let idle = idle_runner().take();
+        idle.or_else(|| NonNull::new(unsafe { prism_jxl_runner_create() }).map(Self))
+            .ok_or_else(|| "JPEG XL: out of memory for the thread pool".to_string())
     }
 }
 
-impl Drop for BorrowedRunner {
+impl Drop for ParallelRunner {
     fn drop(&mut self) {
-        if let Some(runner) = self.0.take() {
-            IDLE_PARALLEL_RUNNERS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(runner);
-        }
+        unsafe { prism_jxl_runner_destroy(self.0.as_ptr()) }
     }
 }
 
 pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
-    let channels = if img.has_alpha { 4 } else { 3 };
     let (bits, ptr, len, count) = match img.samples {
         Samples::U8(s) => (8, s.as_ptr() as *const c_void, s.len(), s.len()),
         Samples::U16NativeEndian(s) => (16, s.as_ptr() as *const c_void, size_of_val(s), s.len()),
     };
-    let expected = img.width as usize * img.height as usize * channels as usize;
+    let expected = img.width as usize * img.height as usize * RGB_CHANNELS;
     if count != expected || expected == 0 {
         return Err(format!(
             "{count} samples for a {}×{} image",
@@ -170,7 +150,6 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
     let p = PrismJxlParams {
         width: img.width,
         height: img.height,
-        channels,
         bits,
         lossless: matches!(opts.quality, Quality::Lossless) as i32,
         quality: match opts.quality {
@@ -190,11 +169,11 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
     let mut out: *mut u8 = std::ptr::null_mut();
     let mut out_len = 0usize;
     let mut err = [0 as c_char; ERROR_MESSAGE_CAPACITY];
-    let runner = BorrowedRunner::take()?;
+    let runner = ParallelRunner::idle_or_new()?;
     let ok = unsafe {
         prism_jxl_encode(
             &p,
-            runner.as_ptr(),
+            runner.0.as_ptr(),
             ptr,
             len,
             &mut out,
@@ -203,7 +182,8 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
             err.len(),
         )
     };
-    drop(runner);
+    let one_more_than_is_kept = idle_runner().replace(runner);
+    drop(one_more_than_is_kept);
     if ok == 0 || out.is_null() {
         let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
         return Err(format!("JPEG XL: {}", msg.to_string_lossy()));
@@ -213,6 +193,7 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+const RGB_CHANNELS: usize = 3;
 const ERROR_MESSAGE_CAPACITY: usize = 256;
 
 mod jxl_enum {
@@ -249,7 +230,6 @@ mod tests {
         let img = Image {
             width: 16,
             height: 8,
-            has_alpha: false,
             samples: Samples::U16NativeEndian(&px),
         };
         let exif = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
@@ -296,12 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn encodes_running_at_once_each_borrow_their_own_thread_pool() {
+    fn encodes_running_at_once_each_use_their_own_thread_pool_and_leave_one() {
         let px = gradient(16, 8);
         let img = Image {
             width: 16,
             height: 8,
-            has_alpha: false,
             samples: Samples::U16NativeEndian(&px),
         };
         let opts = Options {
@@ -319,6 +298,7 @@ mod tests {
                 .collect()
         });
         assert!(together.iter().all(|jxl| *jxl == alone));
+        assert!(idle_runner().is_some());
     }
 
     #[test]
@@ -326,7 +306,6 @@ mod tests {
         let img = Image {
             width: 4,
             height: 4,
-            has_alpha: true,
             samples: Samples::U8(&[0; 3]),
         };
         let opts = Options {
