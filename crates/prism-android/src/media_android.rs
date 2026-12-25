@@ -196,7 +196,7 @@ const fn unpremultiply_reciprocals() -> [u32; 256] {
     let mut alpha = 1usize;
     while alpha < reciprocals.len() {
         let alpha_u32 = alpha as u32;
-        reciprocals[alpha] = (scaled_max + alpha_u32 - 1) / alpha_u32;
+        reciprocals[alpha] = scaled_max.div_ceil(alpha_u32);
         alpha += 1;
     }
     reciprocals
