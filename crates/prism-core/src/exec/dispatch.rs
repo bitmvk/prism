@@ -391,7 +391,7 @@ impl<'a> Exec<'a> {
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
-        if result == PixelResult::Mosaic
+        if result.probe() == Probe::Given
             && let [only_tool] = tools
         {
             site.probe = Some(only_tool.id());
@@ -788,7 +788,7 @@ impl<'a> Exec<'a> {
             })
             .collect();
         let budget = (self.frames_budget_of_this_tile())
-            .saturating_sub(self.frame_bytes_the_drag_reads_beside_pass_outputs(inst, input)?);
+            .saturating_sub(self.frame_bytes_the_drag_reads_beside_pass_outputs(inst, input));
         let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
         let runs_with = |kept: &BTreeSet<usize>| {
             KeptPassOutputs::passes_to_run(graph, |i| kept.contains(&i), planned)

@@ -2,6 +2,7 @@ use prism_core::geom::{Rect, Size};
 use prism_core::package::PackageError;
 use prism_core::tool::{Caller, Ctx, ReachPx, ToolDef};
 use prism_core::{DeviceLimits, RegisterError, Registry};
+use std::sync::Arc;
 
 fn package(kind: &str, extra_params: &str, files: &[(&str, &str)]) -> ToolDef {
     try_package("mask", kind, extra_params, files).unwrap()
@@ -459,6 +460,119 @@ fn only_a_tool_reading_the_mosaic_may_include_its_raw_noise() {
         matches!(&unresolved, RegisterError::Shader { unresolved_name: Some(n), .. } if n == "core_raw_noise"),
         "{unresolved}"
     );
+}
+
+#[test]
+fn only_a_shader_that_is_given_the_probe_may_read_it() {
+    const READS_IT_ON_LINE_2: &str = "\n    let probed = core_probe();\n    ";
+    const READS_A_LENGTH_ON_LINE_2: &str = "\n    let probed = core_probe_len();\n    ";
+    const READS_DATA_ON_LINE_2: &str = "\n    let probed = core_probe_data(0u);\n    ";
+    let added = |output: &str, input: &str, kind: &str, files: &[(&str, &str)]| {
+        let toml = prism_core::package::in_this_package_format(&format!(
+            "id = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\n\
+             output = \"{output}\"\ninput = \"{input}\"\n\n\
+             [[params]]\nkey = \"strokes\"\nlabel = \"Strokes\"\nkind = \"strokes\"\n\n[kind]\n{kind}"
+        ));
+        let mut all: Vec<(&str, &str)> = vec![("tool.toml", &toml), ("icon.svg", "<svg/>")];
+        all.extend_from_slice(files);
+        let mut def = ToolDef::from_files(&|name| {
+            (all.iter().find(|(file, _)| *file == name)).map(|(_, text)| text.as_bytes().to_vec())
+        })
+        .unwrap();
+        if kind.contains("geometry") {
+            (def.callbacks).set_inverse(Arc::new(|_, _, _| Ok(Arc::new(|_, at| Ok(at.to_vec())))));
+        }
+        Registry::new(DeviceLimits::MOBILE).add_tool(def)
+    };
+    let pixel_file = "type = \"pixel\"\nwgsl = \"s.wgsl\"\n";
+    let geometry = "type = \"geometry\"\nwgsl = \"s.wgsl\"\n";
+    let brush = "type = \"brush\"\nwgsl = \"s.wgsl\"\nstrokes = \"strokes\"\n";
+    let passes = |head: &str, wgsl: &str, format: &str| {
+        format!(
+            "{head}output = \"out\"\n\n[[kind.passes]]\nname = \"p\"\nwgsl = \"{wgsl}\"\n\
+             writes = {{ name = \"out\", format = \"{format}\" }}\n"
+        )
+    };
+    let filter = "type = \"filter\"\n";
+    let demosaic = "type = \"demosaic\"\npatterns = [[2, 2]]\n";
+    let with_a_pixel_shortcut =
+        "type = \"filter\"\npixel = { wgsl = \"s.wgsl\", covers = [\"p\"] }\n";
+    let image_pass = "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(0.0); }";
+    let apply = |reads: &str, value: &str| {
+        format!(
+            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> {value} {{{reads}return {value}(px.x); }}"
+        )
+    };
+    let run = |reads: &str, value: &str| {
+        format!("fn run(ctx: PassCtx, p: Params) -> {value} {{{reads}return {value}(0.0); }}")
+    };
+    let inverse = format!(
+        "fn inverse(at: vec2f, ctx: PixelCtx, p: Params) -> vec2f {{{READS_IT_ON_LINE_2}return at; }}"
+    );
+    let paint = format!(
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {{{READS_IT_ON_LINE_2}return core_dab_base(); }}"
+    );
+
+    let refused = [
+        (
+            "image",
+            "rgb",
+            pixel_file.to_string(),
+            apply(READS_IT_ON_LINE_2, "vec4f"),
+        ),
+        (
+            "mask",
+            "rgb",
+            pixel_file.to_string(),
+            apply(READS_A_LENGTH_ON_LINE_2, "f32"),
+        ),
+        ("image", "rgb", geometry.to_string(), inverse),
+        ("mask", "rgb", brush.to_string(), paint),
+        (
+            "mask",
+            "rgb",
+            passes(filter, "s.wgsl", "r32f"),
+            run(READS_DATA_ON_LINE_2, "f32"),
+        ),
+        (
+            "image",
+            "mosaic",
+            passes(demosaic, "s.wgsl", "rgba32f"),
+            run(READS_IT_ON_LINE_2, "vec4f"),
+        ),
+        (
+            "image",
+            "rgb",
+            passes(with_a_pixel_shortcut, "p.wgsl", "rgba32f"),
+            apply(READS_IT_ON_LINE_2, "vec4f"),
+        ),
+    ];
+    for (output, input, kind, shader) in &refused {
+        let files = [("s.wgsl", shader.as_str()), ("p.wgsl", image_pass)];
+        let msg = match added(output, input, kind, &files) {
+            Err(e @ RegisterError::Shader { .. }) => e.to_string(),
+            other => panic!("{kind} was given no probe to read: {other:?}"),
+        };
+        assert!(msg.contains("s.wgsl:2: `core_probe"), "{kind}: {msg}");
+        assert!(
+            msg.contains("the passes of a filter that writes an image"),
+            "{msg}"
+        );
+    }
+
+    let reads_all =
+        "\n    let probed = core_probe().x + f32(core_probe_len()) + core_probe_data(0u);\n    ";
+    let given = [
+        (
+            "rgb",
+            passes(filter, "s.wgsl", "rgba32f"),
+            run(reads_all, "vec4f"),
+        ),
+        ("mosaic", pixel_file.to_string(), apply(reads_all, "vec4f")),
+    ];
+    for (input, kind, shader) in &given {
+        added("image", input, kind, &[("s.wgsl", shader)]).unwrap();
+    }
 }
 
 #[test]
