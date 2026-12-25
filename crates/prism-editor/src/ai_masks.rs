@@ -491,7 +491,6 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
 fn default_choices(s: &State) -> crate::settings_ui::Choices {
     let current = default_model(s);
     crate::settings_ui::Choices {
-        title: "Default model",
         message: Some("The model new Subject and Background masks use.".into()),
         key: crate::ai_masks::keys::SETTINGS_AI_DEFAULT,
         options: (default_candidates(s).into_iter())
@@ -505,9 +504,7 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
                 )
             })
             .collect(),
-        extra: Vec::new(),
-        ok: None,
-        back: None,
+        ..crate::settings_ui::Choices::empty("Default model")
     }
 }
 
@@ -605,7 +602,6 @@ impl EdgeChoice {
     fn settings_dialog(self) -> crate::settings_ui::Choices {
         let key = self.settings_key;
         crate::settings_ui::Choices {
-            title: self.title,
             message: Some(self.about.into()),
             key,
             options: (self.options.into_iter())
@@ -618,9 +614,7 @@ impl EdgeChoice {
                     )
                 })
                 .collect(),
-            extra: Vec::new(),
-            ok: None,
-            back: None,
+            ..crate::settings_ui::Choices::empty(self.title)
         }
     }
 

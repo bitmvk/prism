@@ -186,13 +186,10 @@ fn input_choices(
     back: Option<fn(&mut State)>,
 ) -> Choices {
     Choices {
-        title: "Input",
-        message: None,
         key: keys::INPUT,
         options: space_options(keys::INPUT, chosen, back.is_some(), pick),
-        extra: Vec::new(),
-        ok: None,
         back,
+        ..Choices::empty("Input")
     }
 }
 
@@ -220,13 +217,10 @@ fn output_choices(
         move |s, space| pick(s, OutputSpace::Space(space)),
     );
     Choices {
-        title: "Output",
-        message: None,
         key: keys::OUTPUT,
         options: std::iter::once(same).chain(spaces).collect(),
-        extra: Vec::new(),
-        ok: None,
         back,
+        ..Choices::empty("Output")
     }
 }
 
@@ -278,13 +272,11 @@ pub(crate) fn add_choices(s: &State) -> Choices {
             .map(|why| note(s, &format!("Left out {why}"))),
     );
     Choices {
-        title: "Add LUTs",
         message: Some(match count {
             1 => "1 file".to_string(),
             n => format!("{n} files"),
         }),
         key: keys::ADD,
-        options: Vec::new(),
         extra,
         ok: Some(
             dialog_button(Look::of(s), keys::ADD_OK, "Add", DialogTone::Primary)
@@ -294,7 +286,7 @@ pub(crate) fn add_choices(s: &State) -> Choices {
                     crate::settings_ui::close_dialog(s);
                 }),
         ),
-        back: None,
+        ..Choices::empty("Add LUTs")
     }
 }
 
