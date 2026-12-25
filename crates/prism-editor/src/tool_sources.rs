@@ -3,6 +3,7 @@ mod installed_tools;
 use crate::jobs::Jobs;
 use crate::kept_file::KeptFile;
 use crate::session::PendingDropped;
+use crate::state::{EngineIs, THE_GPU_IS_UNAVAILABLE};
 use crate::{State, ToastKind};
 use installed_tools::InstalledTools;
 use prism_core::files::{Durability, write_atomic};
@@ -555,6 +556,10 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
         return;
     };
     if s.sources.installing.contains(id) {
+        return;
+    }
+    if s.engine.is() == EngineIs::CannotStart {
+        s.toast_what_happened(THE_GPU_IS_UNAVAILABLE, ToastKind::Error);
         return;
     }
     let (ns, entry) = (ns.to_string(), entry.clone());

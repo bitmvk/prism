@@ -864,6 +864,37 @@ fn the_source_page_and_the_update_dot_read_the_installed_tools_from_memory() {
     );
 }
 
+fn an_install_ends_without_an_engine_that_can_start(asked_while_it_starts: bool) {
+    let mut rt = app();
+    with_sources(&mut rt, &format!("no-gpu-{asked_while_it_starts}"), web());
+    rt.update(|s, _| check_due(s));
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
+    rt.state.engine.lose();
+    let ask = |rt: &mut Rt| rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
+    if asked_while_it_starts {
+        ask(&mut rt);
+    }
+    rt.update(|s, _| s.gpu_arrived(prism_core::testing::gpu(), false));
+    if !asked_while_it_starts {
+        ask(&mut rt);
+    }
+    assert!(rt.state.sources.installing.is_empty());
+    assert_eq!(
+        crate::app_tests::toast_text(&rt.state),
+        crate::state::THE_GPU_IS_UNAVAILABLE
+    );
+}
+
+#[test]
+fn an_install_asked_for_after_the_engine_could_not_start_says_so() {
+    an_install_ends_without_an_engine_that_can_start(false);
+}
+
+#[test]
+fn an_install_waiting_for_an_engine_that_can_not_start_ends_and_says_so() {
+    an_install_ends_without_an_engine_that_can_start(true);
+}
+
 fn the_sources_are_kept_when_their_file(name: &str, is_damaged_by: fn(&Path)) {
     let mut rt = app();
     let dir = with_sources(&mut rt, &format!("lost-{name}"), web());

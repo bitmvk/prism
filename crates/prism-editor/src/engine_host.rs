@@ -54,6 +54,7 @@ impl State {
         crate::diag::log(format!("engine_cannot_start why={why}"));
         self.toast_what_happened(format!("GPU unavailable: {why}"), ToastKind::Error);
         self.engine.cannot_start();
+        crate::tool_sources::install_those_awaiting_the_device(self);
         library_ui::batch::start_the_waiting_batch(self);
     }
 
