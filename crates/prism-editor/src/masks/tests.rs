@@ -3605,8 +3605,8 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
 
 #[test]
 fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    let mut fitting = Vec::new();
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
-        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         for tool in [
             "bitmvk.mask.brush",
             "bitmvk.mask.radial",
@@ -3615,39 +3615,53 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
         ] {
             let mut rt = opened_at(size);
             let id = add(&mut rt, tool);
-            rt.frame(1.0);
-            let fits = crate::app_tests::panel_fits(
-                &rt,
-                &crate::masks::keys::panel_layer(id),
-                &layer_sliders(&rt.state, id),
-                cap,
-            );
-            if size.1 == 844.0 && tool == "bitmvk.mask.linear" {
-                assert!(fits, "{size:?}: {tool}");
+            if layer_panel_fits(&mut rt, id, size) {
+                fitting.push((size.1, tool));
             }
         }
     }
+    assert_eq!(
+        fitting,
+        [
+            (844.0, "bitmvk.mask.radial"),
+            (844.0, "bitmvk.mask.linear"),
+            (640.0, "bitmvk.mask.linear"),
+            (700.0, "bitmvk.mask.linear"),
+        ],
+        "the panels whose rows all show without scrolling"
+    );
 }
 
 #[test]
 fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
+    let mut fitting = Vec::new();
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
-        let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         let mut rt = opened_at(size);
         add(&mut rt, "bitmvk.mask.linear");
         for tool in ["bitmvk.mask.brush", "bitmvk.mask.radial"] {
             let id = add_layer_of(&mut rt, tool);
-            rt.frame(1.0);
             assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
-            crate::app_tests::panel_fits(
-                &rt,
-                &crate::masks::keys::panel_layer(id),
-                &layer_sliders(&rt.state, id),
-                cap,
-            );
+            if layer_panel_fits(&mut rt, id, size) {
+                fitting.push((size.1, tool));
+            }
             adjust(&mut rt);
         }
     }
+    assert_eq!(
+        fitting,
+        [(844.0, "bitmvk.mask.radial")],
+        "the panels whose rows all show without scrolling"
+    );
+}
+
+fn layer_panel_fits(rt: &mut Runtime<State>, id: InstanceId, window: (f32, f32)) -> bool {
+    rt.frame(1.0);
+    crate::app_tests::panel_fits(
+        rt,
+        &crate::masks::keys::panel_layer(id),
+        &layer_sliders(&rt.state, id),
+        (window.1 / 3.0).floor() + crate::TOOL_ROW_H,
+    )
 }
 
 #[test]
