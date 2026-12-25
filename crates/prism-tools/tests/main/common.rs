@@ -45,7 +45,11 @@ pub fn engine() -> Engine {
     engine_on(gpu())
 }
 
-pub fn engine_on(gpu: prism_core::GpuContext) -> Engine {
+pub fn engine_whose_renders_repeat_bit_for_bit() -> Engine {
+    engine_on(gpu_whose_driver_never_swaps_a_running_shader())
+}
+
+fn engine_on(gpu: prism_core::GpuContext) -> Engine {
     prism_core::engine::KeyedEngine::new(gpu, registry()).engine
 }
 
