@@ -7,6 +7,7 @@ use crate::release::{EarlierReleases, Released};
 use crate::session::SessionLife;
 use crate::turns::{Turn, TurnTaken};
 use prism_core::io::{ReadSeek, SourceIo};
+use prism_core::poison;
 use prism_core::tool::Caller;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,7 +103,7 @@ pub(crate) struct EmbeddedSlot(Arc<Mutex<Option<EmbeddedOut>>>);
 
 impl EmbeddedSlot {
     pub(crate) fn take(&self) -> Option<EmbeddedOut> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+        poison::lock(&self.0).take()
     }
 
     fn sender(&self) -> EmbeddedSender {
@@ -122,7 +123,7 @@ impl EmbeddedSender {
         let Some(slot) = self.0.upgrade() else {
             return false;
         };
-        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(preview);
+        *poison::lock(&slot) = Some(preview);
         true
     }
 }
@@ -679,7 +680,7 @@ impl SourceIo for BytesHandedToTheDecoder {
     }
 
     fn bytes(&self) -> Option<Arc<Vec<u8>>> {
-        self.bytes.lock().unwrap_or_else(|p| p.into_inner()).take()
+        poison::lock(&self.bytes).take()
     }
 }
 

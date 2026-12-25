@@ -1,4 +1,5 @@
 use crate::export::ExportLocation;
+use prism_core::poison;
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
@@ -177,7 +178,7 @@ impl MemoryWarnings {
 
     pub fn memory_ran_low(&self) {
         self.told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let wake = self.wake.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let wake = poison::lock(&self.wake).clone();
         if let Some(wake) = wake {
             wake();
         }
@@ -188,7 +189,7 @@ impl MemoryWarnings {
     }
 
     pub(crate) fn wake_with(&self, wake: rune::Waker) {
-        *self.wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(wake);
+        *poison::lock(&self.wake) = Some(wake);
     }
 }
 
@@ -458,9 +459,7 @@ pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Th
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
     let src = memory_source(bytes);
     if raw_signature(&src.bytes) {
-        let _one = RAW_PREVIEW_DECODE_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
         if let Ok(Some((size, rgba))) =
             prism_core::Engine::embedded_preview_at_least(&src, long_edge)
         {
@@ -627,9 +626,7 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         if let Some(a) = crate::exif::tiff_raw_aspect(&src.bytes) {
             return Ok(a);
         }
-        let _one = RAW_PREVIEW_DECODE_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
         if let Ok(Some(a)) = prism_core::Engine::raw_aspect(&src) {
             return Ok(a);
         }

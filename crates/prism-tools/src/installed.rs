@@ -1,5 +1,6 @@
 use crate::sources::{Entry, released_after_the_bundled_tools};
 use prism_core::package::{PackageAge, PackageError};
+use prism_core::poison;
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
 use prism_core::tool::{ToolDef, ToolId};
 use sha2::{Digest, Sha256};
@@ -163,9 +164,7 @@ fn loaded_by_rev_dir() -> std::sync::MutexGuard<'static, LoadedByRevDir> {
     static LOADED: std::sync::OnceLock<std::sync::Mutex<LoadedByRevDir>> =
         std::sync::OnceLock::new();
     let loaded = LOADED.get_or_init(Default::default);
-    loaded
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    poison::lock(&loaded)
 }
 
 fn load_rev_dir(dir: &Path, id: &str) -> Result<ValidatedTool, String> {

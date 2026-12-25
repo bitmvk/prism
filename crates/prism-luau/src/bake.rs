@@ -6,6 +6,7 @@ use prism_core::host::{
     MlSettings, ModelId,
 };
 use prism_core::params::{ParamKind, ParamSpec};
+use prism_core::poison;
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
@@ -250,21 +251,15 @@ pub(crate) struct HostReadLog(Arc<std::sync::Mutex<HostValuesRead>>);
 
 impl HostReadLog {
     fn note(&self, setting: MlSetting, value: MlSettingValue) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note(setting, value);
+        poison::lock(&self.0).note(setting, value);
     }
 
     fn note_ml_run(&self, run: MlRun) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note_ml_run(run);
+        poison::lock(&self.0).note_ml_run(run);
     }
 
     pub(crate) fn reads(&self) -> HostValuesRead {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *poison::lock(&self.0))
     }
 }
 

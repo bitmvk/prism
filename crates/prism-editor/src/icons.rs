@@ -1,5 +1,6 @@
 use crate::{Pixels, png_pixels, svg_pixels};
 use prism_core::Instance;
+use prism_core::poison;
 use prism_core::tool::{Icon, ToolDef, ToolId};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -129,17 +130,14 @@ fn raster_cached(icon: &Icon) -> Option<Pixels> {
     }
     let key = hasher.finish();
     let cache = RASTER.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(found) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+    if let Some(found) = poison::lock(&cache).get(&key) {
         return found.clone();
     }
     let built = match icon {
         Icon::Svg(svg) => svg_pixels(svg),
         Icon::Raster(png) => png_pixels(png),
     };
-    cache
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(key, built.clone());
+    poison::lock(&cache).insert(key, built.clone());
     built
 }
 

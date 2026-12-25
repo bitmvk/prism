@@ -1766,6 +1766,7 @@ version = "0.10.199+looks"
 dependencies = [
  "image",
  "jni",
+ "prism-core",
  "prism-editor",
  "prism-lint",
  "rune",

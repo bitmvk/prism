@@ -13,6 +13,7 @@ name = "prism_android"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+prism-core = { path = "../prism-core" }
 prism-editor = { path = "../prism-editor" }
 rune.workspace = true
 

@@ -4,6 +4,7 @@ use crate::geometry::{CoveredShare, ImageSize, UnroundedSize, UvRect};
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::engine::RenderRequest;
+use prism_core::poison;
 use prism_core::render::Display;
 use prism_core::{Region, RenderScale};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1261,7 +1262,7 @@ struct TileShared {
 impl TileShared {
     fn lock(&self) -> LockedQueue<'_> {
         LockedQueue {
-            guard: Some(self.queue.lock().unwrap_or_else(|p| p.into_inner())),
+            guard: Some(poison::lock(&self.queue)),
             running_is_current: &self.running_is_current,
         }
     }
@@ -1282,7 +1283,7 @@ impl<'s> LockedQueue<'s> {
     fn wait(mut self, work: &Condvar) -> Self {
         let guard = self.guard.take().expect(THE_QUEUE_IS_HELD);
         Self::mirror_the_running_currency(&guard, self.running_is_current);
-        let guard = work.wait(guard).unwrap_or_else(|p| p.into_inner());
+        let guard = poison::even_if_poisoned(work.wait(guard));
         Self {
             guard: Some(guard),
             running_is_current: self.running_is_current,

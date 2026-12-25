@@ -9,6 +9,7 @@ use jni::objects::{
     GlobalRef, JByteArray, JByteBuffer, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
 };
 use jni::{JNIEnv, JavaVM};
+use prism_core::poison;
 use prism_editor::editor::platform::{
     Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420,
     media_store_id, parse_media_store, sort_newest_first, unique_name,
@@ -42,9 +43,7 @@ struct CachedAccess {
 static ACCESS_CACHE: Mutex<Option<CachedAccess>> = Mutex::new(None);
 
 fn lock_access_cache() -> MutexGuard<'static, Option<CachedAccess>> {
-    ACCESS_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    poison::lock(&ACCESS_CACHE)
 }
 
 fn invalidate_access_cache() {
@@ -772,12 +771,7 @@ impl ContentUri {
 
 impl FileHandleProvider for ContentUri {
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        if let Some(file) = self
-            .opened
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+        if let Some(file) = poison::lock(&self.opened).take() {
             return Ok(Box::new(file));
         }
         match open_fd(&self.uri) {

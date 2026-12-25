@@ -26,6 +26,7 @@ mod orientation;
 pub mod package;
 mod perceptual_ramp;
 mod plan;
+pub mod poison;
 pub mod raw;
 pub mod registry;
 pub mod render;

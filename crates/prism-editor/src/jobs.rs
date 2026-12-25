@@ -1,7 +1,8 @@
+use prism_core::poison;
 use rune::{Latest, Waker};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 
 pub(crate) type Job<T> = Box<dyn FnOnce() -> Result<T, String> + Send>;
@@ -11,11 +12,11 @@ pub(crate) struct AppWake(Arc<Mutex<Option<Waker>>>);
 
 impl AppWake {
     pub(crate) fn attach(&self, waker: Waker) {
-        *lock(&self.0) = Some(waker);
+        *poison::lock(&self.0) = Some(waker);
     }
 
     pub(crate) fn wake(&self) {
-        let attached = lock(&self.0).clone();
+        let attached = poison::lock(&self.0).clone();
         if let Some(wake) = attached {
             wake();
         }
@@ -101,10 +102,6 @@ pub(crate) fn sort_by_key_of_the_job<K, T, R: Ord>(
     queue.make_contiguous().sort_by_key(|(key, _)| rank(key));
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     fn new(name: &'static str, threads: usize, wake: AppWake) -> Self {
         Self {
@@ -124,7 +121,7 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 
     pub(crate) fn push_back(&self, key: K, job: Job<T>) {
-        let mut q = lock(&self.shared.queue);
+        let mut q = poison::lock(&self.shared.queue);
         match q.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = job,
             None => q.push_back((key, job)),
@@ -134,7 +131,7 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 
     pub(crate) fn push_ahead_of(&self, key: K, job: Job<T>, waits_behind: impl Fn(&K) -> bool) {
-        let mut q = lock(&self.shared.queue);
+        let mut q = poison::lock(&self.shared.queue);
         match q.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = job,
             None => {
@@ -154,27 +151,27 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 
     pub(crate) fn with_queue<R>(&self, f: impl FnOnce(&mut VecDeque<(K, Job<T>)>) -> R) -> R {
-        let r = f(&mut lock(&self.shared.queue));
+        let r = f(&mut poison::lock(&self.shared.queue));
         self.wake_worker();
         r
     }
 
     pub(crate) fn sort_queue_by_key<R: Ord>(&self, rank: impl FnMut(&K) -> R) {
-        sort_by_key_of_the_job(&mut lock(&self.shared.queue), rank);
+        sort_by_key_of_the_job(&mut poison::lock(&self.shared.queue), rank);
     }
 
     pub(crate) fn clear(&self) {
-        lock(&self.shared.queue).clear();
+        poison::lock(&self.shared.queue).clear();
     }
 
     pub(crate) fn take_done(&self) -> Vec<(K, Result<T, String>)> {
-        std::mem::take(&mut *lock(&self.shared.done))
+        std::mem::take(&mut *poison::lock(&self.shared.done))
     }
 
     pub(crate) fn busy(&self) -> bool {
-        !lock(&self.shared.queue).is_empty()
-            || !lock(&self.shared.running).is_empty()
-            || !lock(&self.shared.done).is_empty()
+        !poison::lock(&self.shared.queue).is_empty()
+            || !poison::lock(&self.shared.running).is_empty()
+            || !poison::lock(&self.shared.done).is_empty()
     }
 
     pub(crate) fn wait_until_idle(&self, deadline: Instant) -> bool {
@@ -186,9 +183,9 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         deadline: Instant,
         waited_for: impl Fn(&K) -> bool,
     ) -> bool {
-        let mut q = lock(&self.shared.queue);
+        let mut q = poison::lock(&self.shared.queue);
         loop {
-            let running = lock(&self.shared.running).iter().any(&waited_for);
+            let running = poison::lock(&self.shared.running).iter().any(&waited_for);
             if !running && !q.iter().any(|(k, _)| waited_for(k)) {
                 return true;
             }
@@ -196,19 +193,14 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
             if left.is_zero() {
                 return false;
             }
-            q = self
-                .shared
-                .settled
-                .wait_timeout(q, left)
-                .unwrap_or_else(|p| p.into_inner())
-                .0;
+            q = poison::even_if_poisoned(self.shared.settled.wait_timeout(q, left)).0;
         }
     }
 
     fn wake_worker(&self) {
         let queued_and_running = {
-            let q = lock(&self.shared.queue);
-            q.len() + lock(&self.shared.running).len()
+            let q = poison::lock(&self.shared.queue);
+            q.len() + poison::lock(&self.shared.running).len()
         };
         let spawned = self.spawned.load(Ordering::SeqCst);
         let threads_needed = queued_and_running.min(self.threads);
@@ -247,7 +239,7 @@ impl<K: PartialEq, T> QueueForTheRunningJobs<K, T> {
         let Some(shared) = self.0.upgrade() else {
             return;
         };
-        let mut q = lock(&shared.queue);
+        let mut q = poison::lock(&shared.queue);
         if q.iter().any(|(k, _)| *k == key) {
             return;
         }
@@ -264,23 +256,23 @@ impl<K: PartialEq, T> QueueForTheRunningJobs<K, T> {
 fn run<K: Clone + PartialEq, T>(shared: &Shared<K, T>) {
     loop {
         let (key, job) = {
-            let mut q = lock(&shared.queue);
+            let mut q = poison::lock(&shared.queue);
             loop {
                 if let Some(j) = q.pop_front() {
-                    lock(&shared.running).push(j.0.clone());
+                    poison::lock(&shared.running).push(j.0.clone());
                     break j;
                 }
                 if shared.closed.load(Ordering::SeqCst) {
                     return;
                 }
-                q = shared.work.wait(q).unwrap_or_else(|p| p.into_inner());
+                q = poison::even_if_poisoned(shared.work.wait(q));
             }
         };
         let r = crate::guard(job, |p| p);
         let finished = key.clone();
-        lock(&shared.done).push((key, r));
-        let q = lock(&shared.queue);
-        let mut running = lock(&shared.running);
+        poison::lock(&shared.done).push((key, r));
+        let q = poison::lock(&shared.queue);
+        let mut running = poison::lock(&shared.running);
         let at = running
             .iter()
             .position(|k| *k == finished)
@@ -325,7 +317,7 @@ mod tests {
                 Ok(0)
             }),
         );
-        while lock(&jobs.shared.running).is_empty() {
+        while poison::lock(&jobs.shared.running).is_empty() {
             std::thread::yield_now();
         }
         jobs.push_back("a".into(), Box::new(|| Ok(1)));
@@ -385,7 +377,7 @@ mod tests {
                 Ok(1)
             }),
         );
-        while lock(&jobs.shared.running).is_empty() {
+        while poison::lock(&jobs.shared.running).is_empty() {
             std::thread::yield_now();
         }
         let (ran, hear) = std::sync::mpsc::channel();

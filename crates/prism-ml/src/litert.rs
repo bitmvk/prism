@@ -1,5 +1,6 @@
 use crate::{MlError, Result};
 use libloading::Library;
+use prism_core::poison;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -359,7 +360,7 @@ type CancelSlot = Mutex<Option<Arc<AtomicBool>>>;
 
 unsafe extern "C" fn is_cancelled(cancel_slot_boxed_in_owning_model: *mut c_void) -> bool {
     let slot = unsafe { &*(cancel_slot_boxed_in_owning_model as *const CancelSlot) };
-    let slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+    let slot = poison::lock(&slot);
     slot.as_deref().is_some_and(crate::store::is_cancelled)
 }
 
@@ -577,11 +578,11 @@ impl Model {
     }
 
     pub fn set_cancel(&self, token: Option<Arc<AtomicBool>>) {
-        *self.cancel.lock().unwrap_or_else(|p| p.into_inner()) = token;
+        *poison::lock(&self.cancel) = token;
     }
 
     fn cancelled(&self) -> bool {
-        let slot = self.cancel.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = poison::lock(&self.cancel);
         slot.as_deref().is_some_and(crate::store::is_cancelled)
     }
 

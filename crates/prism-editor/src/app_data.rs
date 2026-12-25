@@ -2,6 +2,7 @@ use crate::jobs::AppWake;
 use crate::settings::Settings;
 use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
+use prism_core::poison;
 use prism_tools::lensfun::{self, Db};
 use rune::prefs::{Prefs, PrefsError};
 use std::collections::HashMap;
@@ -161,10 +162,7 @@ impl AppData {
         };
         let wanted = self.kept.clone();
         self.writer.write(SettingsFile::Settings, move || {
-            on_disk
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .write(&wanted)
+            poison::lock(&on_disk).write(&wanted)
         });
     }
 

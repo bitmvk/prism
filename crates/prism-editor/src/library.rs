@@ -7,6 +7,7 @@ pub(crate) use edit_files::EditFiles;
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::io::IoError;
+use prism_core::poison;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
@@ -461,11 +462,11 @@ struct LiveThumbs {
 
 impl LiveThumbs {
     fn now(&self) -> MutexGuard<'_, ThumbsByPhoto> {
-        lock(&self.by_photo)
+        poison::lock(&self.by_photo)
     }
 
     fn on_a_worker_changing_the_files(&self) -> MutexGuard<'_, ()> {
-        lock(&self.one_worker_at_the_files)
+        poison::lock(&self.one_worker_at_the_files)
     }
 
     fn holds(&self, id: PhotoId) -> bool {
@@ -521,10 +522,6 @@ impl LiveThumbs {
             }
         }
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 pub(crate) const RETRY_A_FAILED_SAVE_AFTER_SECS: f64 = 5.0;
@@ -619,19 +616,19 @@ impl LibraryStore {
 
     fn queue(&self, key: &SourceId, change: QueuedChange) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.not_on_disk_yet).insert(key.0.clone(), Queued { seq, change });
+        poison::lock(&self.not_on_disk_yet).insert(key.0.clone(), Queued { seq, change });
         seq
     }
 
     fn held(&self) -> Vec<(SourceId, QueuedChange)> {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .iter()
             .map(|(key, q)| (SourceId(key.clone()), q.change.clone()))
             .collect()
     }
 
     fn holds_a_save(&self) -> bool {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .values()
             .any(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
@@ -640,14 +637,14 @@ impl LibraryStore {
         if self.disk.is_none() {
             return;
         }
-        let mut pending = lock(&self.not_on_disk_yet);
+        let mut pending = poison::lock(&self.not_on_disk_yet);
         if pending.get(source).is_some_and(|q| q.seq == seq) {
             pending.remove(source);
         }
     }
 
     fn held_removals(&self) -> Vec<SourceId> {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .iter()
             .filter(|(_, q)| matches!(q.change, QueuedChange::Removal))
             .map(|(key, _)| SourceId(key.clone()))
@@ -655,7 +652,7 @@ impl LibraryStore {
     }
 
     fn holds_unwritten(&self, key: &SourceId) -> bool {
-        lock(&self.not_on_disk_yet)
+        poison::lock(&self.not_on_disk_yet)
             .get(&key.0)
             .is_some_and(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
@@ -673,7 +670,10 @@ impl LibraryStore {
         whole: impl FnOnce(SavedRecord) -> T,
         read: impl FnOnce(&EditFiles) -> Result<Option<T>, IoError>,
     ) -> Result<Option<T>, IoError> {
-        match lock(&self.not_on_disk_yet).get(&id.0).map(|q| &q.change) {
+        match poison::lock(&self.not_on_disk_yet)
+            .get(&id.0)
+            .map(|q| &q.change)
+        {
             Some(QueuedChange::Save { rec, .. }) => {
                 return Ok(Some(whole(SavedRecord::current(EditRecord::clone(rec)))));
             }
@@ -806,7 +806,7 @@ impl ThumbWriter {
                 .files_were_written(self.id, self.generation, picture);
         }
         let scan_the_folder = {
-            let mut disk_use = lock(&self.disk_use);
+            let mut disk_use = poison::lock(&self.disk_use);
             disk_use.wrote(len, bucket > THUMB_BUCKETS[0]);
             disk_use.a_check_is_due() && disk_use.may_need_trimming(THUMB_DISK_CAP_BYTES)
         };
@@ -1024,14 +1024,14 @@ fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64, trimmed_to: u64) -> Trim {
 }
 
 fn trim_thumbs(dir: &Path, cap: u64, trimmed_to: u64, disk_use: &Mutex<ThumbDiskUse>) {
-    let written_before = lock(disk_use).written;
+    let written_before = poison::lock(disk_use).written;
     crate::test_seam::note(crate::test_seam::Seen::ThumbFolderScanned);
     let thumbs = cleanup::entries(dir)
         .iter()
         .filter_map(ThumbOnDisk::of)
         .collect();
     let trim = thumbs_to_trim(thumbs, cap, trimmed_to);
-    lock(disk_use).scanned(trim.left, written_before);
+    poison::lock(disk_use).scanned(trim.left, written_before);
     for path in trim.paths {
         remove_file(&path);
     }
@@ -1046,14 +1046,16 @@ impl Plan {
         disk_use: Arc<Mutex<ThumbDiskUse>>,
     ) {
         self.then(move |plan| {
-            let written_before = lock(&disk_use).written;
+            let written_before = poison::lock(&disk_use).written;
             let seen = Arc::new(Mutex::new(Vec::new()));
             let tally = seen.clone();
-            plan.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+            plan.then_for_each_entry_of(dir, move |e| {
+                poison::lock(&tally).extend(ThumbOnDisk::of(&e))
+            });
             plan.then(move |plan| {
-                let seen = std::mem::take(&mut *lock(&seen));
+                let seen = std::mem::take(&mut *poison::lock(&seen));
                 let trim = thumbs_to_trim(seen, cap, trimmed_to);
-                lock(&disk_use).scanned(trim.left, written_before);
+                poison::lock(&disk_use).scanned(trim.left, written_before);
                 plan.then_remove_each(trim.paths);
             });
         });
@@ -1590,11 +1592,14 @@ impl Library {
             .iter()
             .filter_map(|photo| Self::copy_name(&photo.uri))
             .map(|name| originals_dir.join(name));
-        lock(&self.copies_to_delete).extend(copies);
+        poison::lock(&self.copies_to_delete).extend(copies);
     }
 
     fn delete_the_removed_copies_after_the_last_queued_save(&self) {
-        let held: Vec<PathBuf> = lock(&self.copies_to_delete).iter().cloned().collect();
+        let held: Vec<PathBuf> = poison::lock(&self.copies_to_delete)
+            .iter()
+            .cloned()
+            .collect();
         if held.is_empty() {
             return;
         }
@@ -1608,7 +1613,7 @@ impl Library {
             }
             let _turn = live.on_a_worker_changing_the_files();
             remove_file(&path);
-            lock(&still_held).remove(&path);
+            poison::lock(&still_held).remove(&path);
         });
         self.queue_cleanup(
             WriterJob::RemovedCopies,
@@ -1903,7 +1908,7 @@ impl Library {
     }
 
     pub(crate) fn holds_removals(&self) -> bool {
-        !self.store.held_removals().is_empty() || !lock(&self.copies_to_delete).is_empty()
+        !self.store.held_removals().is_empty() || !poison::lock(&self.copies_to_delete).is_empty()
     }
 
     pub(crate) fn retry_records_not_on_disk(&mut self, clock: f64) -> Option<Duration> {
@@ -1947,7 +1952,7 @@ impl Library {
     }
 
     pub(crate) fn records_not_on_disk_yet(&self) -> usize {
-        lock(&self.store.not_on_disk_yet).len()
+        poison::lock(&self.store.not_on_disk_yet).len()
     }
 
     fn write_held_records_again(&self) {
@@ -3300,7 +3305,7 @@ pub(crate) mod tests {
         plan.then_for_each(
             lib.photos.iter().map(|p| p.id).collect::<Vec<_>>(),
             move |_| {
-                let _ = lock(&cleanup_may_end).recv();
+                let _ = poison::lock(&cleanup_may_end).recv();
             },
         );
         lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
