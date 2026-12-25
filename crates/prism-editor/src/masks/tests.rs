@@ -3986,7 +3986,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert_eq!(rt.state.session.original.generation(), generation);
-    assert!(rt.state.session.original.in_flight().is_none());
+    assert!(!rt.state.session.original.in_flight());
     rt.frame(1.0);
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);

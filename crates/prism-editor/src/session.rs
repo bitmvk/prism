@@ -6,7 +6,7 @@ pub(crate) mod view;
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
 use crate::jobs::{AppWake, Background};
-use crate::open::{EmbeddedSlot, OpenErr, Opened, ProxyUpgradeOut};
+use crate::open::{EmbeddedSlot, OpenErr, Opened};
 use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
 use std::sync::Arc;
@@ -53,10 +53,9 @@ impl SessionLife {
 pub(crate) struct SessionJobs {
     life: SessionLife,
     pub(crate) rendered: Background<Result<PreviewOut, String>>,
-    pub(crate) proxy_upgrade: Background<Result<ProxyUpgradeOut, String>>,
-    pub(crate) slow_render: ClockDebounce<u64>,
+    pub(crate) proxy_upgrade: Background<Result<PreviewOut, String>>,
+    pub(crate) slow_render: ClockDebounce<()>,
     pub(crate) fit_resize: ClockDebounce<u32>,
-    pub(crate) original_rendered: Background<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
     pub(crate) look_builds: Background<crate::desktop::scopes::BuiltFromTheLook>,
     pub(crate) look_while_zoomed: LookWhileZoomed,
@@ -88,7 +87,6 @@ impl SessionJobs {
             fit_resize: ClockDebounce::after(Duration::from_millis(
                 crate::fit_size::FIT_RESIZE_SETTLE_MS,
             )),
-            original_rendered: wake.background(),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(wake),
             look_builds: wake.background(),
             look_while_zoomed: LookWhileZoomed {
@@ -148,7 +146,7 @@ pub(crate) struct Session {
 pub(crate) struct HeavyToDrop {
     _source: Option<prism_core::Source>,
     _tiles: crate::tiles::TileCache,
-    _original: original::Original,
+    _original: Option<original::OriginalFit>,
 }
 
 #[derive(Default)]
@@ -160,7 +158,6 @@ pub(crate) struct ShownPreview {
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
     pub(crate) awaited_preview: Option<EmbeddedSlot>,
-    pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
 }
 
@@ -231,10 +228,16 @@ impl Session {
             Document::default(),
             OpenPhoto::default(),
             SessionJobs::new(wake),
+            wake,
         )
     }
 
-    fn with_fresh_owners(doc: Document, photo: OpenPhoto, jobs: SessionJobs) -> Self {
+    fn with_fresh_owners(
+        doc: Document,
+        photo: OpenPhoto,
+        jobs: SessionJobs,
+        wake: &AppWake,
+    ) -> Self {
         Self {
             doc,
             photo,
@@ -242,7 +245,7 @@ impl Session {
             picks: Default::default(),
             published: Default::default(),
             view: Default::default(),
-            original: Default::default(),
+            original: original::Original::new(wake),
             guides: Default::default(),
             rendered: Default::default(),
             tool_ctx: Default::default(),
@@ -264,7 +267,7 @@ impl Session {
         HeavyToDrop {
             _source: self.photo.source,
             _tiles: self.rendered.tiles,
-            _original: self.original,
+            _original: self.original.into_fit(),
         }
     }
 
@@ -452,6 +455,7 @@ impl Session {
     pub(crate) fn of_an_open(
         opening: Opening,
         o: Opened,
+        wake: &AppWake,
     ) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {
         let photo = OpenPhoto {
             source: Some(o.source),
@@ -463,7 +467,7 @@ impl Session {
         let mut doc = Document::default();
         doc.open(o.rec);
         (
-            Self::with_fresh_owners(doc, photo, opening.next_jobs),
+            Self::with_fresh_owners(doc, photo, opening.next_jobs, wake),
             o.contexts_not_followed,
         )
     }

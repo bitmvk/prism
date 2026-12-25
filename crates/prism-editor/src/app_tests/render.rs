@@ -26,7 +26,6 @@ fn stale_render_answers_never_reach_the_preview() {
                 crop_view: None,
                 edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
-                session_id: crate::session::SessionId::default(),
                 binned: false,
                 fit_long_edge: 0,
                 elapsed_ms: 0,
@@ -141,7 +140,6 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 crop_view: None,
                 edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
-                session_id: crate::session::SessionId::default(),
                 binned: false,
                 fit_long_edge: 0,
                 elapsed_ms: 0,
@@ -908,7 +906,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle_checking(
         &mut rt,
         "original fit lands",
-        |s| s.session.original.fit().is_some() && s.session.original.in_flight().is_none(),
+        |s| s.session.original.fit().is_some() && !s.session.original.in_flight(),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("original fit settle {step}")),
     );
     let orig_fit = rt.state.session.original.fit().unwrap();
@@ -955,8 +953,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         assert_photo_visible_this_frame(&rt, "second hold-at-fit");
     }
     assert!(rt.state.session.original.holding());
-    assert!(!rt.state.session.jobs.original_rendered.is_pending());
-    assert!(rt.state.session.original.in_flight().is_none());
+    assert!(!rt.state.session.original.in_flight());
     assert_eq!(
         rt.state.session.original.generation(),
         orig_gen_after_first,
@@ -966,7 +963,6 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
 
-    let old_open_gen = rt.state.session.id();
     open_via(&mut rt, "other.png", photo_png());
     settle(&mut rt, "new photo opens", |s| s.has_preview && idle(s));
     let new_orig_fit = rt
@@ -975,10 +971,6 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         .original
         .fit()
         .expect("new photo pre-renders its own original fit in the background");
-    assert_ne!(
-        new_orig_fit.session_id, old_open_gen,
-        "cached original fit belongs to the newly opened photo"
-    );
     assert_eq!(
         new_orig_fit.pixels.size(),
         (320, 200),
@@ -2442,7 +2434,6 @@ fn fit_layer_and_tiles_stay_consistent() {
     let frame_px = rt.state.session.shown.base_frame_px;
     let crop_v = rt.state.session.shown.fit.crop_view();
     rt.update(|s, _| {
-        s.session.shown.render_in_flight = Some(fake_gen);
         s.session.jobs.rendered.request(move || {
             Ok(PreviewOut {
                 generation: fake_gen,
@@ -2451,7 +2442,6 @@ fn fit_layer_and_tiles_stay_consistent() {
                 crop_view: crop_v,
                 edit_rev: crate::document::DrawnVersion::next(),
                 rec: None,
-                session_id: crate::session::SessionId::default(),
                 binned: false,
                 fit_long_edge: 0,
                 elapsed_ms: 0,
@@ -2557,7 +2547,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
                 orig_gen_before,
                 "holding at fit uses the pre-rendered cache with zero new render"
             );
-            assert!(rt.state.session.original.in_flight().is_none());
+            assert!(!rt.state.session.original.in_flight());
             break;
         }
     }
@@ -3151,7 +3141,6 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     crop_view: None,
                     edit_rev: rev,
                     rec: None,
-                    session_id: crate::session::SessionId::default(),
                     binned: false,
                     fit_long_edge: 0,
                     elapsed_ms: 5,
@@ -3785,9 +3774,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, true);
     open_via(&mut rt, "stage2_edit.dng", bytes);
     settle(&mut rt, "stage 2 landed", |s| {
-        s.session.shown.open_stage == OpenStage::Binned
-            && !s.session.jobs.rendered.is_pending()
-            && s.session.shown.render_in_flight.is_none()
+        s.session.shown.open_stage == OpenStage::Binned && !s.session.jobs.rendered.in_flight()
     });
     let mean_luma = |s: &State| -> f64 {
         s.preview
@@ -3816,7 +3803,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
         );
     });
     settle(&mut rt, "stage 2 edit rendered", |s| {
-        !s.session.jobs.rendered.is_pending() && s.session.shown.render_in_flight.is_none()
+        !s.session.jobs.rendered.in_flight()
     });
     assert_eq!(rt.state.session.shown.open_stage, OpenStage::Binned);
     let stage2_edited = mean_luma(&rt.state);
@@ -5040,8 +5027,7 @@ fn perf_slider_drag_ui_time() {
                 let shown = if s.zoom().is_zoomed() {
                     s.visible_tiles_fresh(tiles::TileNamespace::Edited)
                 } else {
-                    !s.session.jobs.rendered.is_pending()
-                        && s.session.shown.render_in_flight.is_none()
+                    !s.session.jobs.rendered.in_flight()
                 };
                 if shown && shown_ms.get().is_none() {
                     shown_ms.set(Some(t0.elapsed().as_secs_f64() * 1e3));

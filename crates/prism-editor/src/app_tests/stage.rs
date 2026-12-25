@@ -3819,15 +3819,15 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
         );
         for d in &deltas[1..] {
             rt.frame(1.0 / 60.0);
-            rendered |= rt.state.session.shown.render_in_flight.is_some();
+            rendered |= rt.state.the_fit_of_the_current_ask_is_rendering();
             rt.magnify_event(MagnifyEvent::new(*d).at(x, y).phase(GesturePhase::Moved));
         }
         rt.frame(1.0 / 60.0);
-        rendered |= rt.state.session.shown.render_in_flight.is_some();
+        rendered |= rt.state.the_fit_of_the_current_ask_is_rendering();
         rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
         for _ in 0..3000 {
             rt.frame(1.0 / 60.0);
-            rendered |= rt.state.session.shown.render_in_flight.is_some();
+            rendered |= rt.state.the_fit_of_the_current_ask_is_rendering();
             if idle(&rt.state) {
                 break;
             }

@@ -1664,24 +1664,23 @@ pub(crate) mod tests {
             dragged: Option<prism_core::edit::InstanceId>,
         ) -> [f32; 4] {
             let on_screen_px = SCREEN.0 as f32;
-            let preview = crate::render::render_preview_with(
-                &self.eng.engine,
-                &self.rec,
-                crate::render::Shown::Edit,
-                0,
+            let photo = crate::render::WholePhoto {
+                rec: self.rec.clone(),
+                shown: crate::render::Shown::Edit,
+                generation: 0,
                 quality,
-                None,
-                crate::document::DrawnVersion::default(),
-                false,
-                &|| false,
-                dragged,
-                crate::fit_size::PreviewDetail {
+                crop_view: None,
+                edit_rev: crate::document::DrawnVersion::default(),
+                binned: false,
+                live: dragged,
+                detail: crate::fit_size::PreviewDetail {
                     fit: crate::fit_size::tests::room_showing_px(on_screen_px, on_screen_px),
                     interactive_long_edge: on_screen_px * detail.screen_share,
                 },
-                crate::render::Priority::Visible,
-            )
-            .expect("the preview renders");
+                priority: crate::render::Priority::Visible,
+            };
+            let preview = (photo.render(&self.eng.engine, prism_core::render::NEVER_STALE))
+                .expect("the preview renders");
             marks_on_screen(&preview.image)
         }
 

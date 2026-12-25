@@ -145,8 +145,7 @@ impl State {
             && self.base_is_current(crate::stage::crop_view(self))
             && !self.open_in_flight()
             && !self.session.shown.uses_binned_stage
-            && !self.session.jobs.rendered.is_pending()
-            && self.session.shown.render_in_flight.is_none()
+            && !self.session.jobs.rendered.in_flight()
             && !self.preview_asks.settle_is_pending()
     }
 

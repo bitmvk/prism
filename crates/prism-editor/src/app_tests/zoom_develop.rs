@@ -115,24 +115,22 @@ impl Bench {
     }
 
     fn refresh_the_fit(&self, room: FitRoom) {
-        crate::render::render_preview_with(
-            &self.eng,
-            &self.rec,
-            crate::render::Shown::Edit,
-            1,
-            Quality::Final,
-            None,
-            crate::document::DrawnVersion::next(),
-            false,
-            &|| false,
-            None,
-            PreviewDetail {
+        let photo = crate::render::WholePhoto {
+            rec: self.rec.clone(),
+            shown: crate::render::Shown::Edit,
+            generation: 1,
+            quality: Quality::Final,
+            crop_view: None,
+            edit_rev: crate::document::DrawnVersion::next(),
+            binned: false,
+            live: None,
+            detail: PreviewDetail {
                 fit: room,
                 interactive_long_edge: crate::render::PREVIEW_LONG_EDGE,
             },
-            crate::render::Priority::Visible,
-        )
-        .expect("the fit renders");
+            priority: crate::render::Priority::Visible,
+        };
+        (photo.render(&self.eng, prism_core::render::NEVER_STALE)).expect("the fit renders");
     }
 
     fn margin_rings(&self, z: &Zoomed) -> Vec<TileRange> {

@@ -943,19 +943,13 @@ impl State {
             else {
                 return;
             };
-            self.session.shown.render_in_flight = None;
             self.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
             if refit {
-                let binned = self.session.shown.uses_binned_stage;
-                let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     crate::render::FitOf::TheDocument,
                     ticket,
                     Quality::Final,
                     next_crop_view,
-                    edit_rev,
-                    binned,
-                    false,
                 );
             }
         } else {
@@ -1101,7 +1095,6 @@ impl State {
             self.render(Quality::Final);
         } else {
             self.preview_asks.supersede();
-            self.clear_render_busy();
         }
     }
 }

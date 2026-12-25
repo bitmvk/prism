@@ -6,6 +6,7 @@ use crate::library_ui::desk::screen::folder_row_key;
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use rune::{Env, Runtime};
+use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 mod desk_grid;

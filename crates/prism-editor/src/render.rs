@@ -81,9 +81,15 @@ impl State {
         self.open_in_flight() || self.exporting.in_flight()
     }
 
+    pub(crate) fn the_fit_of_the_current_ask_is_rendering(&self) -> bool {
+        let jobs = &self.session.jobs;
+        jobs.rendered.in_flight()
+            && (jobs.reads_of_the_fit).is_some_and(|fit| fit.ticket == self.preview_asks.current())
+    }
+
     pub(crate) fn any_render_in_flight(&self) -> bool {
-        self.session.shown.render_in_flight.is_some()
-            || (self.session.original.holding() && self.session.original.in_flight().is_some())
+        self.the_fit_of_the_current_ask_is_rendering()
+            || (self.session.original.holding() && self.session.original.in_flight())
             || self
                 .tile_worker
                 .has_visible_pending_for(tiles::TileNamespace::Edited)
@@ -631,8 +637,7 @@ impl State {
         if (ns == tiles::TileNamespace::Edited || self.session.original.holding())
             && self.tile_worker.has_visible_pending_for(ns)
         {
-            let tag = self.preview_asks.current().0;
-            self.note_render_started(tag);
+            self.note_render_started();
         }
     }
 
@@ -669,29 +674,35 @@ impl State {
         else {
             return;
         };
-        let edit_rev = self.session.doc.drawn_version();
-        let binned = self.session.shown.uses_binned_stage;
-        self.request_fit_render(
-            FitOf::TheDocument,
-            ticket,
-            Quality::Final,
-            next_crop_view,
-            edit_rev,
-            binned,
-            false,
-        );
+        self.request_fit_render(FitOf::TheDocument, ticket, Quality::Final, next_crop_view);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn whole_photo(
+        &self,
+        rec: Arc<EditRecord>,
+        quality: Quality,
+        crop_view: Option<CropView>,
+    ) -> WholePhoto {
+        WholePhoto {
+            rec,
+            shown: Shown::Edit,
+            generation: 0,
+            quality,
+            crop_view,
+            edit_rev: self.session.doc.drawn_version(),
+            binned: false,
+            live: None,
+            detail: self.preview_detail(),
+            priority: Priority::Background,
+        }
+    }
+
     pub(crate) fn request_fit_render(
         &mut self,
         of: FitOf,
         ticket: Ticket,
         quality: Quality,
         next_crop_view: Option<CropView>,
-        edit_rev: DrawnVersion,
-        binned: bool,
-        track_slow: bool,
     ) {
         let readbacks = match &of {
             FitOf::GeometryDragBase(_) => ReadbacksWanted::Nothing,
@@ -705,46 +716,25 @@ impl State {
             return;
         };
         let wanted = self.preview_asks.wanted();
-        let generation = ticket.0;
-        let live = (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive);
-        let detail = self.preview_detail();
-        self.session.shown.render_in_flight = Some(generation);
+        let photo = WholePhoto {
+            generation: ticket.0,
+            binned: self.session.shown.uses_binned_stage,
+            live: (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive),
+            priority: Priority::Visible,
+            ..self.whole_photo(rec, quality, next_crop_view)
+        };
         self.session.jobs.reads_of_the_fit = Some(crate::session::FitReads {
             ticket,
-            edit_rev,
+            edit_rev: photo.edit_rev,
             readbacks,
         });
-        if track_slow {
-            self.note_render_started(generation);
-        }
         self.session.jobs.rendered.request(move || {
             guard(
                 move || {
                     let superseded = || !wanted.still(ticket);
-                    if superseded() {
-                        return Ok(PreviewOut::skip(generation, quality));
-                    }
-                    let out = render_preview_with(
-                        &eng,
-                        &rec,
-                        Shown::Edit,
-                        generation,
-                        quality,
-                        next_crop_view,
-                        edit_rev,
-                        binned,
-                        &superseded,
-                        live,
-                        detail,
-                        Priority::Visible,
-                    )?;
+                    let out = photo.render(&eng, &superseded)?;
                     crate::test_seam::reached(crate::test_seam::At::PreviewRendered);
-                    let readbacks = if superseded() {
-                        ReadbacksWanted::Nothing
-                    } else {
-                        readbacks
-                    };
-                    Ok(out.with_readbacks_made_here(&eng, readbacks))
+                    Ok(out.with_readbacks_unless(&superseded, &eng, readbacks))
                 },
                 |e| e,
             )
@@ -809,11 +799,8 @@ impl State {
         let (Some(eng), Some(rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
         };
-        let crop_view = crop_view(self);
-        let detail = PreviewDetail {
-            interactive_long_edge: crate::readback::LOOK_LONG_EDGE_PX as f32,
-            ..self.preview_detail()
-        };
+        let mut small = self.whole_photo(rec, Quality::Interactive, crop_view(self));
+        small.detail.interactive_long_edge = crate::readback::LOOK_LONG_EDGE_PX as f32;
         let life = self.session.life();
         let drawn_now = self.session.doc.drawn_version_watch();
         self.session.jobs.look_while_zoomed.asked_for = Some((drawn, wanted));
@@ -821,31 +808,8 @@ impl State {
             guard(
                 move || {
                     let no_longer_owed = || life.ended() || drawn_now.moved_past(drawn);
-                    if no_longer_owed() {
-                        return Ok(crate::readback::Readbacks::default());
-                    }
-                    let small = render_preview_with(
-                        &eng,
-                        &rec,
-                        Shown::Edit,
-                        0,
-                        Quality::Interactive,
-                        crop_view,
-                        drawn,
-                        false,
-                        &no_longer_owed,
-                        None,
-                        detail,
-                        Priority::Background,
-                    )?;
-                    let image = small.image;
-                    if image.size() == (0, 0) {
-                        return Ok(crate::readback::Readbacks::default());
-                    }
-                    let worker = crate::readback::OffTheUiThread::on_this_worker();
-                    Ok(crate::readback::Readbacks::of_a_preview(
-                        &eng, &image, drawn, crop_view, wanted, &worker,
-                    ))
+                    let out = small.render(&eng, &no_longer_owed)?;
+                    Ok(out.with_readbacks_made_here(&eng, wanted).readbacks)
                 },
                 |e| e,
             )
@@ -862,49 +826,15 @@ impl State {
         let (Some(eng), Some(rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
         };
-        let session_id = self.session.id();
-        let edit_rev = self.session.doc.drawn_version();
-        let next_crop_view = self.session.shown.fit.crop_view();
+        let whole = self.whole_photo(rec, Quality::Final, self.session.shown.fit.crop_view());
         let life = self.session.life();
-        let detail = self.preview_detail();
         let readbacks = self.readbacks_of_the_preview(Quality::Final);
         self.session.jobs.proxy_upgrade.request(move || {
             guard(
                 move || {
-                    if life.ended() {
-                        return Ok(ProxyUpgradeOut {
-                            session_id,
-                            edit_rev,
-                            crop_view: next_crop_view,
-                            preview: PreviewOut::skip(0, Quality::Final),
-                        });
-                    }
-                    let preview = render_preview_with(
-                        &eng,
-                        &rec,
-                        Shown::Edit,
-                        0,
-                        Quality::Final,
-                        next_crop_view,
-                        edit_rev,
-                        false,
-                        &|| life.ended(),
-                        None,
-                        detail,
-                        Priority::Background,
-                    )?;
-                    let wanted = if life.ended() {
-                        ReadbacksWanted::Nothing
-                    } else {
-                        readbacks
-                    };
-                    let preview = preview.with_readbacks_made_here(&eng, wanted);
-                    Ok(ProxyUpgradeOut {
-                        session_id,
-                        edit_rev,
-                        crop_view: next_crop_view,
-                        preview,
-                    })
+                    let ended = || life.ended();
+                    let out = whole.render(&eng, &ended)?;
+                    Ok(out.with_readbacks_unless(&ended, &eng, readbacks))
                 },
                 |e| e,
             )
@@ -925,10 +855,10 @@ impl State {
         }
     }
 
-    pub(crate) fn note_render_started(&mut self, tag: u64) {
+    pub(crate) fn note_render_started(&mut self) {
         if !self.session.shown.show_render_indicator && !self.session.jobs.slow_render.is_pending()
         {
-            self.session.jobs.slow_render.request(tag);
+            self.session.jobs.slow_render.request(());
         }
     }
 
@@ -936,8 +866,7 @@ impl State {
         let watched = std::mem::take(&mut self.session.shown.show_render_indicator)
             || self.session.jobs.slow_render.is_pending();
         if watched {
-            let tag = self.preview_asks.current().0;
-            self.session.jobs.slow_render.request(tag);
+            self.session.jobs.slow_render.request(());
         }
     }
 
@@ -964,10 +893,6 @@ impl State {
                 .displayed_edited_tile_rev()
                 .is_some_and(|shown| p.edit_rev > shown)
             && !self.base_shows_other_geometry(p.rec.as_deref())
-    }
-
-    pub(crate) fn clear_render_busy(&mut self) {
-        self.session.shown.render_in_flight = None;
     }
 
     pub(crate) fn render(&mut self, quality: Quality) {
@@ -1153,16 +1078,13 @@ impl State {
                 let ticket = self.preview_asks.ask_a_drag_base(ask);
                 self.tile_worker.cancel();
                 self.session.drags.geometry = Some(drag_base);
-                let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     FitOf::GeometryDragBase(base),
                     ticket,
                     Quality::Final,
                     next_crop_view,
-                    edit_rev,
-                    binned,
-                    true,
                 );
+                self.note_render_started();
             }
             return;
         }
@@ -1255,23 +1177,14 @@ impl State {
             Asking::Tiles { ticket } => {
                 let frame = tile_frame.expect("the tile route has a frame");
                 self.session.shown.frame_px = ImageSize::new(frame.w, frame.h);
-                self.session.shown.render_in_flight = None;
                 self.session.rendered.last_tile_render =
                     Some((ticket.0, rec, next_crop_view, quality));
                 self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             }
             Asking::Fit { ticket, first } => {
                 self.tile_worker.cancel();
-                let edit_rev = self.session.doc.drawn_version();
-                self.request_fit_render(
-                    FitOf::TheDocument,
-                    ticket,
-                    first,
-                    next_crop_view,
-                    edit_rev,
-                    binned,
-                    true,
-                );
+                self.request_fit_render(FitOf::TheDocument, ticket, first, next_crop_view);
+                self.note_render_started();
             }
         }
     }
@@ -1336,13 +1249,11 @@ impl State {
     }
 
     pub(crate) fn original_fit_fresh(&self) -> bool {
-        let session_id = self.session.id();
         let without = self.hold_without();
         let output = (self.session.doc.snapshot())
             .map(|rec| self.drawn_for_this_screen(rec).output().clone());
         self.session.original.fit().is_some_and(|o| {
-            o.session_id == session_id
-                && o.pixels.placed().map(|rec| rec.output().clone()) == output
+            o.pixels.placed().map(|rec| rec.output().clone()) == output
                 && o.without == without
                 && self
                     .session
@@ -1356,11 +1267,10 @@ impl State {
         let Some(rec) = self.session.doc.rec() else {
             return;
         };
-        let in_flight = self.session.original.in_flight().is_some()
-            || self.session.jobs.original_rendered.is_pending();
         let without = self.hold_without();
+        let original = &self.session.original;
         if self.original_fit_fresh()
-            || (in_flight && self.session.original.is_asked_for(rec.raw(), without))
+            || (original.in_flight() && original.is_asked_for(rec.raw(), without))
         {
             return;
         }
@@ -1382,55 +1292,31 @@ impl State {
                 )
             }
         };
-        let (generation, gens) = self.session.original.ask(orig_rec.raw().cloned(), without);
-        let session_id = self.session.id();
-        let life = self.session.life();
-        let edit_rev = self.session.doc.drawn_version();
-        let binned = self.session.shown.uses_binned_stage;
-        let detail = self.preview_detail();
-        let priority = match self.session.original.holding() {
-            true => Priority::Visible,
-            false => Priority::Background,
+        let raw = orig_rec.raw().cloned();
+        let holding = self.session.original.holding();
+        let photo = WholePhoto {
+            shown,
+            binned: self.session.shown.uses_binned_stage,
+            priority: match holding {
+                true => Priority::Visible,
+                false => Priority::Background,
+            },
+            ..self.whole_photo(orig_rec, Quality::Final, None)
         };
-        if priority == Priority::Visible {
-            self.note_render_started(generation);
-        }
-        self.session.jobs.original_rendered.request(move || {
+        let life = self.session.life();
+        self.session.original.ask(raw, without, move |superseded| {
             guard(
-                move || {
-                    if gens.load(Ordering::SeqCst) != generation || life.ended() {
-                        return Ok(PreviewOut::skip(generation, Quality::Final));
-                    }
-                    let mut out = render_preview_with(
-                        &eng,
-                        &orig_rec,
-                        shown,
-                        generation,
-                        Quality::Final,
-                        None,
-                        edit_rev,
-                        binned,
-                        &|| gens.load(Ordering::SeqCst) != generation || life.ended(),
-                        None,
-                        detail,
-                        priority,
-                    )?;
-                    out.session_id = session_id;
-                    Ok(out)
-                },
+                || photo.render(&eng, &|| superseded() || life.ended()),
                 |e| e,
             )
         });
-    }
-
-    pub(crate) fn drop_mask_off_original(&mut self) {
-        if self.session.original.drop_mask_off() {
-            self.session.jobs.original_rendered.cancel();
+        if holding {
+            self.note_render_started();
         }
     }
 
     pub(crate) fn left_mask_mode(&mut self) {
-        self.drop_mask_off_original();
+        self.session.original.drop_mask_off();
         if self.has_preview && !self.session.shown.uses_binned_stage && !self.original_fit_fresh() {
             self.schedule_original_fit();
         }
@@ -1474,8 +1360,7 @@ impl State {
                 .tile_worker
                 .has_visible_pending_for(tiles::TileNamespace::Original)
             {
-                let tag = self.preview_asks.current().0;
-                self.note_render_started(tag);
+                self.note_render_started();
             }
             return;
         }
@@ -1483,8 +1368,8 @@ impl State {
             return;
         }
         self.schedule_original_fit();
-        if let Some(orig_gen) = self.session.original.in_flight() {
-            self.note_render_started(orig_gen);
+        if self.session.original.in_flight() {
+            self.note_render_started();
         }
     }
 
@@ -1508,7 +1393,7 @@ impl State {
             .tiles
             .clear_namespace(tiles::TileNamespace::Original);
         if was_holding {
-            self.drop_mask_off_original();
+            self.session.original.drop_mask_off();
             self.session.drags.photo = self
                 .session
                 .drags
@@ -1714,7 +1599,6 @@ pub(crate) struct PreviewOut {
     pub(crate) crop_view: Option<CropView>,
     pub(crate) edit_rev: DrawnVersion,
     pub(crate) rec: Option<Arc<EditRecord>>,
-    pub(crate) session_id: crate::session::SessionId,
     pub(crate) binned: bool,
     pub(crate) fit_long_edge: u32,
     pub(crate) elapsed_ms: u64,
@@ -1724,6 +1608,19 @@ pub(crate) struct PreviewOut {
 }
 
 impl PreviewOut {
+    fn with_readbacks_unless(
+        self,
+        stale: &dyn Fn() -> bool,
+        eng: &Engine,
+        wanted: ReadbacksWanted,
+    ) -> Self {
+        let still_wanted = match stale() {
+            true => ReadbacksWanted::Nothing,
+            false => wanted,
+        };
+        self.with_readbacks_made_here(eng, still_wanted)
+    }
+
     fn with_readbacks_made_here(mut self, eng: &Engine, wanted: ReadbacksWanted) -> Self {
         let worker = crate::readback::OffTheUiThread::on_this_worker();
         self.readbacks = crate::readback::Readbacks::of_a_preview(
@@ -1747,7 +1644,6 @@ impl PreviewOut {
             crop_view: None,
             edit_rev: DrawnVersion::default(),
             rec: None,
-            session_id: crate::session::SessionId::default(),
             binned: false,
             fit_long_edge: 0,
             elapsed_ms: 0,
@@ -1766,24 +1662,22 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: DrawnVersion,
 ) -> Result<PreviewOut, String> {
-    let detail = PreviewDetail {
-        fit: FitRoom::UNMEASURED,
-        interactive_long_edge: PREVIEW_LONG_EDGE * DragDetail::THIRD.screen_share,
-    };
-    render_preview_with(
-        eng,
-        rec,
-        Shown::Edit,
+    let photo = WholePhoto {
+        rec: Arc::clone(rec),
+        shown: Shown::Edit,
         generation,
         quality,
         crop_view,
         edit_rev,
-        false,
-        &|| false,
-        None,
-        detail,
-        Priority::Visible,
-    )
+        binned: false,
+        live: None,
+        detail: PreviewDetail {
+            fit: FitRoom::UNMEASURED,
+            interactive_long_edge: PREVIEW_LONG_EDGE * DragDetail::THIRD.screen_share,
+        },
+        priority: Priority::Visible,
+    };
+    photo.render(eng, prism_core::render::NEVER_STALE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1792,94 +1686,91 @@ pub(crate) enum Shown {
     Developed,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_preview_with(
-    eng: &Engine,
-    rec: &Arc<EditRecord>,
-    shown: Shown,
-    generation: u64,
-    quality: Quality,
-    crop_view: Option<CropView>,
-    edit_rev: DrawnVersion,
-    binned: bool,
-    stale: &(dyn Fn() -> bool + Sync),
-    live: Option<InstanceId>,
-    detail: PreviewDetail,
-    priority: Priority,
-) -> Result<PreviewOut, String> {
-    let (req, frame_px) = whole_photo_request(eng, rec, shown, quality, binned, live, detail)?;
-    let t0 = std::time::Instant::now();
-    let render = preview_with(req, live, stale, priority);
-    let rendered = match shown {
-        Shown::Edit => eng.render(rec, &render, Display),
-        Shown::Developed => eng.render(rec, &render, Developed(Display)),
-    };
-    let (tex, stats) = match rendered {
-        Ok(r) => r,
-        Err(prism_core::EngineError::Abandoned) => {
-            return Ok(PreviewOut::skip(generation, quality));
-        }
-        Err(e) => return Err(e.to_string()),
-    };
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let stack_ms = elapsed_ms.saturating_sub(stats.base_micros / 1000);
-    Ok(PreviewOut {
-        generation,
-        quality,
-        frame_px,
-        crop_view,
-        edit_rev,
-        rec: Some(Arc::clone(rec)),
-        session_id: crate::session::SessionId::default(),
-        binned,
-        fit_long_edge: detail.fit.long_edge_of(frame_px),
-        elapsed_ms,
-        stack_ms,
-        image: GpuImage::of_a_whole_frame(
-            eng.gpu(),
-            tex,
-            Some(Arc::clone(rec)),
-            frame_px.at_scale(req.scale.get()),
-        ),
-        readbacks: crate::readback::Readbacks::default(),
-    })
+pub(crate) struct WholePhoto {
+    pub(crate) rec: Arc<EditRecord>,
+    pub(crate) shown: Shown,
+    pub(crate) generation: u64,
+    pub(crate) quality: Quality,
+    pub(crate) crop_view: Option<CropView>,
+    pub(crate) edit_rev: DrawnVersion,
+    pub(crate) binned: bool,
+    pub(crate) live: Option<InstanceId>,
+    pub(crate) detail: PreviewDetail,
+    pub(crate) priority: Priority,
 }
 
-fn whole_photo_request(
-    eng: &Engine,
-    rec: &EditRecord,
-    shown: Shown,
-    quality: Quality,
-    binned: bool,
-    live: Option<InstanceId>,
-    detail: PreviewDetail,
-) -> Result<(RenderRequest, crate::geometry::ImageSize), String> {
-    let whole = RenderRequest::full(RenderScale::SOURCE);
-    let frame = match shown {
-        Shown::Edit => eng.render_size_of(Caller::Plan, rec, whole, Display),
-        Shown::Developed => eng.render_size_of(Caller::Plan, rec, whole, Developed(Display)),
+impl WholePhoto {
+    pub(crate) fn render(self, eng: &Engine, stale: Cancel) -> Result<PreviewOut, String> {
+        if stale() {
+            return Ok(PreviewOut::skip(self.generation, self.quality));
+        }
+        let (req, frame_px) = self.request(eng)?;
+        let t0 = std::time::Instant::now();
+        let render = preview_with(req, self.live, stale, self.priority);
+        let rendered = match self.shown {
+            Shown::Edit => eng.render(&self.rec, &render, Display),
+            Shown::Developed => eng.render(&self.rec, &render, Developed(Display)),
+        };
+        let (tex, stats) = match rendered {
+            Ok(r) => r,
+            Err(prism_core::EngineError::Abandoned) => {
+                return Ok(PreviewOut::skip(self.generation, self.quality));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        let stack_ms = elapsed_ms.saturating_sub(stats.base_micros / 1000);
+        Ok(PreviewOut {
+            generation: self.generation,
+            quality: self.quality,
+            frame_px,
+            crop_view: self.crop_view,
+            edit_rev: self.edit_rev,
+            rec: Some(Arc::clone(&self.rec)),
+            binned: self.binned,
+            fit_long_edge: self.detail.fit.long_edge_of(frame_px),
+            elapsed_ms,
+            stack_ms,
+            image: GpuImage::of_a_whole_frame(
+                eng.gpu(),
+                tex,
+                Some(self.rec),
+                frame_px.at_scale(req.scale.get()),
+            ),
+            readbacks: crate::readback::Readbacks::default(),
+        })
     }
-    .map_err(|e| e.to_string())?;
-    let scale = match quality {
-        Quality::Final => detail.fit.scale_of(frame),
-        Quality::Interactive => RenderScale::fitting(detail.interactive_long_edge, frame),
-        Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
-    };
-    let a_drag_redevelops_the_raw =
-        quality == Quality::Interactive && live.is_some_and(|id| develops_the_raw(rec, id));
-    let develop = match a_drag_redevelops_the_raw {
-        true => scale,
-        false => detail.fit.develop_scale_of(frame),
-    };
-    let req = RenderRequest::full(scale).develop_at(develop);
-    Ok((
-        if binned || a_drag_redevelops_the_raw {
-            req.binned()
-        } else {
-            req
-        },
-        ImageSize::new(frame.w, frame.h),
-    ))
+
+    fn request(&self, eng: &Engine) -> Result<(RenderRequest, crate::geometry::ImageSize), String> {
+        let whole = RenderRequest::full(RenderScale::SOURCE);
+        let frame = match self.shown {
+            Shown::Edit => eng.render_size_of(Caller::Plan, &self.rec, whole, Display),
+            Shown::Developed => {
+                eng.render_size_of(Caller::Plan, &self.rec, whole, Developed(Display))
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        let scale = match self.quality {
+            Quality::Final => self.detail.fit.scale_of(frame),
+            Quality::Interactive => RenderScale::fitting(self.detail.interactive_long_edge, frame),
+            Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
+        };
+        let a_drag_redevelops_the_raw = self.quality == Quality::Interactive
+            && (self.live).is_some_and(|id| develops_the_raw(&self.rec, id));
+        let develop = match a_drag_redevelops_the_raw {
+            true => scale,
+            false => self.detail.fit.develop_scale_of(frame),
+        };
+        let req = RenderRequest::full(scale).develop_at(develop);
+        Ok((
+            if self.binned || a_drag_redevelops_the_raw {
+                req.binned()
+            } else {
+                req
+            },
+            ImageSize::new(frame.w, frame.h),
+        ))
+    }
 }
 
 pub(crate) fn develops_the_raw(rec: &EditRecord, id: InstanceId) -> bool {
@@ -2255,10 +2146,7 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, p| poll_the_preview(s, &mut p.stale_zoom_tiles),
-        owes: |s| {
-            (s.session.jobs.rendered.in_flight() || s.session.shown.render_in_flight.is_some())
-                .then_some(InFlight::Preview)
-        },
+        owes: |s| (s.session.jobs.rendered.in_flight()).then_some(InFlight::Preview),
     },
     Polled {
         poll: |s, _| land_the_proxy_upgrade(s),
@@ -2294,11 +2182,7 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, _| land_the_original(s),
-        owes: |s| {
-            (s.session.jobs.original_rendered.in_flight()
-                || s.session.original.in_flight().is_some())
-            .then_some(InFlight::Original)
-        },
+        owes: |s| (s.session.original.in_flight()).then_some(InFlight::Original),
     },
     Polled {
         poll: |s, _| crate::curve_histograms::poll(s),
@@ -2423,7 +2307,6 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
     };
     match r {
         Ok(p) => {
-            let current_gen = s.preview_asks.current().0;
             let landing = Landing {
                 ticket: Ticket(p.generation),
                 quality: p.quality,
@@ -2486,13 +2369,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                         landing.ticket,
                         Quality::Final,
                         p.crop_view,
-                        p.edit_rev,
-                        s.session.shown.uses_binned_stage,
-                        false,
                     );
-                }
-                if !s.session.jobs.rendered.is_pending() {
-                    s.session.shown.render_in_flight = None;
                 }
                 if upgrade_the_proxy {
                     s.schedule_full_proxy_upgrade();
@@ -2522,23 +2399,12 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     }
                 }
             } else {
-                if !s.session.jobs.rendered.is_pending()
-                    && s.session
-                        .shown
-                        .render_in_flight
-                        .is_some_and(|g| g != current_gen)
-                {
-                    s.clear_render_busy();
-                }
                 return Needs::NOTHING;
             }
         }
         Err(e) => {
             s.preview_asks.forget_the_ask();
             s.no_fit_renders_at_this_size();
-            if !s.session.jobs.rendered.is_pending() {
-                s.clear_render_busy();
-            }
             s.a_render_failed(&e);
         }
     }
@@ -2550,34 +2416,30 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
         return Needs::NOTHING;
     };
     match r {
-        Ok(up) => {
-            let current_open = s.session.id();
-            if up.session_id == current_open && s.session.doc.rec().is_some() {
-                s.session.shown.uses_binned_stage = false;
-                let p = up.preview;
-                if up.edit_rev == s.session.doc.drawn_version()
-                    && up.crop_view == crop_view(s)
-                    && p.image.size() != (0, 0)
-                {
-                    if !s.fit_is_behind_sharper_tiles(&p) {
-                        s.show_a_render(p.image, p.frame_px);
-                        s.publish_readbacks(p.readbacks);
-                        s.session.shown.fit_long_edge = p.fit_long_edge;
-                        s.session.shown.fit.drew_at_least(p.edit_rev);
-                        s.session.shown.fit.landed(p.crop_view, p.rec);
-                    }
-                    s.session.rendered.last_fit_final_ms = p.stack_ms;
-                    s.set_open_stage(OpenStage::Full);
-                    if !s.session.original.holding()
-                        && s.hold_without().is_none()
-                        && !history::gesture_live(s)
-                        && !s.original_fit_fresh()
-                    {
-                        s.schedule_original_fit();
-                    }
-                } else {
-                    s.render_the_full_photo_the_upgrade_did_not_bring();
+        Ok(p) => {
+            s.session.shown.uses_binned_stage = false;
+            if p.edit_rev == s.session.doc.drawn_version()
+                && p.crop_view == crop_view(s)
+                && p.image.size() != (0, 0)
+            {
+                if !s.fit_is_behind_sharper_tiles(&p) {
+                    s.show_a_render(p.image, p.frame_px);
+                    s.publish_readbacks(p.readbacks);
+                    s.session.shown.fit_long_edge = p.fit_long_edge;
+                    s.session.shown.fit.drew_at_least(p.edit_rev);
+                    s.session.shown.fit.landed(p.crop_view, p.rec);
                 }
+                s.session.rendered.last_fit_final_ms = p.stack_ms;
+                s.set_open_stage(OpenStage::Full);
+                if !s.session.original.holding()
+                    && s.hold_without().is_none()
+                    && !history::gesture_live(s)
+                    && !s.original_fit_fresh()
+                {
+                    s.schedule_original_fit();
+                }
+            } else {
+                s.render_the_full_photo_the_upgrade_did_not_bring();
             }
         }
         Err(e) => {
@@ -2613,28 +2475,10 @@ fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
 }
 
 fn land_the_original(s: &mut State) -> Needs {
-    let Some(r) = s.session.jobs.original_rendered.take() else {
-        return Needs::NOTHING;
-    };
-    match r {
-        Ok(p) => {
-            let current_open = s.session.id();
-            if p.session_id == current_open
-                && s.session.doc.rec().is_some()
-                && p.image.size() != (0, 0)
-            {
-                s.session.original.land(p.generation, p.session_id, p.image);
-            }
-            if !s.session.jobs.original_rendered.is_pending() {
-                s.session.original.rendering_stopped();
-            }
-        }
-        Err(e) => {
-            if !s.session.jobs.original_rendered.is_pending() {
-                s.session.original.rendering_stopped();
-            }
-            s.a_render_failed(&e);
-        }
+    match s.session.original.land() {
+        None => return Needs::NOTHING,
+        Some(Ok(())) => {}
+        Some(Err(e)) => s.a_render_failed(&e),
     }
     Needs::REBUILD
 }
@@ -3112,17 +2956,21 @@ mod drag_request_tests {
             fit: FitRoom::UNMEASURED,
             interactive_long_edge: PREVIEW_LONG_EDGE * DragDetail::QUARTER.screen_share,
         };
-        whole_photo_request(
-            &photo.eng.engine,
-            &photo.rec,
-            Shown::Edit,
+        let photo_shown = WholePhoto {
+            rec: Arc::new(photo.rec.clone()),
+            shown: Shown::Edit,
+            generation: 0,
             quality,
-            false,
+            crop_view: None,
+            edit_rev: DrawnVersion::default(),
+            binned: false,
             live,
             detail,
-        )
-        .expect("the request is planned")
-        .0
+            priority: Priority::Visible,
+        };
+        (photo_shown.request(&photo.eng.engine))
+            .expect("the request is planned")
+            .0
     }
 
     #[test]

@@ -240,7 +240,6 @@ pub fn scene_photo(s: &mut State) {
     }
     s.session.shown.fit.ask_for(crop_view(s));
     let ticket = s.preview_asks.supersede();
-    s.clear_render_busy();
     let p = render_preview(
         &eng,
         &s.preview_record().unwrap(),

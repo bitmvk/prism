@@ -1,5 +1,4 @@
 use super::*;
-use crate::document::DrawnVersion;
 use crate::geometry::ImageSize;
 use crate::gpu_image::GpuImage;
 use crate::library::SavedEditStore;
@@ -185,13 +184,6 @@ impl OpenRun {
     }
 }
 
-pub(crate) struct ProxyUpgradeOut {
-    pub(crate) session_id: crate::session::SessionId,
-    pub(crate) edit_rev: DrawnVersion,
-    pub(crate) crop_view: Option<CropView>,
-    pub(crate) preview: PreviewOut,
-}
-
 #[derive(Debug)]
 pub(crate) struct OpenErr {
     pub(crate) msg: String,
@@ -355,7 +347,6 @@ impl State {
     fn stop_rendering_the_photo_being_replaced(&mut self) {
         self.preview_asks.supersede();
         self.tile_worker.cancel();
-        self.clear_render_busy();
         self.end_original_hold();
         self.session.original.supersede();
     }
@@ -402,7 +393,7 @@ impl State {
             o.name
         ));
         self.close_what_belongs_to_the_photo_being_left();
-        let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
+        let (session, not_followed) = crate::session::Session::of_an_open(opening, o, &self.wake);
         self.replace_session(session);
         self.report_contexts_not_followed(not_followed);
         self.stop_showing_the_preview();
@@ -423,8 +414,6 @@ impl State {
         self.opening = None;
         self.open_turns.let_the_superseded_leave();
         self.released.let_the_unwanted_leave();
-        self.clear_render_busy();
-        self.session.original.rendering_stopped();
         self.lib.editing = None;
         export_ui::close(self);
         self.stop_showing_the_preview();

@@ -1868,8 +1868,7 @@ fn poll_pins(s: &mut State) -> bool {
         s.masks.pins.insert(pin.key.mask, pin);
         changed = true;
     }
-    let idle = !s.session.jobs.rendered.is_pending()
-        && s.session.shown.render_in_flight.is_none()
+    let idle = !s.session.jobs.rendered.in_flight()
         && !s.masks.overlay_req.is_pending()
         && !s.masks.pin_req.is_pending();
     if let Some(key) = render
