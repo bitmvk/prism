@@ -205,7 +205,8 @@ fn is_neutral(gains: &[f32], largest_gain_below: f32) -> bool {
 
 fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
     const LONGEST_CURVE: u32 = 256;
-    let (note, image_processing) = olympus_image_processing(bytes)?;
+    let (note, image_processing_at) = olympus_image_processing(bytes)?;
+    let (image_processing, _) = note.ifd(image_processing_at)?;
     let entry = |tag: u16| image_processing.iter().find(|e| e.tag == tag);
     let shorts = |e: &Entry| -> Option<Vec<u16>> {
         if e.typ != field_type::SHORT || e.count > LONGEST_CURVE {
@@ -213,8 +214,8 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
         }
         e.value.clone().step_by(2).map(|at| note.u16(at)).collect()
     };
-    if let Some(other) = entry(OLYMPUS_IP_UNKNOWN_CURVES) {
-        let other = shorts(other)?;
+    if (note.declared_tags(image_processing_at)?).contains(&OLYMPUS_IP_UNKNOWN_CURVES) {
+        let other = shorts(entry(OLYMPUS_IP_UNKNOWN_CURVES)?)?;
         let trivial = |v: u16| other.iter().all(|x| *x == v);
         if !trivial(OLYMPUS_UNITY) && !trivial(0) {
             return None;
@@ -237,7 +238,7 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
     Some(Radial::Equal(gains))
 }
 
-fn olympus_image_processing(bytes: &[u8]) -> Option<(tiff_reader::TiffReader<'_>, Vec<Entry>)> {
+fn olympus_image_processing(bytes: &[u8]) -> Option<(tiff_reader::TiffReader<'_>, usize)> {
     let tiff = GenericTiffReader::new(&mut Cursor::new(bytes), 0, 0, None, &[]).ok()?;
     let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
     let entry = exif.get_entry(ExifTag::MakerNotes)?;
@@ -266,8 +267,7 @@ fn olympus_image_processing(bytes: &[u8]) -> Option<(tiff_reader::TiffReader<'_>
         (field_type::UNDEFINED, 5..) => e.value.start,
         _ => return None,
     };
-    let (image_processing, _) = note.ifd(at)?;
-    Some((note, image_processing))
+    Some((note, at))
 }
 
 fn interp(radii: &[f32], values: &[f32], r: f32) -> f32 {
@@ -787,6 +787,16 @@ mod tests {
             .is_none(),
             "E-M1 II with ShadingCompensation on: 0x080a holds a weaker curve whose role is unknown, so the file is skipped"
         );
+    }
+
+    #[test]
+    fn an_olympus_table_beside_a_second_curve_that_cannot_be_read_is_ignored() {
+        const UNKNOWN_FIELD_TYPE: u16 = 99;
+        let mut note = olympus_note(&OLYMPUS_CURVE, Some(&[8192; 64]), false, true);
+        let second_curve = memchr::memmem::find(&note, &OLYMPUS_IP_UNKNOWN_CURVES.to_le_bytes())
+            .expect("the tag of the second curve");
+        note[second_curve + 2..second_curve + 4].copy_from_slice(&UNKNOWN_FIELD_TYPE.to_le_bytes());
+        assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
     }
 
     #[test]

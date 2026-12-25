@@ -326,9 +326,13 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
             .find_map(|path| {
                 let img = SourceImage::decode(&PathSource(path.clone())).ok()?;
                 img.lens_warp.as_ref()?;
-                let file = std::fs::read(path).ok()?;
-                let (size, rgba) =
-                    prism_core::raw::embedded_preview_at_least(Arc::new(file), u32::MAX).ok()??;
+                let file = Arc::new(std::fs::read(path).ok()?);
+                let (size, rgba) = prism_core::raw::embedded_preview_at_least(
+                    file.clone(),
+                    || Some(file),
+                    u32::MAX,
+                )
+                .ok()??;
                 let jpeg = Rgb {
                     w: size.w as usize,
                     h: size.h as usize,
