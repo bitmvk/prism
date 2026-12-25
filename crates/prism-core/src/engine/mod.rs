@@ -17,7 +17,7 @@ mod warm;
 
 pub(crate) use display_mips::mip_zero_view;
 pub(crate) use encode::display_format_of;
-pub(crate) use encode::{EncodeTarget, Spaces};
+pub(crate) use encode::{DISPLAY_FORMAT, EncodeTarget, Spaces, TileToEncode};
 use encode::{Encoder, Encoding};
 pub use encode::{HDR_DISPLAY_FORMAT, display_texture, display_texture_in};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};

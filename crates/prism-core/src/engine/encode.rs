@@ -8,6 +8,31 @@ pub(crate) struct EncodeTarget<'t> {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct TileToEncode<'t> {
+    pub(crate) frame_px: &'t FramePixels,
+    pub(crate) rect: Region,
+    pub(crate) into: &'t EncodeTarget<'t>,
+}
+
+impl TileToEncode<'_> {
+    fn origin(self) -> [i32; 2] {
+        [
+            self.into.region.x - self.frame_px.origin[0],
+            self.into.region.y - self.frame_px.origin[1],
+        ]
+    }
+
+    fn scissor(self) -> Region {
+        Region::new(
+            self.rect.x - self.into.region.x,
+            self.rect.y - self.into.region.y,
+            self.rect.w,
+            self.rect.h,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Spaces<'s> {
     pub(crate) working: &'s WorkingSpace,
     pub(crate) light: LightReference,
@@ -104,7 +129,12 @@ impl Engine {
             view: &view,
             region: rect,
         };
-        self.encode(work, frame_px, rect, &into, spaces, hold);
+        let tile = TileToEncode {
+            frame_px,
+            rect,
+            into: &into,
+        };
+        self.encode(work, tile, spaces, hold);
     }
 
     pub(super) fn encoder(&self, encoding: Encoding, format: wgpu::TextureFormat) -> Arc<Encoder> {
@@ -187,9 +217,7 @@ impl Engine {
     pub(crate) fn encode(
         &self,
         work: &mut Recording,
-        frame_px: &FramePixels,
-        rect: Region,
-        into: &EncodeTarget,
+        tile: TileToEncode,
         spaces: Spaces,
         hold: &Hold,
     ) {
@@ -198,17 +226,6 @@ impl Engine {
             light,
             output: out,
         } = spaces;
-        let texel = [
-            into.region.x - frame_px.origin[0],
-            into.region.y - frame_px.origin[1],
-        ];
-        let abs_origin = into.region.origin();
-        let scissor = Region::new(
-            rect.x - into.region.x,
-            rect.y - into.region.y,
-            rect.w,
-            rect.h,
-        );
         let output_primaries = &out.space.primaries;
         let oklab_lms = OklabLms::of(output_primaries);
         let scene = SceneRendering::between(working, output_primaries);
@@ -225,7 +242,7 @@ impl Engine {
         };
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
         assert!(
-            levels > 0.0 || !writes_codes(into.texture.format()),
+            levels > 0.0 || !writes_codes(tile.into.texture.format()),
             "an integer target holds codes of a quantized depth, not {:?}",
             out.bit_depth
         );
@@ -235,8 +252,8 @@ impl Engine {
             inset_to_output: scene.inset_to_output,
             output_to_oklab_lms: oklab_lms.from_rgb,
             oklab_lms_to_output: oklab_lms.to_rgb,
-            origin: texel,
-            framebuffer_origin_px: abs_origin,
+            origin: tile.origin(),
+            framebuffer_origin_px: tile.into.region.origin(),
             tf: tf.code(),
             gamma,
             levels_0_for_float_output: levels,
@@ -252,61 +269,33 @@ impl Engine {
             scene_curve_slope_at_diffuse_white: scene.curve.slope_at_diffuse_white as f32,
         };
         let atlas = table.as_ref().unwrap_or(&self.constants.no_rows);
-        self.draw_encoded(
-            work,
-            Encoding::OutputSpace,
-            frame_px,
-            atlas,
-            &params.bytes(),
-            into,
-            scissor,
-        );
+        self.draw_encoded(work, Encoding::OutputSpace, tile, atlas, &params.bytes());
     }
 
     pub(crate) fn encode_mask_overlay(
         &self,
         work: &mut Recording,
-        frame_px: &FramePixels,
-        rect: Region,
-        into: &EncodeTarget,
+        tile: TileToEncode,
         overlay: &MaskOverlay,
     ) {
-        let scissor = Region::new(
-            rect.x - into.region.x,
-            rect.y - into.region.y,
-            rect.w,
-            rect.h,
-        );
         let params = crate::internal::MaskOverlayParams {
-            origin: [
-                into.region.x - frame_px.origin[0],
-                into.region.y - frame_px.origin[1],
-            ],
+            origin: tile.origin(),
             opacity: overlay.opacity,
             color: overlay.color.map(|c| c as f32 / u8::MAX as f32),
         };
-        self.draw_encoded(
-            work,
-            Encoding::MaskOverlay,
-            frame_px,
-            &self.constants.no_rows,
-            &params.bytes(),
-            into,
-            scissor,
-        );
+        let no_rows = &self.constants.no_rows;
+        self.draw_encoded(work, Encoding::MaskOverlay, tile, no_rows, &params.bytes());
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_encoded(
         &self,
         work: &mut Recording,
         encoding: Encoding,
-        frame_px: &FramePixels,
+        tile: TileToEncode,
         atlas: &Img,
         params: &[u8],
-        into: &EncodeTarget,
-        scissor: Region,
     ) {
+        let TileToEncode { frame_px, into, .. } = tile;
         let e = self.encoder(encoding, into.texture.format());
         let k = &self.constants;
         let no_globals = BufferRange {
@@ -329,7 +318,7 @@ impl Engine {
             &e.1,
             [&g0, &[Res::Ring(&ring, at)]],
             (into.texture, into.view),
-            scissor,
+            tile.scissor(),
         );
     }
 }

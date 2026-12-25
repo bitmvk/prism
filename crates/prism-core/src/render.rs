@@ -3,15 +3,15 @@ use crate::cache::{AnalysisBaseKey, AnalysisDevelop, Key, ProxyContentKey, Worki
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
 use crate::engine::{
-    EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces, display_format_of,
-    display_texture, display_texture_in,
+    DISPLAY_FORMAT, EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces,
+    TileToEncode, display_format_of, display_texture_in,
 };
 use crate::error::{EngineError, Result};
 use crate::exec::proxy_content_key;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::export::Sharpening;
 use crate::geom::Size;
-use crate::gpu::{Img, Stitcher, TileTarget, rgba_f32};
+use crate::gpu::{Img, Recording, Stitcher, TileTarget, rgba_f32};
 use crate::host::HostData;
 use crate::io::SourceImage;
 use crate::lock::{Leaf, TurnClass};
@@ -301,29 +301,15 @@ impl Target for Display {
     }
 
     fn collect(self, run: Run) -> Result<wgpu::Texture> {
-        let Run { eng, ex, rec, out } = run;
-        if out.size().w == 0 || out.size().h == 0 {
-            return Err(EngineError::EmptyRegion);
-        }
-        let format = display_format_of(rec.output());
-        let tex = display_texture_in(eng.gpu(), out.size(), format);
-        let view = crate::engine::mip_zero_view(&tex);
-        let into = EncodeTarget {
-            texture: &tex,
-            view: &view,
-            region: out,
-        };
+        let (eng, rec) = (run.eng, run.rec);
         let spaces = Spaces {
             working: &rec.working(),
-            light: ex.pass.src.light,
+            light: run.ex.pass.src.light,
             output: rec.output(),
         };
-        eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
-            eng.encode(work, frame_px, rect, &into, spaces, hold);
-            Ok(())
-        })?;
-        eng.fill_display_mips(&tex);
-        Ok(tex)
+        run.shown_in(display_format_of(rec.output()), |work, tile, hold| {
+            eng.encode(work, tile, spaces, hold);
+        })
     }
 }
 
@@ -404,23 +390,10 @@ impl Target for MaskOverlay {
     }
 
     fn collect(self, run: Run) -> Result<wgpu::Texture> {
-        let Run { eng, ex, out, .. } = run;
-        if out.size().w == 0 || out.size().h == 0 {
-            return Err(EngineError::EmptyRegion);
-        }
-        let tex = display_texture(eng.gpu(), out.size());
-        let view = crate::engine::mip_zero_view(&tex);
-        let into = EncodeTarget {
-            texture: &tex,
-            view: &view,
-            region: out,
-        };
-        eng.render_tiles_from(ex, out, |work, frame_px, rect, _| {
-            eng.encode_mask_overlay(work, frame_px, rect, &into, &self);
-            Ok(())
-        })?;
-        eng.fill_display_mips(&tex);
-        Ok(tex)
+        let eng = run.eng;
+        run.shown_in(DISPLAY_FORMAT, |work, tile, _| {
+            eng.encode_mask_overlay(work, tile, &self);
+        })
     }
 }
 
@@ -524,6 +497,34 @@ impl Run<'_, '_> {
             )
         })?;
         Ok(stitch.finish())
+    }
+
+    fn shown_in(
+        self,
+        format: wgpu::TextureFormat,
+        mut encode: impl FnMut(&mut Recording, TileToEncode, &Hold),
+    ) -> Result<wgpu::Texture> {
+        let Run { eng, ex, out, .. } = self;
+        if out.size().w == 0 || out.size().h == 0 {
+            return Err(EngineError::EmptyRegion);
+        }
+        let texture = display_texture_in(eng.gpu(), out.size(), format);
+        let into = EncodeTarget {
+            texture: &texture,
+            view: &crate::engine::mip_zero_view(&texture),
+            region: out,
+        };
+        eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
+            let tile = TileToEncode {
+                frame_px,
+                rect,
+                into: &into,
+            };
+            encode(work, tile, hold);
+            Ok(())
+        })?;
+        eng.fill_display_mips(&texture);
+        Ok(texture)
     }
 
     fn encoded<P: Copy + Default>(
