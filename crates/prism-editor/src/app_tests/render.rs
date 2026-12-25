@@ -3726,11 +3726,10 @@ fn a_failed_upgrade_of_the_binned_preview_is_followed_by_a_full_render() {
         crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, false);
         s.schedule_full_proxy_upgrade();
     });
+    settle(&mut rt, "the upgrade to fail", |s| {
+        toast_text(s).starts_with("Render failed")
+    });
     settle(&mut rt, "the photo at rest", idle);
-    assert!(
-        toast_text(&rt.state).starts_with("Render failed"),
-        "the upgrade failed"
-    );
     assert_eq!(rt.state.session.shown.open_stage, OpenStage::Full);
 }
 
