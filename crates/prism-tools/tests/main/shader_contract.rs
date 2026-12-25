@@ -768,18 +768,22 @@ fn a_list_item_reads_like_the_same_value_in_a_param() {
 }
 
 #[test]
-fn a_list_without_a_struct_reads_one_value_per_item() {
-    let params = "[[params]]\nkey = \"levels\"\nlabel = \"Levels\"\nkind = { list = { default_len = 0, item = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } } } }\n";
+fn a_list_without_a_struct_reads_one_value_per_item_and_zero_past_its_end() {
+    let params = ["levels", "stored_after_it"].map(|key| {
+        format!("[[params]]\nkey = \"{key}\"\nlabel = \"{key}\"\nkind = {{ list = {{ default_len = 0, item = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" }} }} }} }}\n")
+    }).concat();
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {\n\
-                  \x20   return vec4f(levels_item(p.levels, 0u), levels_item(p.levels, 1u), levels_item(p.levels, 2u), 1.0);\n}\n";
-    let eng = engine_with(vec![pixel_tool(params, shader)]);
+                  \x20   return vec4f(levels_item(p.levels, 0u), levels_item(p.levels, 1u), levels_item(p.levels, 2u) + levels_item(p.levels, 3u), 1.0);\n}\n";
+    let eng = engine_with(vec![pixel_tool(&params, shader)]);
     let mut rec = pattern_record(&eng, "list-of-floats");
     let levels = [0.25f32, 0.5, 0.125];
     push(&eng, &mut rec, "test.lists", |p| {
-        p.set(
-            "levels",
-            prism_core::ParamValue::List(levels.map(Into::into).to_vec()),
-        );
+        for key in ["levels", "stored_after_it"] {
+            p.set(
+                key,
+                prism_core::ParamValue::List(levels.map(Into::into).to_vec()),
+            );
+        }
     });
     for px in written_by_the_shader(&eng, &rec) {
         assert_eq!(px[..3], levels);

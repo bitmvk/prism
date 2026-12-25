@@ -681,13 +681,14 @@ fn read_from_the_data_buffer(ty: &WTy, next: &mut usize) -> String {
 }
 
 fn list_item_reader(name: &str, item: &WTy) -> String {
+    let ty = item.name();
+    let read = read_from_the_data_buffer(item, &mut 0);
     format!(
-        "fn {name}(list: CoreDataRef, i: u32) -> {} {{\n\
+        "fn {name}(list: CoreDataRef, i: u32) -> {ty} {{\n\
+         \x20   if (i >= list.count) {{ return {ty}(); }}\n\
          \x20   let at = list.offset + i * list.stride;\n\
-         \x20   return {};\n\
-         }}\n",
-        item.name(),
-        read_from_the_data_buffer(item, &mut 0)
+         \x20   return {read};\n\
+         }}\n"
     )
 }
 
