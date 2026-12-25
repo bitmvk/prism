@@ -34,11 +34,10 @@ impl Engine {
     ) -> Result<Size> {
         let stop = into.stop().0.map(|s| s.in_record(rec));
         let (src, view) = self.resolve_render_source(rec, req)?;
-        self.planned(rec, |res| {
-            let layout = RenderCtx::final_render(self).layout(caller, res, &src, view.scale)?;
-            let long = src.size.long_edge() as f32;
-            Ok(Self::out_region(crate::exec::frame_at(&layout, stop, src.size), long, view).size())
-        })
+        let res = self.resolve(rec);
+        let layout = RenderCtx::final_render(self).layout(caller, &res, &src, view.scale)?;
+        let long = src.size.long_edge() as f32;
+        Ok(Self::out_region(crate::exec::frame_at(&layout, stop, src.size), long, view).size())
     }
 
     fn geometry_steps<'r>(
@@ -84,23 +83,14 @@ impl Engine {
         rec: &EditRecord,
         inst: InstanceId,
     ) -> Result<Vec<ScreenHandle>> {
-        self.planned(rec, |res| self.handles_in(caller, res, inst))
-    }
-
-    fn handles_in(
-        &self,
-        caller: Caller,
-        res: &Resolved,
-        inst: InstanceId,
-    ) -> Result<Vec<ScreenHandle>> {
-        let rec = res.record();
+        let res = self.resolve(rec);
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(i)?;
         if !def.callbacks.defines(Hook::Handles) {
             return Ok(vec![]);
         }
-        let layout = self.source_layout(caller, res)?;
-        let after = Self::geometry_after(res, &layout, inst)?;
+        let layout = self.source_layout(caller, &res)?;
+        let after = Self::geometry_after(&res, &layout, inst)?;
         let handles = match def.callbacks.handles(
             caller,
             i.params(),
@@ -114,7 +104,7 @@ impl Engine {
         for h in handles {
             let mut at = h.at;
             for (g, ctx) in &after {
-                at = Self::forward(caller, res, g, ctx, at)?;
+                at = Self::forward(caller, &res, g, ctx, at)?;
             }
             out.push(ScreenHandle {
                 id: h.id,
@@ -132,18 +122,17 @@ impl Engine {
         inst: InstanceId,
         pos: Pt,
     ) -> Result<Pt> {
-        self.planned(rec, |res| {
-            let layout = self.source_layout(caller, res)?;
-            let after = Self::geometry_after(res, &layout, inst)?;
-            let mut p = pos;
-            for (g, ctx) in after.iter().rev() {
-                p = res
-                    .def(g)?
-                    .map_to_input(caller, g.params(), ctx, p)
-                    .map_err(|failure| instance_failed(g, failure))?;
-            }
-            Ok(p)
-        })
+        let res = self.resolve(rec);
+        let layout = self.source_layout(caller, &res)?;
+        let after = Self::geometry_after(&res, &layout, inst)?;
+        let mut p = pos;
+        for (g, ctx) in after.iter().rev() {
+            p = res
+                .def(g)?
+                .map_to_input(caller, g.params(), ctx, p)
+                .map_err(|failure| instance_failed(g, failure))?;
+        }
+        Ok(p)
     }
 
     pub fn output_map(

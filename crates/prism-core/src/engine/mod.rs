@@ -57,7 +57,7 @@ use crate::io::{Cfa, EditStore, IoError, LightReference, SourceImage, SourceIo, 
 use crate::lock::Leaf;
 use crate::oklab::OklabLms;
 use crate::params::{BlobRef, ParamValue, Params};
-use crate::plan::{Layout, LayoutAt, Uniforms};
+use crate::plan::Layout;
 use crate::raw::Original;
 use crate::registry::Registry;
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};

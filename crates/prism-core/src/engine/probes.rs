@@ -1,5 +1,4 @@
 use super::*;
-use crate::lock::TurnClass;
 
 const PROBE_LONG_EDGE: f32 = 128.0;
 
@@ -163,63 +162,6 @@ pub(crate) fn probe_sites<'r>(
         walk.collect(res.record().stack(), stop)?;
     }
     Ok(walk.found)
-}
-
-impl RenderCtx<'_> {
-    pub(crate) fn layout(
-        &self,
-        caller: Caller,
-        res: &Resolved,
-        src: &SourceImage,
-        scale: ReadScale,
-    ) -> Result<Arc<Layout>> {
-        self.layout_at(
-            caller,
-            res,
-            src,
-            LayoutAt {
-                scale,
-                raw_tools: res.raw_tool_count(),
-            },
-        )
-    }
-
-    pub(crate) fn layout_at(
-        &self,
-        caller: Caller,
-        res: &Resolved,
-        src: &SourceImage,
-        at: LayoutAt,
-    ) -> Result<Arc<Layout>> {
-        self.eng.check_valid_src(res, Some(src))?;
-        let key = Layout::key_for(res, src, at, &self.host_data);
-        if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
-            layout.mark_failures(res);
-            return Ok(layout);
-        }
-        let layout = Layout::build(caller, res, src, at, self.host_data.clone())?;
-        match layout.failures_explained_by_their_inputs() {
-            true => {
-                let bytes = layout.bytes();
-                Ok(self.eng.caches.put(key, layout, bytes, &self.hold))
-            }
-            false => Ok(Arc::new(layout)),
-        }
-    }
-
-    pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
-        self.eng
-            .caches
-            .get_or_build(layout.uniforms_key(res), &self.hold, || {
-                let earlier = self.eng.caches.newest_uniform_resources();
-                let uniforms = Uniforms::build(res, layout, earlier)?;
-                if self.class == TurnClass::Interactive {
-                    self.eng.caches.note_newest_uniforms(&uniforms);
-                }
-                let bytes = uniforms.bytes();
-                Ok((uniforms, bytes))
-            })
-    }
 }
 
 pub(crate) fn probe_scale_for(src: &SourceImage) -> ReadScale {
