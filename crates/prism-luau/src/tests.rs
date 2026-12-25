@@ -607,9 +607,7 @@ fn ctx_is_cached_until_it_changes() {
     let mut other_lens = a.clone();
     other_lens.lens = Some(std::sync::Arc::new(prism_core::io::LensInfo::default()));
     let mut with_data = a.clone();
-    with_data.host = a
-        .host
-        .with_ml(Some(Arc::new(FakeMl::taking(Duration::ZERO))));
+    with_data.host = a.host.with_ml(Some(Arc::new(FakeMl::instant())));
     let scaled = Ctx::new(0.25, a.source_size, a.frame);
     let calls = [
         (&a, 50),
@@ -1465,28 +1463,8 @@ fn native_loops_still_stop() {
     let e = bake(&def).unwrap_err();
     assert!(e.contains("ran past its budget of 100000 steps"), "{e}");
 
-    let def = limited("t.native_cancel", &src, None, BAKE_STEPS, BAKE_BUFFERS);
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cx = BakeCtx {
-        input: input(),
-        working: WorkingSpace::default(),
-        ctx: ctx(),
-        params: def.default_params(),
-        cancel: cancel.clone(),
-    };
-    let stop = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    });
-    let t = Instant::now();
-    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx))
-        .value
-        .unwrap_err();
-    stop.join().unwrap();
-    assert!(
-        e.contains("cancelled") && t.elapsed() < Duration::from_secs(2),
-        "{e}"
-    );
+    let e = error_of_a_bake_cancelled_before(spin);
+    assert!(e.contains("cancelled"), "{e}");
 }
 
 #[test]
@@ -1574,14 +1552,18 @@ fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, steps: Steps, buffers:
 }
 
 struct FakeMl {
-    delay: Duration,
+    while_running: Box<dyn Fn() + Send + Sync>,
     settings: MlSettings,
 }
 
 impl FakeMl {
-    fn taking(delay: Duration) -> Self {
+    fn instant() -> Self {
+        Self::that_runs(|| ())
+    }
+
+    fn that_runs(while_running: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
-            delay,
+            while_running: Box::new(while_running),
             settings: MlSettings::default(),
         }
     }
@@ -1639,7 +1621,7 @@ impl Ml for FakeMl {
         image: &CpuImage,
         _: &WorkingSpace,
     ) -> Result<MlMask, String> {
-        std::thread::sleep(self.delay);
+        (self.while_running)();
         if request.second_pass || request.matting.is_some() {
             return Ok(MlMask {
                 size: Size::new(3, 1),
@@ -1673,7 +1655,7 @@ impl Ml for FakeMl {
 
 #[test]
 fn ml_runs_the_stages_a_request_names_and_says_its_input_size() {
-    let fake: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::ZERO));
+    let fake: Arc<dyn Ml> = Arc::new(FakeMl::instant());
     let def = limited(
         "t.stages",
         r#"
@@ -1721,8 +1703,8 @@ fn the_ml_settings_a_bake_reads_and_the_models_the_host_ran_are_recorded() {
         matting_model: Some("fake.matting".into()),
     };
     let fake: Arc<dyn Ml> = Arc::new(FakeMl {
-        delay: Duration::ZERO,
         settings,
+        ..FakeMl::instant()
     });
     let def = limited(
         "t.settings",
@@ -1795,7 +1777,7 @@ fn the_ml_settings_a_bake_reads_and_the_models_the_host_ran_are_recorded() {
 
 #[test]
 fn a_request_without_a_model_reads_the_hosts_subject_model_setting() {
-    let fake: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::ZERO));
+    let fake: Arc<dyn Ml> = Arc::new(FakeMl::instant());
     let def = limited(
         "t.default_model",
         "return { bake = function(input) return { mask = assert(prism.ml.run(input)) } end }",
@@ -1965,7 +1947,7 @@ fn ml_without_models_returns_nil_and_why() {
 
 #[test]
 fn ml_runs_the_model_alone_when_the_request_names_no_stage() {
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::ZERO));
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl::instant());
     let def = limited(
         "t.ml",
         r#"
@@ -1996,7 +1978,9 @@ fn ml_runs_the_model_alone_when_the_request_names_no_stage() {
 #[test]
 fn host_calls_dont_count_toward_the_bake_budget() {
     let limit = Steps(10_000);
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::from_millis(300)));
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl::that_runs(|| {
+        std::thread::sleep(Duration::from_millis(300))
+    }));
     let def = limited(
         "t.clock",
         r#"
@@ -2027,38 +2011,35 @@ fn host_calls_dont_count_toward_the_bake_budget() {
     assert!(e.contains("ran past its budget of 10000 steps"), "{e}");
 }
 
-#[test]
-fn a_cancelled_bake_stops() {
+fn error_of_a_bake_cancelled_before(the_rest: &str) -> String {
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancels = {
+        let cancel = cancel.clone();
+        FakeMl::that_runs(move || cancel.store(true, std::sync::atomic::Ordering::Relaxed))
+    };
     let def = limited(
         "t.cancel",
-        "return { bake = function() while true do end end }",
-        None,
+        &format!("return {{ bake = function(input) prism.ml.run(input); {the_rest} end }}"),
+        Some(Arc::new(cancels)),
         BAKE_STEPS,
         BAKE_BUFFERS,
     );
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cx = BakeCtx {
         input: input(),
         working: WorkingSpace::default(),
         ctx: ctx(),
         params: def.default_params(),
-        cancel: cancel.clone(),
+        cancel,
     };
-    let flag = cancel.clone();
-    let stop = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
-    });
-    let t = Instant::now();
-    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx))
+    pollster::block_on((def.callbacks.bake().unwrap())(cx))
         .value
-        .unwrap_err();
-    stop.join().unwrap();
+        .unwrap_err()
+}
+
+#[test]
+fn a_cancelled_bake_stops() {
+    let e = error_of_a_bake_cancelled_before("while true do end");
     assert!(e.contains("cancelled"), "{e}");
-    assert!(
-        t.elapsed() < Duration::from_secs(2),
-        "well before the budget runs out"
-    );
 }
 
 #[test]
@@ -2107,30 +2088,39 @@ fn bake_limits_stop_runaway_scripts() {
 
 #[test]
 fn a_bake_doesnt_hold_up_the_other_hooks() {
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::from_millis(300)));
-    let def = limited(
+    let (started, bake_started) = std::sync::mpsc::channel();
+    let (finish_the_bake, may_finish) = std::sync::mpsc::channel::<()>();
+    let may_finish = Mutex::new(may_finish);
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl::that_runs(move || {
+        started.send(()).unwrap();
+        may_finish.lock().unwrap().recv().unwrap();
+    }));
+    let def = &limited(
         "t.parallel",
         r#"return {
           reach = function() return { render_px = 2 } end,
-          bake = function(input) prism.ml.run(input); return {} end,
+          bake = function(input) assert(prism.ml.run(input)); return {} end,
         }"#,
         Some(ml),
         BAKE_STEPS,
         BAKE_BUFFERS,
     );
-    std::thread::scope(|s| {
-        let running = s.spawn(|| bake(&def));
-        std::thread::sleep(Duration::from_millis(50));
-        let t = Instant::now();
-        assert_eq!(
-            render_px(
-                def.callbacks
-                    .reach(Caller::Plan, &def.default_params(), &ctx(), "p")
-            ),
-            2.0
-        );
-        assert!(t.elapsed() < Duration::from_millis(100));
+    std::thread::scope(move |s| {
+        let running = s.spawn(move || bake(def));
+        bake_started
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the bake runs");
+        let (answer, answered) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            let reach = def
+                .callbacks
+                .reach(Caller::Plan, &def.default_params(), &ctx(), "p");
+            let _ = answer.send(render_px(reach));
+        });
+        let while_the_bake_ran = answered.recv_timeout(Duration::from_secs(5));
+        finish_the_bake.send(()).unwrap();
         running.join().unwrap().unwrap();
+        assert_eq!(while_the_bake_ran, Ok(2.0));
     });
 }
 
@@ -2742,6 +2732,21 @@ fn pool_vm() -> Vm {
     load_hooks(&def, &Compiled::of(def.luau.as_ref().unwrap())).unwrap()
 }
 
+struct ToldToWait<W> {
+    which: W,
+    waits: std::sync::mpsc::Sender<()>,
+}
+
+impl<W: WhichVm> WhichVm for ToldToWait<W> {
+    fn pick(&self, st: &PoolState) -> Pick {
+        let pick = self.which.pick(st);
+        if matches!(pick, Pick::Wait) {
+            let _ = self.waits.send(());
+        }
+        pick
+    }
+}
+
 fn leased_numbers(leases: &[VmLease<'_>]) -> Vec<usize> {
     leases.iter().map(|l| l.number.0).collect()
 }
@@ -2763,19 +2768,29 @@ fn a_returned_vm_wakes_the_any_vm_waiter_even_when_a_numbered_waiter_waits_too()
         .collect();
     assert_eq!(leased_numbers(&leases), (0..MAX_VMS).collect::<Vec<_>>());
     let (ran, any_ran) = std::sync::mpsc::channel();
+    let (waits, waiting) = std::sync::mpsc::channel();
     std::thread::scope(|s| {
+        let which = ToldToWait {
+            which: VmNumber(1),
+            waits: waits.clone(),
+        };
         let numbered = s.spawn(move || {
-            pool.lease(VmNumber(1), || unreachable!("a numbered lease never loads"))
+            pool.lease(which, || unreachable!("a numbered lease never loads"))
                 .map(|l| l.number)
         });
-        let ran = ran.clone();
+        let which = ToldToWait {
+            which: AnyVm,
+            waits,
+        };
         s.spawn(move || {
             let lease = pool
-                .lease(AnyVm, || unreachable!("every slot is taken"))
+                .lease(which, || unreachable!("every slot is taken"))
                 .unwrap();
             ran.send(lease.number).unwrap();
         });
-        std::thread::sleep(Duration::from_millis(50));
+        for _ in 0..2 {
+            waiting.recv().unwrap();
+        }
         let zero = leases.remove(0);
         drop(zero);
         assert_eq!(
@@ -2794,19 +2809,26 @@ fn a_load_that_panics_leaves_its_number_empty_and_wakes_whoever_waits_for_it() {
     let first = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
     assert_eq!(first.number, VmNumber(0));
     let (panic_now, panicking) = std::sync::mpsc::channel::<()>();
+    let (loads, loading) = std::sync::mpsc::channel();
+    let (waits, waiting) = std::sync::mpsc::channel();
     std::thread::scope(|s| {
         let loader = s.spawn(move || {
             let _ = pool.lease(AnyVm, move || {
+                loads.send(()).unwrap();
                 panicking.recv().unwrap();
                 panic!("the script loader crashed")
             });
         });
-        std::thread::sleep(Duration::from_millis(50));
+        loading.recv().unwrap();
+        let which = ToldToWait {
+            which: VmNumber(1),
+            waits,
+        };
         let waiter = s.spawn(move || {
-            pool.lease(VmNumber(1), || unreachable!("a numbered lease never loads"))
+            pool.lease(which, || unreachable!("a numbered lease never loads"))
                 .map(|l| l.number)
         });
-        std::thread::sleep(Duration::from_millis(50));
+        waiting.recv().unwrap();
         panic_now.send(()).unwrap();
         assert!(loader.join().is_err(), "the load panicked");
         assert!(
@@ -2828,15 +2850,17 @@ fn a_failed_load_leaves_its_number_empty_while_a_concurrent_load_keeps_its_own()
     let first = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
     assert_eq!(first.number, VmNumber(0));
     let (fail_now, failing) = std::sync::mpsc::channel::<()>();
+    let (loads, loading) = std::sync::mpsc::channel();
     std::thread::scope(|s| {
         let failed = s.spawn(move || {
             pool.lease(AnyVm, move || {
+                loads.send(()).unwrap();
                 failing.recv().unwrap();
                 Err("broken".into())
             })
             .map(|l| l.number)
         });
-        std::thread::sleep(Duration::from_millis(50));
+        loading.recv().unwrap();
         let later = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
         assert_eq!(
             later.number,
