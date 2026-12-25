@@ -1017,6 +1017,14 @@ fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
     rt.update(|s, _| crate::history::gesture_settled(s));
 }
 
+fn replace_a_tool(rt: &mut Rt, tool: prism_core::tool::ToolDef) {
+    let open = rt.state.engine.cloned().expect("an engine");
+    let mut registry = prism_core::registry::Registry::new(open.registry().limits());
+    registry.install(&prism_tools::Builtins).unwrap();
+    registry.replace_tool(tool).unwrap();
+    crate::app_tests::land_a_tool_reload(rt, open.with_registry(registry));
+}
+
 fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::ToolDef {
     let mut brush = crate::app_tests::builtin_variant("bitmvk.mask.brush");
     brush
@@ -1041,13 +1049,10 @@ fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::To
 #[test]
 fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back() {
     let mut rt = opened();
-    let open = rt.state.engine.cloned().expect("an engine");
-    let mut registry = prism_core::registry::Registry::new(open.registry().limits());
-    registry.install(&prism_tools::Builtins).unwrap();
-    registry
-        .replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size())
-        .unwrap();
-    crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
+    replace_a_tool(
+        &mut rt,
+        a_brush_whose_stroke_hook_draws_a_stroke_of_no_size(),
+    );
     add(&mut rt, "bitmvk.mask.brush");
     settled(&mut rt);
     let layer = layer_of(&rt.state);
@@ -1090,6 +1095,69 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
         rt.state.session.doc.history().len(Dir::Undo),
         steps_before,
         "a refused stroke leaves no undo step"
+    );
+}
+
+#[test]
+fn a_stroke_hook_that_fails_halfway_puts_the_layer_back_and_leaves_no_gesture_open() {
+    const STEPS: usize = 12;
+    let far_along = 0.5;
+    let mut brush = crate::app_tests::builtin_variant("bitmvk.mask.brush");
+    brush
+        .callbacks
+        .set_stroke(std::sync::Arc::new(move |_, params, _, ev| {
+            if ev.at.x > far_along {
+                return Err("no paint left".to_string().into());
+            }
+            let painted = Stroke {
+                points: vec![prism_core::params::StrokePoint {
+                    at: ev.at,
+                    pressure: 1.0,
+                }],
+                radius: 0.05,
+                hardness: 0.5,
+                flow: 1.0,
+                erase: false,
+            };
+            params.set("strokes", vec![painted]);
+            Ok(())
+        }));
+    let mut rt = opened();
+    replace_a_tool(&mut rt, brush);
+    add(&mut rt, "bitmvk.mask.brush");
+    settled(&mut rt);
+    let layer = layer_of(&rt.state);
+    let at_start = rt.state.find_instance(layer).unwrap().clone();
+    let steps_before = rt.state.session.doc.history().len(Dir::Undo);
+    let (a, b) = (on_photo(&rt, [0.2, 0.5]), on_photo(&rt, [0.9, 0.5]));
+    let mut painted_before_the_failure = false;
+    rt.pointer_down(a.0, a.1);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=STEPS {
+        rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / STEPS as f32, a.1);
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+        painted_before_the_failure |= rt.state.find_instance(layer) != Some(&at_start);
+    }
+    rt.pointer_up(b.0, b.1);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert!(
+        painted_before_the_failure,
+        "the first half of the stroke is painted"
+    );
+    assert_eq!(
+        rt.state.find_instance(layer),
+        Some(&at_start),
+        "the layer is back at its params from the stroke's start"
+    );
+    assert!(
+        !rt.state.session.doc.history().in_gesture(),
+        "the next edit is a step of its own"
+    );
+    assert_eq!(
+        rt.state.session.doc.history().len(Dir::Undo),
+        steps_before,
+        "a failed stroke leaves no undo step"
     );
 }
 

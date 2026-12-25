@@ -1160,7 +1160,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
 }
 
 pub(crate) fn cancel_gesture(s: &mut State) {
-    cancel_stroke(s);
+    take_back_the_stroke(s);
     cancel_handle(s);
 }
 
@@ -2013,7 +2013,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut 
                 .and_then(|v| v.stroke.as_ref())
                 .is_some_and(|st| now - st.began < STROKE_CANCEL_SECS);
             if d.cancelled() && early {
-                cancel_stroke(s);
+                take_back_the_stroke(s);
             } else {
                 stroke_point(s, prism_core::tool::Phase::End, at, stage, aspect);
                 end_stroke(s);
@@ -2120,10 +2120,8 @@ fn stroke_point(
         .callbacks
         .stroke(Caller::Gesture, &mut st.scratch, &st.ctx, ev);
     st.dirty = true;
-    if s.hook_value(&def, stroked).is_none()
-        && let Some(v) = &mut s.masks.view
-    {
-        v.stroke = None;
+    if s.hook_value(&def, stroked).is_none() {
+        take_back_the_stroke(s);
     }
 }
 
@@ -2194,15 +2192,21 @@ fn flush_stroke(s: &mut State) {
 }
 
 fn abandon_stroke(s: &mut State, refused: ChoiceRefused) {
-    let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
-        return;
-    };
-    let mut put_back = Ok(());
-    s.apply(Change::COMPLETED, |rec| {
-        put_back = put_back_stroke_start(rec, st.layer, st.start)
-    });
-    report_refusal_of(s, st.layer, Err(refused), Progress::Completed);
-    report_refusal_of(s, st.layer, put_back, Progress::Completed);
+    if let Some(layer) = take_back_the_stroke(s) {
+        report_refusal_of(s, layer, Err(refused), Progress::Completed);
+    }
+}
+
+fn take_back_the_stroke(s: &mut State) -> Option<InstanceId> {
+    let st = s.masks.view.as_mut()?.stroke.take()?;
+    if st.moved {
+        let mut put_back = Ok(());
+        s.apply(Change::COMPLETED, |rec| {
+            put_back = put_back_stroke_start(rec, st.layer, st.start)
+        });
+        report_refusal_of(s, st.layer, put_back, Progress::Completed);
+    }
+    Some(st.layer)
 }
 
 fn put_back_stroke_start(
@@ -2231,21 +2235,6 @@ fn end_stroke(s: &mut State) {
     });
     report_refusal_of(s, st.layer, written, Progress::Completed);
     report_refusal_of(s, st.layer, put_back, Progress::Completed);
-}
-
-fn cancel_stroke(s: &mut State) {
-    let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
-        return;
-    };
-    if st.moved
-        && let Some(eng) = s.engine.cloned()
-    {
-        let mut written = Ok(());
-        s.apply(Change::COMPLETED, |rec| {
-            written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[])
-        });
-        report_refusal_of(s, st.layer, written, Progress::Completed);
-    }
 }
 
 fn hit_handle(handles: &[(String, StagePt)], at: StagePt) -> Option<usize> {
