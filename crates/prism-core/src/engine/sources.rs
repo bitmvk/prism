@@ -160,6 +160,13 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownSource(rec.source().id.clone()))
     }
 
+    pub fn has_a_quick_binned_stage(&self, rec: &EditRecord) -> bool {
+        self.source(rec).is_ok_and(|full| {
+            matches!(full.pixels, SourcePixels::Mosaic(_))
+                && crate::raw::quick_bin_factor(full.size, full.cfa_period()).is_some()
+        })
+    }
+
     fn binned_source(&self, opened: &crate::source::Opened) -> Option<Arc<SourceImage>> {
         opened.binned(|full| {
             let bin = crate::raw::quick_bin_factor(full.size, full.cfa_period())?;

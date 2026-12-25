@@ -20,8 +20,6 @@ pub(crate) const QUICK_LONG_EDGE: f32 = 400.0;
 
 pub(crate) const PROGRESSIVE_THRESHOLD_MS: u64 = 100;
 
-pub(crate) const QUICK_BIN_TARGET_LONG: u32 = 2 * PREVIEW_LONG_EDGE as u32;
-
 pub(crate) const SETTLE_MS: u64 = 250;
 
 pub(crate) const SLOW_RENDER_MS: u64 = 400;
@@ -1403,9 +1401,6 @@ impl State {
                     if gens.load(Ordering::SeqCst) != generation || life.ended() {
                         return Ok(PreviewOut::skip(generation, Quality::Final));
                     }
-                    if gens.load(Ordering::SeqCst) != generation || life.ended() {
-                        return Ok(PreviewOut::skip(generation, Quality::Final));
-                    }
                     let mut out = render_preview_with(
                         &eng,
                         &orig_rec,
@@ -1981,40 +1976,6 @@ pub(crate) fn tool_is_set_over_a_histogram(def: &ToolDef) -> bool {
     def.params
         .iter()
         .any(|p| !p.hidden && kind_is_set_over_a_histogram(&p.kind))
-}
-
-pub(crate) fn lcm_u32(a: u32, b: u32) -> u32 {
-    fn gcd(a: u32, b: u32) -> u32 {
-        if b == 0 { a } else { gcd(b, a % b) }
-    }
-    let a = a.max(1);
-    let b = b.max(1);
-    a / gcd(a, b) * b
-}
-
-pub(crate) fn should_use_binned_stage(
-    eng: &Engine,
-    rec: &EditRecord,
-    size: prism_core::Size,
-) -> bool {
-    let Some(cfa) = eng.source_cfa(rec) else {
-        return false;
-    };
-    let period = lcm_u32(cfa.width, cfa.height);
-    let long = size.long_edge();
-    if long < QUICK_BIN_TARGET_LONG {
-        return false;
-    }
-    let mut n = period.max(2);
-    if !n.is_multiple_of(period) {
-        n = n.div_ceil(period) * period;
-    }
-    let min_ok = if period > 2 {
-        800
-    } else {
-        PREVIEW_LONG_EDGE as u32
-    };
-    long.div_ceil(n) >= min_ok
 }
 
 pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {

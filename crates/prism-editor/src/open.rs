@@ -636,7 +636,7 @@ fn open_photo_with_inner(
         size.w, size.h
     ));
     drop(decoding);
-    let use_binned_stage = should_use_binned_stage(eng, &rec, size);
+    let use_binned_stage = eng.has_a_quick_binned_stage(&rec);
     Ok(Opened {
         source,
         rec,
@@ -1095,6 +1095,27 @@ mod tests {
             assert!(why.contains("the disk is gone"), "{what}: {why}");
             let loads = store.loads.load(std::sync::atomic::Ordering::Relaxed);
             assert_eq!(loads, 1, "{what}: one read");
+        }
+    }
+
+    #[test]
+    fn only_a_raw_large_enough_to_bin_shows_a_binned_preview_first() {
+        use prism_core::{Size, testing};
+        let eng = crate::render::make_engine(testing::gpu())
+            .expect("an engine")
+            .engine;
+        let bayer = prism_core::io::Cfa::bayer("RGGB");
+        let (large, small) = (Size::new(3600, 40), Size::new(1800, 40));
+        let raw = |name, size| testing::mosaic_source(name, size, bayer.clone(), |_, _| 0.2);
+        let photos = [
+            (raw("a large raw", large), true),
+            (raw("a small raw", small), false),
+            (testing::flat_source("a picture", large, [0.2; 3]), false),
+        ];
+        for (photo, binned) in photos {
+            let name = photo.id.0.clone();
+            let (_source, rec) = eng.add_source(photo).expect("it is added");
+            assert_eq!(eng.has_a_quick_binned_stage(&rec), binned, "{name}");
         }
     }
 }

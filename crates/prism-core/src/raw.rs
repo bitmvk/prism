@@ -471,7 +471,7 @@ fn resolve_orientation(
     }
 }
 
-pub(crate) const QUICK_BIN_TARGET_LONG: u32 = 3200;
+const QUICK_BIN_TARGET_LONG: u32 = 3200;
 
 pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
     const MIN_LONG: u32 = 1600;
@@ -481,9 +481,6 @@ pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
         return None;
     }
     let mut n = period.max(2);
-    if !n.is_multiple_of(period) {
-        n = n.div_ceil(period) * period;
-    }
     while long.div_ceil(n + period) >= MIN_LONG && long.div_ceil(n) > QUICK_BIN_TARGET_LONG {
         n += period;
     }
