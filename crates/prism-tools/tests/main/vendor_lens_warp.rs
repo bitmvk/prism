@@ -1,6 +1,6 @@
 use crate::common;
 
-use common::{add_photo, upper_extension};
+use common::{add_photo, raw_samples, upper_extension};
 use prism_core::RenderScale;
 use prism_core::edit::{RawBlock, StackEntry};
 use prism_core::io::{LensWarp, PathSource, SourceImage};
@@ -46,19 +46,13 @@ fn check_warp(name: &str, w: &LensWarp, size: [f32; 2], vendor: bool) {
 }
 
 #[test]
+#[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
 fn vendor_lens_warps_are_plausible_and_switchable() {
-    let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
-        eprintln!("PRISM_RAW_SAMPLES not set; skipping");
-        return;
-    };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
+    let files: Vec<_> = raw_samples()
+        .into_iter()
         .filter(|p| matches!(upper_extension(p).as_deref(), Some("ARW" | "RAF" | "DNG")))
         .collect();
-    files.sort();
-    assert!(!files.is_empty(), "no raw files in {dir}");
+    assert!(!files.is_empty(), "no raw file the test covers");
     let eng = common::engine();
     let def = eng
         .registry()
@@ -299,17 +293,9 @@ fn misregistration(d: &[[f32; 4]]) -> f32 {
 }
 
 #[test]
+#[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
 fn lens_corrections_line_up_with_the_cameras_jpeg() {
-    let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
-        eprintln!("PRISM_RAW_SAMPLES not set; skipping");
-        return;
-    };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
-        .collect();
-    files.sort();
+    let mut files = raw_samples();
     let eng = common::engine();
     let def = eng
         .registry()

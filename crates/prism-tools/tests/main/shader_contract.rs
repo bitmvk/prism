@@ -40,14 +40,6 @@ fn with_raw_passes(
     def
 }
 
-fn engine_with(extra: Vec<ToolDef>) -> Engine {
-    let mut reg = registry();
-    for d in extra {
-        reg.add_tool(d).unwrap_or_else(|e| panic!("{e}"));
-    }
-    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
-}
-
 fn renders_alike(eng: &Engine, name: &str, build: &dyn Fn(&mut EditRecord, &str)) {
     let mut a = pattern_record(eng, &format!("{name}-new"));
     build(&mut a, "builtin");
@@ -506,7 +498,7 @@ fn an_alias_of_another_alias_may_not_take_a_name_of_the_app() {
 }
 
 #[test]
-fn a_shader_may_not_declare_an_image_of_the_app_it_does_not_read() {
+fn a_shader_may_not_declare_the_names_of_the_apps_own_images() {
     assert_every_kind_of_shader_refuses("const core_mask: f32 = 1.0;", "core_mask");
     assert_every_kind_of_shader_refuses("fn core_coverage() {}", "core_coverage");
 }

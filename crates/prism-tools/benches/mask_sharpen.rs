@@ -1,12 +1,12 @@
 use prism_core::RenderScale;
-use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, StackEntry};
+use prism_core::io::Cfa;
 use prism_core::param_path;
 use prism_core::render::{Coverage, Encoded, Render};
+use prism_core::testing::{mosaic_texels_source, with_camera_white_balance};
 use prism_core::tool::Caller;
 use prism_core::{
-    Combine, DeviceLimits, GpuContext, ParamValue, Primaries, Pt, Rect, Registry, RenderRequest,
-    Size, ToolId,
+    Combine, DeviceLimits, GpuContext, ParamValue, Pt, Rect, Registry, RenderRequest, Size, ToolId,
 };
 use std::time::Instant;
 
@@ -44,18 +44,9 @@ fn main() {
         })
         .collect();
     let (_source, mut rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("bench".into()),
-            42,
-            Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data,
-                wb: [2.0, 1.0, 1.5],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source("bench", Size::new(w, h), Cfa::bayer("RGGB"), data),
+            [2.0, 1.0, 1.5],
         ))
         .unwrap();
     if env("BENCH_RAW_EDIT", 0) == 1 {

@@ -1,8 +1,9 @@
 use prism_core::Primaries;
 use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::io::{Cfa, SourceImage, SourcePixels};
 use prism_core::render::{Encoded, Render};
+use prism_core::testing::mosaic_texels_source;
 use prism_core::tool::Caller;
 use prism_core::{DeviceLimits, Engine, GpuContext, Registry, RenderRequest, Size};
 use std::time::Instant;
@@ -138,18 +139,11 @@ fn main() {
                 })
             })
             .collect();
-        SourceImage::new(
-            SourceId(format!("bench-raw-{w}x{h}")),
-            prism_core::util::hash_bytes(format!("raw{w}x{h}").as_bytes()),
+        mosaic_texels_source(
+            &format!("bench-raw-{w}x{h}"),
             Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data,
-                wb: [1.0, 1.0, 1.0],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+            Cfa::bayer("RGGB"),
+            data,
         )
     };
     let (_source, mut rec) = match eng.add_source(img) {

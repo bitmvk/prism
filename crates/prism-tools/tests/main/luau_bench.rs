@@ -1,4 +1,4 @@
-use crate::common;
+use crate::common::{self, set_field, value};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Params};
@@ -197,20 +197,6 @@ fn bake_loop_1mp() {
         .min()
         .unwrap();
     println!("bake loop over 1 MP: {best:?}");
-}
-
-fn value<T: std::fmt::Debug>(outcome: prism_core::tool::HookOutcome<T>) -> T {
-    match outcome {
-        prism_core::tool::HookOutcome::Value(v) => v,
-        other => panic!("the hook gave no value: {other:?}"),
-    }
-}
-
-fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<ParamValue>) {
-    let Some(ParamValue::Struct(m)) = p.value_mut(group) else {
-        panic!("missing struct param `{group}`");
-    };
-    m.insert(key.to_string(), v.into());
 }
 
 fn guide(start: Pt, end: Pt) -> ParamValue {

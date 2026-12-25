@@ -33,7 +33,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
         released: None,
     };
     assert!(entry.runs_here());
-    let dir = std::env::temp_dir().join(format!("prism-luau-example-{}", std::process::id()));
+    let dir = prism_core::testing::temp_dir("luau-example");
     let store = Store::new(&dir);
     store
         .install("example", &entry, &zip, prism_core::DeviceLimits::MOBILE)

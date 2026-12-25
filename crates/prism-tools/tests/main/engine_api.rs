@@ -24,7 +24,7 @@ fn errors(issues: &[Issue]) -> usize {
 }
 
 #[test]
-fn validation_rules() {
+fn validation_refuses_bad_params_and_misplaced_entries_but_not_advisories() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "bitmvk.mask.radial", |_| {});
@@ -421,7 +421,7 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
 }
 
 #[test]
-fn probe_roi_and_scale() {
+fn a_render_of_a_region_or_a_smaller_scale_matches_the_whole() {
     let eng = engine();
     let rec = pattern_record(&eng, "probe");
     let full = render(&eng, &rec);
@@ -779,9 +779,7 @@ fn bake_tool() -> ToolDef {
 
 #[test]
 fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
-    let mut reg = registry();
-    reg.add_tool(bake_tool()).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let eng = engine_with([bake_tool()]);
     let mut rec = pattern_record(&eng, "bake");
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
@@ -842,9 +840,7 @@ fn bake_size_renders_the_input_at_the_asked_size() {
         *log.lock().unwrap() = Some(cx.input.size);
         inner(cx)
     }));
-    let mut reg = registry();
-    reg.add_tool(def).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let eng = engine_with([def]);
     let mut rec = pattern_record(&eng, "bake-size");
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id();
@@ -1436,9 +1432,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
 
 #[test]
 fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
-    let mut reg = registry();
-    reg.add_tool(conditional_fallback_tool()).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let eng = engine_with([conditional_fallback_tool()]);
     let mut rec = pattern_record(&eng, "missing-intermediate");
     push(&eng, &mut rec, "test.conditional", |_| {});
     let err = eng
@@ -1768,9 +1762,7 @@ writes = { name = "out", format = "rgba16f" }
         ("icon.svg", b"<svg/>"),
         ("out.wgsl", shader.as_bytes()),
     ];
-    let def =
-        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
-            .unwrap();
+    let def = tool_of_files(&files).unwrap();
     let mut with_halves = registry();
     with_halves.add_tool(def).unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), with_halves).engine;
@@ -1835,12 +1827,8 @@ writes = { name = "out", format = "rgba16f" }
         ("icon.svg", b"<svg/>"),
         ("out.wgsl", shader.as_bytes()),
     ];
-    let def =
-        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
-            .unwrap();
-    let mut reg = registry();
-    reg.add_tool(def.clone()).unwrap();
-    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let def = tool_of_files(&files).unwrap();
+    let eng = engine_with([def.clone()]);
     let mut rec = flat_record(&eng, "zeroed-raw", 0.8);
     let unwritten = |rec: &prism_core::EditRecord| {
         let out = render(&eng, rec);

@@ -381,22 +381,6 @@ fn ml_engine() -> Engine {
     eng
 }
 
-fn box_shrunk(m: &[f32], size: Size, by: u32) -> Vec<f32> {
-    let small = Size::new(size.w / by, size.h / by);
-    (0..small.h)
-        .flat_map(|y| (0..small.w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let mut sum = 0.0;
-            for j in 0..by {
-                for i in 0..by {
-                    sum += m[((y * by + j) * size.w + x * by + i) as usize];
-                }
-            }
-            sum / (by * by) as f32
-        })
-        .collect()
-}
-
 #[test]
 fn a_preview_smaller_than_the_mask_is_refined_like_the_export_shrunk_to_it() {
     const PREVIEW_SHRINK: u32 = 4;
@@ -414,9 +398,9 @@ fn a_preview_smaller_than_the_mask_is_refined_like_the_export_shrunk_to_it() {
         preview_size,
         Size::new(W / PREVIEW_SHRINK, H / PREVIEW_SHRINK)
     );
-    let shrunk = box_shrunk(&export, export_size, PREVIEW_SHRINK);
+    let shrunk = averaged_in_blocks(&export, export_size, PREVIEW_SHRINK);
     let truth = disc_covering(preview_size);
-    let plain = box_shrunk(&soft, blob, PREVIEW_SHRINK / BLOB_SHRINK);
+    let plain = averaged_in_blocks(&soft, blob, PREVIEW_SHRINK / BLOB_SHRINK);
     let mean_off = |a: &[f32], b: &[f32]| {
         a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32
     };

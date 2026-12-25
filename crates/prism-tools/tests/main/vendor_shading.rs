@@ -1,5 +1,5 @@
 use crate::common;
-use common::{raw_vignette_status, upper_extension};
+use common::{raw_samples, raw_vignette_status, upper_extension};
 use prism_core::geom::Rect;
 use prism_core::io::{PathSource, SourceImage};
 use prism_core::{Size, tool::Ctx};
@@ -16,15 +16,10 @@ fn ctx_for(img: &SourceImage) -> Ctx {
 }
 
 #[test]
+#[ignore = "needs raw photos in PRISM_RAW_SAMPLES"]
 fn vendor_shading_tables_are_plausible_and_used() {
-    let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
-        eprintln!("PRISM_RAW_SAMPLES not set; skipping");
-        return;
-    };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
+    let files: Vec<_> = raw_samples()
+        .into_iter()
         .filter(|p| {
             matches!(
                 upper_extension(p).as_deref(),
@@ -32,8 +27,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
             )
         })
         .collect();
-    files.sort();
-    assert!(!files.is_empty(), "no raw files in {dir}");
+    assert!(!files.is_empty(), "no raw file the test covers");
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut shaded: BTreeMap<String, usize> = BTreeMap::new();
     let mut found = 0usize;
@@ -108,10 +102,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
             img.size.w, img.size.h
         );
     }
-    assert!(
-        found > 0,
-        "expected at least one vendor shading table in {dir}"
-    );
+    assert!(found > 0, "expected at least one vendor shading table");
     for ext in ["ARW", "RAF", "ORF"] {
         let n = seen.get(ext).copied().unwrap_or(0);
         let m = shaded.get(ext).copied().unwrap_or(0);

@@ -1,8 +1,9 @@
 use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::io::{Cfa, SourceImage, SourcePixels};
 use prism_core::params::RangeVal;
 use prism_core::render::{Coverage, Encoded, Render};
+use prism_core::testing::mosaic_texels_source;
 use prism_core::tool::Caller;
 use prism_core::{
     Combine, DeviceLimits, Engine, GpuContext, Primaries, Registry, RenderRequest, Size, ToolId,
@@ -143,18 +144,11 @@ fn main() {
                 0.02 + (x as f32 / w as f32 * 0.6 + y as f32 / h as f32 * 0.3).min(1.0) * 0.9
             })
             .collect();
-        SourceImage::new(
-            SourceId(format!("bench-range-raw-{w}x{h}")),
-            prism_core::util::hash_bytes(format!("raw{w}x{h}").as_bytes()),
+        mosaic_texels_source(
+            &format!("bench-range-raw-{w}x{h}"),
             Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data,
-                wb: [1.0, 1.0, 1.0],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+            Cfa::bayer("RGGB"),
+            data,
         )
     };
     let (_source, mut rec) = eng.add_source(img).unwrap();

@@ -159,7 +159,7 @@ fn dng(
 
 fn store(tag: &str) -> CatalogStore {
     CatalogStore {
-        dir: std::env::temp_dir().join(format!("prism-overcap-{tag}-{}", std::process::id())),
+        dir: prism_core::testing::temp_dir(&format!("overcap-{tag}")),
     }
 }
 

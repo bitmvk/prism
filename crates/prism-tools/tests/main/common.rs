@@ -1,24 +1,22 @@
-#![allow(dead_code)]
-
 use prism_core::RenderScale;
 use prism_core::Size;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
-#[allow(unused_imports)]
 pub use prism_core::color::{srgb_decode, srgb_encode};
 use prism_core::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
+use prism_core::geom::Mat3;
 use prism_core::lut::{Lut3d, LutDomain, LutSpace};
 use prism_core::render::{Encoded, Render};
-#[allow(unused_imports)]
 pub use prism_core::testing::{
     Photo, add_photo, flat_source, gpu, gpu_whose_driver_never_swaps_a_running_shader,
-    in_the_working_space, mosaic_of_rgb, mosaic_source, mosaic_texels_source, rgb_source,
-    rgba_texels_source, temp_dir, with_camera_white_balance,
+    in_the_working_space, mosaic_of_rgb, mosaic_source, mosaic_texels_source, raw_samples,
+    rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
 };
-use prism_core::tool::{Blob, Caller, PerspectiveCrop};
+use prism_core::tool::{Blob, Caller, PerspectiveCrop, ToolDef};
 use prism_core::{
     BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, ParamValue, Params, Pt, Registry,
     RenderRequest, ToolId,
 };
+use std::sync::LazyLock;
 
 pub const DRIVER_TOL: f32 = 0.01;
 
@@ -55,6 +53,47 @@ pub fn keyed_engine() -> prism_core::engine::KeyedEngine {
     prism_core::engine::KeyedEngine::new(gpu(), registry())
 }
 
+pub fn engine_with(tools: impl IntoIterator<Item = ToolDef>) -> Engine {
+    let mut reg = registry();
+    for tool in tools {
+        reg.add_tool(tool).unwrap_or_else(|e| panic!("{e}"));
+    }
+    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
+}
+
+pub fn tool_of_files(
+    files: &[(&str, &[u8])],
+) -> Result<ToolDef, prism_core::package::PackageError> {
+    ToolDef::from_files(&|name| {
+        (files.iter())
+            .find(|(file, _)| *file == name)
+            .map(|(_, bytes)| bytes.to_vec())
+    })
+}
+
+pub fn x_trans() -> prism_core::io::Cfa {
+    prism_core::io::Cfa::new(
+        6,
+        6,
+        vec![
+            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
+            2, 0, 2, 1, 2, 0, 1,
+        ],
+    )
+}
+
+pub fn wait_until_an_interactive_render_waits(eng: &Engine) {
+    const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    let since = std::time::Instant::now();
+    while eng.interactive_renders_waiting() == 0 {
+        assert!(
+            since.elapsed() < LONGEST_WAIT,
+            "the interactive render never asked for the turn"
+        );
+        std::thread::yield_now();
+    }
+}
+
 pub fn reopen(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let saved = serde_json::to_value(rec).expect("a record serializes");
     eng.admit(prism_core::edit::SavedRecord::from_value(saved))
@@ -68,7 +107,7 @@ pub fn uv_ramp(size: Size) -> impl Fn(u32, u32) -> [f32; 3] {
     }
 }
 
-pub fn pattern_code(x: u32, y: u32) -> [u8; 4] {
+fn pattern_code(x: u32, y: u32) -> [u8; 4] {
     [
         (x * 255 / (W - 1)) as u8,
         (y * 255 / (H - 1)) as u8,
@@ -298,7 +337,7 @@ pub fn from_oklch([l, c, h]: [f32; 3]) -> [f32; 3] {
     from_oklab([l, c * co, c * s])
 }
 
-pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
+fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     let lp = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let mp = l - 0.105_561_346 * a - 0.063_854_17 * b;
     let sp = l - 0.089_484_18 * a - 1.291_485_5 * b;
@@ -407,6 +446,19 @@ pub fn sample_working(
         prism_core::render::WorkingAt(at),
     )?;
     Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))
+}
+
+pub fn averaged_in_blocks(values: &[f32], size: Size, side: u32) -> Vec<f32> {
+    let small = Size::new(size.w / side, size.h / side);
+    (0..small.h)
+        .flat_map(|y| (0..small.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let block = (0..side * side)
+                .map(|at| (x * side + at % side, y * side + at / side))
+                .map(|(x, y)| values[(y * size.w + x) as usize]);
+            block.sum::<f32>() / (side * side) as f32
+        })
+        .collect()
 }
 
 pub fn working_pixels(
@@ -553,26 +605,32 @@ pub fn assert_near(got: [f32; 3], wanted: [f32; 3], tolerance: f32, what: &str) 
     }
 }
 
-fn converted(from: &Primaries, to: &Primaries, rgb: [f32; 3]) -> [f32; 3] {
-    rgb_matrix(from, to)
-        .apply(rgb.map(f64::from))
-        .map(|v| v as f32)
+fn through(matrix: &Mat3, rgb: [f32; 3]) -> [f32; 3] {
+    matrix.apply(rgb.map(f64::from)).map(|v| v as f32)
 }
 
 pub fn wide_to_srgb(rgb: [f32; 3]) -> [f32; 3] {
-    converted(&WorkingSpace::default().primaries, &Primaries::REC709, rgb)
+    static MATRIX: LazyLock<Mat3> =
+        LazyLock::new(|| rgb_matrix(&WorkingSpace::default().primaries, &Primaries::REC709));
+    through(&MATRIX, rgb)
 }
 
 pub fn srgb_to_wide(rgb: [f32; 3]) -> [f32; 3] {
-    converted(&Primaries::REC709, &WorkingSpace::default().primaries, rgb)
+    static MATRIX: LazyLock<Mat3> =
+        LazyLock::new(|| rgb_matrix(&Primaries::REC709, &WorkingSpace::default().primaries));
+    through(&MATRIX, rgb)
 }
 
 pub fn wide_to_rec2020(rgb: [f32; 3]) -> [f32; 3] {
-    converted(&WorkingSpace::default().primaries, &Primaries::REC2020, rgb)
+    static MATRIX: LazyLock<Mat3> =
+        LazyLock::new(|| rgb_matrix(&WorkingSpace::default().primaries, &Primaries::REC2020));
+    through(&MATRIX, rgb)
 }
 
 pub fn rec2020_to_wide(rgb: [f32; 3]) -> [f32; 3] {
-    converted(&Primaries::REC2020, &WorkingSpace::default().primaries, rgb)
+    static MATRIX: LazyLock<Mat3> =
+        LazyLock::new(|| rgb_matrix(&Primaries::REC2020, &WorkingSpace::default().primaries));
+    through(&MATRIX, rgb)
 }
 
 pub fn assert_tiles_render_like_the_whole(
@@ -685,7 +743,7 @@ pub fn hook_ctx(scale: f32) -> prism_core::tool::Ctx {
     )
 }
 
-pub fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
+pub fn builtin_variant(id: &str) -> ToolDef {
     let mut def = (prism_tools::catalogue::PACKAGES.iter())
         .map(|package| {
             package
@@ -763,7 +821,7 @@ impl LightSpread {
 
 pub const MOSAIC_CEILING: &str = "test.raw.ceiling";
 
-pub fn mosaic_ceiling_tool() -> prism_core::tool::ToolDef {
+pub fn mosaic_ceiling_tool() -> ToolDef {
     let manifest = prism_core::package::in_this_package_format(
         r#"
 id = "test.raw.ceiling"
@@ -789,18 +847,11 @@ kind = { float = { default = 1.0, min = 0.2, max = 1.0, unit = "plain" } }
         ("icon.svg", b"<svg/>"),
         ("shader.wgsl", shader.as_bytes()),
     ];
-    prism_core::tool::ToolDef::from_files(&|name| {
-        (files.iter())
-            .find(|(file, _)| *file == name)
-            .map(|(_, bytes)| bytes.to_vec())
-    })
-    .expect("the ceiling tool is a valid package")
+    tool_of_files(&files).expect("the ceiling tool is a valid package")
 }
 
 pub fn engine_with_mosaic_ceiling() -> Engine {
-    let mut reg = registry();
-    reg.add_tool(mosaic_ceiling_tool()).unwrap();
-    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
+    engine_with([mosaic_ceiling_tool()])
 }
 
 pub fn assert_option_enum_matches_manifest<T: Copy>(

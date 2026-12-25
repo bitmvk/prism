@@ -140,17 +140,6 @@ fn noisy_picture(name: &str, size: Size, noise: (f32, f32)) -> SourceImage {
     noisy_picture_of(natural, name, size, noise)
 }
 
-fn x_trans() -> Cfa {
-    Cfa::new(
-        6,
-        6,
-        vec![
-            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
-            2, 0, 2, 1, 2, 0, 1,
-        ],
-    )
-}
-
 fn noisy_mosaic_of(
     scene: Scene,
     name: &str,

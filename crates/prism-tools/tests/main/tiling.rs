@@ -230,17 +230,6 @@ fn raw_tiles_equal_untiled_for_every_demosaic() {
     }
 }
 
-fn x_trans() -> Cfa {
-    Cfa::new(
-        6,
-        6,
-        vec![
-            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
-            2, 0, 2, 1, 2, 0, 1,
-        ],
-    )
-}
-
 #[test]
 fn demosaic_is_selectable_and_matches_the_pattern() {
     let eng = engine();
@@ -301,8 +290,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
 
 #[test]
 fn user_demosaic_package() {
-    let dir = std::env::temp_dir().join(format!("prism-demosaic-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = prism_core::testing::temp_dir("demosaic");
     std::fs::write(
         dir.join("tool.toml"),
         prism_core::package::in_this_package_format(
@@ -567,7 +555,6 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
 fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_still_matches() {
     use std::sync::atomic::{AtomicBool, Ordering};
     const SMALL_TILE: u32 = 24;
-    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
     let eng = engine();
     eng.set_max_tile(SMALL_TILE);
     let mut rec = pattern_record(&eng, "turn-classes");
@@ -583,14 +570,7 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
     );
     let wait_for_an_interactive_render = || {
         if !started.swap(true, Ordering::SeqCst) {
-            let since = std::time::Instant::now();
-            while eng.interactive_renders_waiting() == 0 {
-                assert!(
-                    since.elapsed() < WAIT_LIMIT,
-                    "the interactive render never asked for the turn"
-                );
-                std::thread::yield_now();
-            }
+            wait_until_an_interactive_render_waits(&eng);
         }
         if interactive_ran.load(Ordering::SeqCst) {
             background_saw_it.store(true, Ordering::SeqCst);
@@ -638,8 +618,7 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
 #[test]
 fn a_raw_pass_reaching_along_y_only_tiles_like_the_whole_frame() {
     const REACH_Y_PX: i32 = 12;
-    let dir = std::env::temp_dir().join(format!("prism-demosaic-y-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = prism_core::testing::temp_dir("demosaic-y");
     std::fs::write(
         dir.join("tool.toml"),
         prism_core::package::in_this_package_format(&format!(

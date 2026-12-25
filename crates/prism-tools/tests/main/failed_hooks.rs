@@ -54,17 +54,9 @@ fn tool_from(manifest: &str, hooks: &str) -> ToolDef {
         ("out.wgsl", HALVES_THE_IMAGE.as_bytes()),
         ("tool.luau", hooks.as_bytes()),
     ];
-    let mut def =
-        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
-            .unwrap();
+    let mut def = tool_of_files(&files).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
     def
-}
-
-fn engine_with(def: &ToolDef) -> Engine {
-    let mut reg = registry();
-    reg.add_tool(def.clone()).unwrap();
-    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
 }
 
 fn set_amount(eng: &Engine, rec: &mut prism_core::EditRecord, amount: f32) {
@@ -80,7 +72,7 @@ fn set_amount(eng: &Engine, rec: &mut prism_core::EditRecord, amount: f32) {
 #[test]
 fn a_filter_whose_halo_fails_is_left_out_of_the_render_and_reported() {
     let def = halo_fails_above_half();
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "halo-fails");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -120,7 +112,7 @@ fn a_filter_whose_halo_fails_is_left_out_of_the_render_and_reported() {
 #[test]
 fn a_canvas_hook_that_keeps_failing_does_not_stop_the_tool_rendering() {
     let def = halo_fails_above_half();
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "handles-fail");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -141,7 +133,7 @@ fn a_canvas_hook_that_keeps_failing_does_not_stop_the_tool_rendering() {
 #[test]
 fn a_tool_whose_reach_failed_many_times_runs_again_as_soon_as_its_value_allows() {
     let def = halo_fails_above_half();
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "halo-recovers");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -176,7 +168,7 @@ fn a_render_with_a_failing_tool_asks_its_reach_once() {
                 _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
             }
         }));
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "halo-once");
     let inst = rec.instance(&def);
     rec.edit(eng.registry(), |rec| {
@@ -194,7 +186,7 @@ fn a_render_with_a_failing_tool_asks_its_reach_once() {
 #[test]
 fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
     let def = halo_fails_above_half();
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "row-stays-failed");
     let inst = rec.instance(&def);
     let id = inst.id();
@@ -215,7 +207,7 @@ fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
 #[test]
 fn dragging_another_tools_slider_through_abandoned_frames_leaves_the_failed_row_failed() {
     let def = halo_fails_above_half();
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "abandoned-frames");
     let failing = rec.instance(&def);
     let failing_id = failing.id();
@@ -257,7 +249,7 @@ fn dragging_another_tools_slider_through_abandoned_frames_leaves_the_failed_row_
 #[test]
 fn a_render_abandoned_at_any_point_settles_nothing_and_only_a_finished_one_clears_the_mark() {
     let def = halo_fails_above_half();
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "abandoned-anywhere");
     let inst = rec.instance(&def);
     let id = inst.id();
@@ -307,7 +299,7 @@ fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
             s if s > 0.9 => Err("no reach at full resolution".to_string().into()),
             _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
         }));
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "export-fails");
     let inst = rec.instance(&def);
     rec.edit(eng.registry(), |rec| {
@@ -348,7 +340,7 @@ fn a_tool_whose_identity_hook_fails_is_left_out_marked_on_its_row_and_refuses_ex
             "return {\n  identity = function() error(\"no identity for this tool\") end,",
         ),
     );
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "identity-fails");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -419,7 +411,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
             s if s >= SOURCE_SCALE => Err("no reach at source scale".to_string().into()),
             _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
         }));
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let sensor = |x: u32, y: u32| ((x * 7 + y * 3) % 16) as f32 / 16.0;
     let mut rec = add_photo(
         &eng,
@@ -481,9 +473,7 @@ fn a_raw_filter_writes_a_mosaic_and_a_raw_pixel_tool_reaches_nothing() {
             ("out.wgsl", HALVES_THE_IMAGE.as_bytes()),
             ("tool.luau", HOOKS.as_bytes()),
         ];
-        let mut def =
-            ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
-                .unwrap();
+        let mut def = tool_of_files(&files).unwrap();
         prism_tools::attach_hooks(&mut def).unwrap();
         registry()
             .add_tool(def)
@@ -512,7 +502,7 @@ fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_ex
     def.callbacks.set_inverse(std::sync::Arc::new(|_, _, _| {
         Err("no inverse map".to_string().into())
     }));
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "geometry-without-a-map");
     let without = render(&eng, &rec);
     let mut inst = rec.instance(&def);
@@ -544,13 +534,12 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
  {
     use prism_core::tool::{HookError, HookFault};
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{Duration, Instant};
-    const A_PLAN_WAITS_THIS_LONG_FOR_THE_HOOK: Duration = Duration::from_secs(5);
-    const A_MOVE_THAT_CALLS_NO_SLOW_HOOK_TAKES_LESS: Duration = Duration::from_secs(2);
     let gesture_calls = std::sync::Arc::new(AtomicU32::new(0));
+    let plan_calls = std::sync::Arc::new(AtomicU32::new(0));
     let mut def = common::builtin_variant("bitmvk.geometry");
     def.id = prism_core::ToolId::new("test.geometry_whose_bounds_never_return");
     let counted = gesture_calls.clone();
+    let slow = plan_calls.clone();
     def.callbacks
         .set_bounds(std::sync::Arc::new(move |caller, _, _, _| match caller {
             Caller::Gesture => {
@@ -561,14 +550,14 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
                 })
             }
             Caller::Plan => {
-                std::thread::sleep(A_PLAN_WAITS_THIS_LONG_FOR_THE_HOOK);
+                slow.fetch_add(1, Ordering::SeqCst);
                 Err(HookError {
                     reason: "ran longer than the plan ceiling".into(),
                     fault: HookFault::TimedOut,
                 })
             }
         }));
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "bounds-never-return");
     let mut inst = rec.instance(&def);
     set_field(
@@ -581,11 +570,12 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
     });
-    let first_move = Instant::now();
+    plan_calls.store(0, Ordering::SeqCst);
     let _ = eng.handles(Caller::Gesture, &rec, id);
     let _ = eng.screen_to_tool(Caller::Gesture, &rec, id, prism_core::Pt::new(0.5, 0.5));
-    assert!(
-        first_move.elapsed() < A_MOVE_THAT_CALLS_NO_SLOW_HOOK_TAKES_LESS,
+    assert_eq!(
+        plan_calls.load(Ordering::SeqCst),
+        0,
         "the drag's layout asks the hook as a gesture, never under the plan ceiling"
     );
     assert_eq!(
@@ -618,7 +608,7 @@ fn a_point_map_built_for_a_gesture_runs_under_the_caller_of_each_call() {
             });
         Ok(identity)
     }));
-    let eng = engine_with(&def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, "point-map-callers");
     let mut inst = rec.instance(&def);
     set_field(
@@ -657,7 +647,7 @@ fn out_of_memory_once() -> impl Fn() -> Result<(), prism_core::tool::HookError> 
 }
 
 fn assert_left_out_once_then_runs(def: &ToolDef, source: &str) {
-    let eng = engine_with(def);
+    let eng = engine_with([def.clone()]);
     let mut rec = pattern_record(&eng, source);
     let without = render(&eng, &rec);
     let inst = rec.instance(def);

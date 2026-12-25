@@ -859,11 +859,10 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
 }
 
 #[test]
-fn render_tone_presence_visual_crops() {
-    let Ok(out_dir) = std::env::var("PRISM_BASIC_DEMO_DIR") else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(out_dir);
+#[ignore = "draws pictures to look at into the folder PRISM_BASIC_DEMO_DIR"]
+fn draws_a_hazy_landscape_before_and_after_dehaze_and_texture() {
+    let dir = std::env::var_os("PRISM_BASIC_DEMO_DIR").expect("set PRISM_BASIC_DEMO_DIR");
+    let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
     let eng = engine();
 
