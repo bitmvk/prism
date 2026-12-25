@@ -3,7 +3,6 @@ use super::*;
 use crate::internal::{
     PlateChooseParams, PlateFuseParams, PlateGatherHParams, PlateGatherVParams, PlateSide,
 };
-use crate::util::ContentHash;
 use crate::wgsl::block::WgslEnum;
 
 pub(super) struct MatteSplit {
@@ -53,22 +52,9 @@ impl<'a> Exec<'a> {
         self.pass.scale.render_px_per_pt(self.pass.long_edge)
     }
 
-    pub(super) fn matte_layer(&self, mask: &Mask) -> Result<Option<usize>> {
-        for (i, layer) in mask.layers.iter().enumerate() {
-            if !self.res.noop(&layer.source) && self.res.tool(&layer.source)?.matte {
-                return Ok(Some(i));
-            }
-        }
-        Ok(None)
-    }
-
-    pub(super) fn decontaminates(&self, ms: &MaskStack) -> Result<bool> {
+    pub(super) fn matte_to_decontaminate(&self, ms: &MaskStack) -> Option<usize> {
         let renders_only_the_mask = self.pass.stop.and_then(Stop::mask) == Some(ms.id);
-        Ok(!renders_only_the_mask && self.matte_layer(&ms.mask)?.is_some())
-    }
-
-    pub(super) fn plate_key(&self, mask: &Mask) -> u64 {
-        ("the plate under", self.res.layers_key(mask), mask.invert).content_hash()
+        (self.res.matte_layer(&ms.mask)).filter(|_| !renders_only_the_mask)
     }
 
     pub(super) fn plate(
@@ -107,7 +93,7 @@ impl<'a> Exec<'a> {
         split: &MatteSplit,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<[Img; 2]> {
-        let matte_at = (self.matte_layer(&ms.mask)?).expect("a plate goes under a matte");
+        let matte_at = (self.res.matte_layer(&ms.mask)).expect("a plate goes under a matte");
         let matte_key = self.res.instance_key(&ms.mask.layers[matte_at].source);
         let keys = input_key.map(|k| {
             [PlateSide::Fore, PlateSide::Back]

@@ -1017,6 +1017,75 @@ fn a_range_mask_after_a_tool_that_reads_the_coverage_follows_edits_of_the_mask_a
 }
 
 #[test]
+fn only_an_edit_that_changes_the_plate_of_a_group_renders_again_what_its_entries_analyse() {
+    let matte = matte_moving_right_with_strength();
+    let widen = widening_mask_modifier();
+    let probing = storing_the_brightness_it_sees(image_filter("test.probing", ""));
+    let (range, inside) = (range_mask(), halving());
+    let tools = [&matte, &widen, &probing, &range, &inside].map(ToolDef::clone);
+    let red_beside_blue = crate::testing::rgb_source("red-beside-blue", PHOTO, |x, _| {
+        [[0.8, 0.1, 0.1], [0.1, 0.1, 0.8]][(x >= PHOTO.w / 2) as usize]
+    });
+    let mut edited = Edited::of(red_beside_blue, &tools);
+    let [source, modifier, probing, range, inside] =
+        [&matte, &widen, &probing, &range, &inside].map(|def| edited.rec.instance(def));
+    let (matte_id, modifier_id) = (source.id(), modifier.id());
+    let mask = |source: Instance, modifiers: Vec<Instance>| Mask {
+        layers: vec![MaskLayer {
+            source,
+            combine: Combine::Add,
+            density: 1.0,
+            invert: false,
+        }],
+        modifiers,
+        invert: false,
+    };
+    let nested = (edited.rec.mask_stack("", mask(range, vec![])))
+        .with_entries(vec![StackEntry::Tool(inside)]);
+    let group = (edited.rec.mask_stack("", mask(source, vec![modifier])))
+        .with_entries(vec![StackEntry::Tool(probing), StackEntry::Masked(nested)]);
+    let group_id = group.id();
+    edited.push(StackEntry::Masked(group));
+    edited.set(matte_id, set_to("strength", 0.4));
+
+    let analysed_by_a_render = |edited: &Edited| {
+        let analysed = || {
+            [&edited.eng.probe_inputs, &edited.eng.range_inputs].map(|n| n.load(Ordering::Relaxed))
+        };
+        let before = analysed();
+        let shown = edited.shown_at(RenderScale::SOURCE);
+        let after = analysed();
+        (shown, [after[0] - before[0], after[1] - before[1]])
+    };
+    let invert_the_group = |edited: &mut Edited| {
+        edited.rec.edit(edited.eng.registry(), |rec| {
+            let mask = &mut rec.find_mask_stack_mut(group_id).unwrap().mask;
+            mask.invert = !mask.invert;
+        })
+    };
+    assert_eq!(analysed_by_a_render(&edited).1, [1, 1], "a cold render");
+
+    edited.set(modifier_id, set_to("strength", 0.5));
+    let after_the_modifier = analysed_by_a_render(&edited).1;
+    assert_eq!(after_the_modifier, [0, 0], "after a modifier edit");
+
+    invert_the_group(&mut edited);
+    let (kept_from_before, analysed) = analysed_by_a_render(&edited);
+    assert_eq!(analysed, [1, 1], "after an invert edit");
+    edited.eng.clear_caches();
+    let cold = edited.shown_at(RenderScale::SOURCE);
+    assert!(kept_from_before == cold, "after an invert edit");
+
+    (edited.rec).edit(edited.eng.registry(), |rec| {
+        rec.find_mut(matte_id).unwrap().set_enabled(false)
+    });
+    edited.shown_at(RenderScale::SOURCE);
+    invert_the_group(&mut edited);
+    let without_a_plate = analysed_by_a_render(&edited).1;
+    assert_eq!(without_a_plate, [0, 0], "no matte runs, so no plate");
+}
+
+#[test]
 fn a_stopped_render_asks_no_raw_probe_after_its_stop() {
     let asked = Arc::new(AtomicU64::new(0));
     let mut probing = tool(

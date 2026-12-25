@@ -788,7 +788,7 @@ impl<'a> Exec<'a> {
             })
             .collect();
         let budget = (self.frames_budget_of_this_tile())
-            .saturating_sub(self.frame_bytes_the_drag_reads_beside_pass_outputs(inst, input)?);
+            .saturating_sub(self.frame_bytes_the_drag_reads_beside_pass_outputs(inst, input));
         let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
         let runs_with = |kept: &BTreeSet<usize>| {
             KeptPassOutputs::passes_to_run(graph, |i| kept.contains(&i), planned)

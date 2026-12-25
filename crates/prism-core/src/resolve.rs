@@ -324,21 +324,30 @@ impl<'r> Resolved<'r> {
         for e in entries {
             self.rendered_before.insert(e.id(), prefix);
             if let StackEntry::Masked(ms) = e {
-                let under_the_mask = match self.entries_see_their_mask(ms) {
-                    true => mix(prefix, self.mask_key(&ms.mask)),
-                    false => prefix,
-                };
+                let under_the_mask = (self.key_of_what_entries_see_of_their_mask(ms))
+                    .map_or(prefix, |seen| mix(prefix, seen));
                 self.chain_prefixes(ms.entries(), under_the_mask);
             }
             prefix = then_rendered(prefix, self.entry_key(e));
         }
     }
 
-    fn entries_see_their_mask(&self, ms: &MaskStack) -> bool {
-        let is_a_matte = |l: &MaskLayer| {
-            (self.resolved(l.source.id()).def.as_ref()).is_some_and(|def| def.matte)
-        };
-        ms.mask.layers.iter().any(is_a_matte) || self.entries_read_coverage(ms.entries())
+    fn key_of_what_entries_see_of_their_mask(&self, ms: &MaskStack) -> Option<u64> {
+        match self.entries_read_coverage(ms.entries()) {
+            true => Some(self.mask_key(&ms.mask)),
+            false => (self.matte_layer(&ms.mask)).map(|_| self.plate_key(&ms.mask)),
+        }
+    }
+
+    pub(crate) fn matte_layer(&self, mask: &Mask) -> Option<usize> {
+        mask.layers.iter().position(|MaskLayer { source, .. }| {
+            let def = self.resolved(source.id()).def.as_ref();
+            !self.noop(source) && def.is_some_and(|def| def.matte)
+        })
+    }
+
+    pub(crate) fn plate_key(&self, mask: &Mask) -> u64 {
+        ("the plate under", self.layers_key(mask), mask.invert).content_hash()
     }
 
     pub(crate) fn entries_read_coverage(&self, entries: &[StackEntry]) -> bool {
@@ -503,6 +512,14 @@ impl<'r> RunView<'r> {
 
     pub(crate) fn mask_key(self, mask: &Mask) -> u64 {
         self.0.mask_key(mask)
+    }
+
+    pub(crate) fn matte_layer(self, mask: &Mask) -> Option<usize> {
+        self.0.matte_layer(mask)
+    }
+
+    pub(crate) fn plate_key(self, mask: &Mask) -> u64 {
+        self.0.plate_key(mask)
     }
 
     pub(crate) fn entries_read_coverage(self, entries: &[StackEntry]) -> bool {

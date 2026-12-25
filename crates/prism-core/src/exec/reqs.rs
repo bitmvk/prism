@@ -187,9 +187,9 @@ impl<'a> Exec<'a> {
         need.union(m)
     }
 
-    fn plate_read_from(&self, ms: &MaskStack, under_the_mask: Region) -> Result<Option<Region>> {
+    fn plate_read_from(&self, ms: &MaskStack, under_the_mask: Region) -> Option<Region> {
         let reach = super::plate::plate_reach(self.render_px_per_long_edge());
-        Ok((self.decontaminates(ms)?).then(|| under_the_mask.reaching(reach)))
+        (self.matte_to_decontaminate(ms)).map(|_| under_the_mask.reaching(reach))
     }
 
     fn back_entry(
@@ -235,7 +235,7 @@ impl<'a> Exec<'a> {
                         true => read,
                         false => r,
                     };
-                    match self.plate_read_from(ms, read)? {
+                    match self.plate_read_from(ms, read) {
                         Some(plated) => plated.union(self.mask_back(
                             &ms.mask,
                             masked.union(plated),
@@ -275,7 +275,7 @@ impl<'a> Exec<'a> {
                 let (at, reach) = self.stop_within(ms.entries());
                 let mut r = self.back_into(&ms.entries()[at], reach, r, walk)?;
                 r = self.back_entries(&ms.entries()[..at], r, walk)?;
-                if let Some(plated) = self.plate_read_from(ms, r)? {
+                if let Some(plated) = self.plate_read_from(ms, r) {
                     r = plated.union(self.mask_back(&ms.mask, plated, walk.live_reach));
                 } else if self.res.entries_read_coverage(ms.entries()) {
                     r = r.union(self.mask_back(&ms.mask, r, walk.live_reach));

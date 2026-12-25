@@ -279,16 +279,13 @@ impl<'a> Exec<'a> {
         &self,
         dragged: &Instance,
         input: &FramePixels,
-    ) -> Result<u64> {
+    ) -> u64 {
         let frame = img_bytes(&input.img);
         let mask = input.img.size.w as u64 * input.img.size.h as u64 * size_of::<f32>() as u64;
         let the_input_of_the_group_or_tool = frame;
         let mut bytes = the_input_of_the_group_or_tool;
         for ms in groups_around(self.rec().stack(), dragged.id()) {
-            let matte_at = match self.decontaminates(ms)? {
-                true => self.matte_layer(&ms.mask)?,
-                false => None,
-            };
+            let matte_at = self.matte_to_decontaminate(ms);
             let plate = matte_at.map_or(0, |_| frame);
             let plate_estimates = 2 * frame;
             let result_of_the_inner_tools = frame;
@@ -302,7 +299,7 @@ impl<'a> Exec<'a> {
                 Some(LivePart::TheGroupItself) | None => 0,
             };
         }
-        Ok(bytes)
+        bytes
     }
 
     fn keys_before_each_modifier_and_after_all(
@@ -346,10 +343,10 @@ impl<'a> Exec<'a> {
             let keys = step_keys.as_ref()?;
             Some(keys[step].then(MODIFIED_MASK))
         };
-        let decontaminates = self.decontaminates(ms)?;
+        let decontaminates = self.matte_to_decontaminate(ms).is_some();
         let plate_key = input_key
             .filter(|_| decontaminates)
-            .map(|k| k.then((KEPT_PLATE, self.plate_key(&ms.mask))));
+            .map(|k| k.then((KEPT_PLATE, self.res.plate_key(&ms.mask))));
         let mut plate = plate_key.as_ref().and_then(|k| self.kept_image(k));
         let kept_step = match decontaminates && plate.is_none() {
             true => None,
@@ -410,10 +407,7 @@ impl<'a> Exec<'a> {
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<(Img, Option<MatteSplit>)> {
         let mask = &ms.mask;
-        let matte_at = match self.decontaminates(ms)? {
-            true => self.matte_layer(mask)?,
-            false => None,
-        };
+        let matte_at = self.matte_to_decontaminate(ms);
         let mut acc: Option<Img> = None;
         let mut matte_split: Option<MatteSplit> = None;
         let res = self.res;
@@ -513,7 +507,7 @@ impl<'a> Exec<'a> {
                     img: plate.clone(),
                     ..input.clone()
                 },
-                input_key.map(|k| k.then(self.plate_key(&ms.mask))),
+                input_key.map(|k| k.then(self.res.plate_key(&ms.mask))),
             ),
             None => (input.clone(), input_key.cloned()),
         }
@@ -591,8 +585,8 @@ impl<'a> Exec<'a> {
             return Ok(Flow::Stopped(input.clone()));
         }
         if stops_inside(stop, ms) {
-            let needs_the_mask =
-                self.res.entries_read_coverage(ms.entries()) || self.decontaminates(ms)?;
+            let needs_the_mask = self.res.entries_read_coverage(ms.entries())
+                || self.matte_to_decontaminate(ms).is_some();
             let evaluated = match needs_the_mask {
                 true => Some(self.eval_mask(ms, input, input_key)?),
                 false => None,
