@@ -646,6 +646,11 @@ impl State {
         }
     }
 
+    pub(crate) fn take_the_press_from_the_photo(&mut self) {
+        self.end_photo_gesture(PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+        self.cancel_original_speculation();
+    }
+
     pub(crate) fn zoom(&self) -> ZoomView {
         let mut geometry = self.geometry;
         geometry.crop_pan = matches!(crop_view(self), Some(CropView::Crop(_)));

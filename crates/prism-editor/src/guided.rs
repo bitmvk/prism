@@ -752,10 +752,7 @@ pub(crate) fn guide_canvas(
                     if d.clicks >= 2
                         && let Some(i) = nearest_guide(&segments, d.x, d.y)
                     {
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
+                        s.take_the_press_from_the_photo();
                         if i < committed.len() {
                             let mut guides = committed;
                             guides.remove(i);
@@ -767,10 +764,7 @@ pub(crate) fn guide_canvas(
                     if let Some((index, endpoint)) =
                         nearest_guide_endpoint(&segments, StageSize::of_dragged(d), d.x, d.y)
                     {
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
+                        s.take_the_press_from_the_photo();
                         select_guide(s, id, Some(index));
                         let endpoint_at = segments[index]
                             .map(|(start, end)| if endpoint == 0 { start } else { end })
@@ -795,10 +789,7 @@ pub(crate) fn guide_canvas(
                         let Some(at) = inverse_at(s, &params, out) else {
                             return;
                         };
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
+                        s.take_the_press_from_the_photo();
                         s.session.guides.drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::New,

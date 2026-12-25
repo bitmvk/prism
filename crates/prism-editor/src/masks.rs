@@ -2282,10 +2282,7 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx
                 return;
             }
             d.data = 1.0;
-            s.end_photo_gesture(
-                crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-            );
-            s.cancel_original_speculation();
+            s.take_the_press_from_the_photo();
         }
         _ if d.data < 0.0 => crate::handle_photo_drag(s, d, aspect, tx),
         Phase::Move => {

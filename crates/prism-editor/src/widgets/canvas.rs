@@ -214,10 +214,7 @@ pub(crate) fn on_canvas(
                             d.data = -1.0;
                             return;
                         }
-                        s.end_photo_gesture(
-                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                        );
-                        s.cancel_original_speculation();
+                        s.take_the_press_from_the_photo();
                         s.hold_crop_tiles();
                         d.data = 0.0;
                         if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
@@ -237,10 +234,7 @@ pub(crate) fn on_canvas(
                         }
                         return;
                     };
-                    s.end_photo_gesture(
-                        crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
-                    );
-                    s.cancel_original_speculation();
+                    s.take_the_press_from_the_photo();
                     if is_geom_crop {
                         s.hold_crop_tiles();
                     }
