@@ -1056,59 +1056,7 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     })
 }
 
-const POINTS_LUAU: &str = r#"
-local create, readf32, writef32, len = buffer.create, buffer.readf32, buffer.writef32, buffer.len
-local new, typeof, next, rawget, rawlen = table.create, typeof, next, rawget, rawlen
-
--- The buffer's points as `{at, pressure}` tables.
-local function unpack(b: buffer): { any }
-	local n = len(b) // 12
-	local points = new(n)
-	for i = 0, n - 1 do
-		local o = i * 12
-		points[i + 1] = {
-			at = vector.create(readf32(b, o), readf32(b, o + 4), 0),
-			pressure = readf32(b, o + 8),
-		}
-	end
-	return points
-end
-
--- The points as a buffer, or nil unless `points` is an array of `{at = vector, pressure =
--- number}` with no other keys (Rust then reads them the long way, for the error).
-local function pack(points: any): buffer?
-	if typeof(points) ~= "table" then
-		return nil
-	end
-	local n = rawlen(points)
-	local b = create(n * 12)
-	local count = 0
-	for k, p in next, points do
-		count += 1
-		if typeof(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 or typeof(p) ~= "table" then
-			return nil
-		end
-		local at, pressure = rawget(p, "at"), rawget(p, "pressure")
-		if typeof(at) ~= "vector" or typeof(pressure) ~= "number" then
-			return nil
-		end
-		local keys = 0
-		for _ in next, p do
-			keys += 1
-		end
-		if keys ~= 2 then
-			return nil
-		end
-		local o = (k - 1) * 12
-		writef32(b, o, at.x)
-		writef32(b, o + 4, at.y)
-		writef32(b, o + 8, pressure)
-	end
-	return if count == n then b else nil
-end
-
-return unpack, pack
-"#;
+const POINTS_LUAU: &str = include_str!("stroke_points.luau");
 
 pub(crate) fn register_points(lua: &Lua) -> mlua::Result<()> {
     let (unpack, pack): (mlua::Function, mlua::Function) =

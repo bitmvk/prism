@@ -37,7 +37,7 @@ const LIBJXL_PARTS_THE_BUILD_USES: [&str; 4] = [
 const CMAKE_CACHE: &str = "CMakeCache.txt";
 
 fn main() {
-    prism_lint::deny_comments_in_build_script(&["build.rs", "src", "shim", "Cargo.toml"]);
+    prism_lint::deny_comments_in_build_script(&[]);
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();

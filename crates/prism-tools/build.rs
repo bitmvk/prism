@@ -26,7 +26,7 @@ fn assert_a_package_file(path: &Path) {
 }
 
 fn main() {
-    prism_lint::deny_comments_in_build_script(&[".", TOOLS_REPO_DIR]);
+    prism_lint::deny_comments_in_build_script(&[TOOLS_REPO_DIR]);
     let manifest_dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
     let repo = manifest_dir

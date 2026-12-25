@@ -5,14 +5,23 @@ pub const NO_COMMENTS_RULE: &str = "comments are not allowed in Prism: the code 
 through names, types and structure. Instead of commenting, rename, extract a function or a named \
 constant, introduce a type, or write a test that pins the behaviour.";
 
-const SKIPPED_DIRS: [&str; 3] = ["target", "libjxl", ".git"];
+pub const WORKSPACE_PATHS_OUTSIDE_THE_CRATES: [&str; 8] = [
+    "../../.cargo",
+    "../../.git-blame-ignore-revs",
+    "../../.gitignore",
+    "../../.gitmodules",
+    "../../Cargo.toml",
+    "../../models",
+    "../../rust-toolchain.toml",
+    "../../scripts",
+];
+const SKIPPED_NAMES: [&str; 3] = ["target", "libjxl", ".git"];
 const MAX_REPORTED: usize = 50;
 
-pub fn deny_comments_in_build_script(paths_from_manifest: &[&str]) {
+pub fn deny_comments_in_build_script(paths_outside_the_crate: &[&str]) {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
-    let roots: Vec<PathBuf> = paths_from_manifest
-        .iter()
-        .map(|p| manifest.join(p).components().collect())
+    let roots: Vec<PathBuf> = std::iter::once(manifest.clone())
+        .chain(paths_outside_the_crate.iter().map(|p| manifest.join(p)))
         .collect();
     for root in &roots {
         println!("cargo::rerun-if-changed={}", root.display());
@@ -54,9 +63,8 @@ pub fn find_comments(roots: &[PathBuf]) -> Vec<Comment> {
         let Some(syntax) = Syntax::of(&file) else {
             continue;
         };
-        let Ok(source) = fs::read_to_string(&file) else {
-            continue;
-        };
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("{} is read as text: {e}", file.display()));
         for line in comment_lines(&source, syntax) {
             comments.push(Comment {
                 file: file.clone(),
@@ -68,20 +76,20 @@ pub fn find_comments(roots: &[PathBuf]) -> Vec<Comment> {
 }
 
 fn collect_files(path: &Path, files: &mut Vec<PathBuf>) {
+    let is_skipped = path
+        .file_name()
+        .is_some_and(|name| SKIPPED_NAMES.iter().any(|s| name == *s));
+    if is_skipped {
+        return;
+    }
     if path.is_file() {
         files.push(path.to_path_buf());
         return;
     }
-    let is_skipped = path
-        .file_name()
-        .is_some_and(|name| SKIPPED_DIRS.iter().any(|s| name == *s));
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-    if is_skipped {
-        return;
-    }
-    for entry in entries.flatten() {
+    let entries = fs::read_dir(path)
+        .unwrap_or_else(|e| panic!("{} is a file or a folder: {e}", path.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("{} is listed: {e}", path.display()));
         collect_files(&entry.path(), files);
     }
 }
@@ -98,17 +106,24 @@ pub enum Syntax {
 
 impl Syntax {
     pub fn of(path: &Path) -> Option<Self> {
-        if path.file_name()? == "CMakeLists.txt" {
+        const HASH_COMMENTED_NAMES: [&str; 4] = [
+            "CMakeLists.txt",
+            ".gitignore",
+            ".gitmodules",
+            ".git-blame-ignore-revs",
+        ];
+        let name = path.file_name()?.to_str()?;
+        if HASH_COMMENTED_NAMES.contains(&name) {
             return Some(Self::Shell);
         }
         let extension = path.extension()?.to_str()?;
         match extension {
-            "rs" | "wgsl" | "kt" | "c" | "h" => Some(Self::CLike),
+            "rs" | "wgsl" | "kt" | "c" => Some(Self::CLike),
             "toml" => Some(Self::Toml),
-            "sh" => Some(Self::Shell),
+            "sh" | "pro" => Some(Self::Shell),
             "py" => Some(Self::Python),
-            "xml" => Some(Self::Xml),
-            "luau" | "lua" => Some(Self::Luau),
+            "xml" | "svg" => Some(Self::Xml),
+            "luau" => Some(Self::Luau),
             _ => None,
         }
     }
@@ -117,9 +132,9 @@ impl Syntax {
 pub fn comment_lines(source: &str, syntax: Syntax) -> Vec<usize> {
     let mut lines = match syntax {
         Syntax::CLike => slash_comment_lines(source),
-        Syntax::Toml => hash_comment_lines(source, HashRule::Anywhere),
-        Syntax::Shell => hash_comment_lines(source, HashRule::WordStart),
-        Syntax::Python => hash_comment_lines(source, HashRule::Anywhere),
+        Syntax::Toml => hash_comment_lines(source, &TOML),
+        Syntax::Shell => hash_comment_lines(source, &SHELL),
+        Syntax::Python => hash_comment_lines(source, &PYTHON),
         Syntax::Xml => xml_comment_lines(source),
         Syntax::Luau => dash_comment_lines(source),
     };
@@ -133,7 +148,15 @@ struct Cursor<'a> {
     line: usize,
 }
 
-impl Cursor<'_> {
+impl<'a> Cursor<'a> {
+    fn at_the_start_of(chars: &'a [char]) -> Self {
+        Self {
+            chars,
+            at: 0,
+            line: 1,
+        }
+    }
+
     fn peek(&self, offset: usize) -> Option<char> {
         self.chars.get(self.at + offset).copied()
     }
@@ -159,8 +182,30 @@ impl Cursor<'_> {
         }
     }
 
+    fn skip_to_end_of_line(&mut self) {
+        while self.peek(0).is_some_and(|c| c != '\n') {
+            self.advance();
+        }
+    }
+
+    fn previous(&self) -> Option<char> {
+        self.at.checked_sub(1).map(|i| self.chars[i])
+    }
+
     fn previous_is_identifier(&self) -> bool {
-        self.at > 0 && is_identifier_char(self.chars[self.at - 1])
+        self.previous().is_some_and(is_identifier_char)
+    }
+
+    fn is_at_word_start(&self) -> bool {
+        self.previous().is_none_or(char::is_whitespace)
+    }
+
+    fn is_first_on_its_line(&self) -> bool {
+        self.chars[..self.at]
+            .iter()
+            .rev()
+            .take_while(|c| **c != '\n')
+            .all(|c| c.is_whitespace())
     }
 }
 
@@ -170,20 +215,17 @@ fn is_identifier_char(c: char) -> bool {
 
 fn slash_comment_lines(source: &str) -> Vec<usize> {
     let chars: Vec<char> = source.chars().collect();
-    let mut cursor = Cursor {
-        chars: &chars,
-        at: 0,
-        line: 1,
-    };
+    let mut cursor = Cursor::at_the_start_of(&chars);
     let mut lines = Vec::new();
     while let Some(c) = cursor.peek(0) {
         if cursor.starts_with("//") {
             lines.push(cursor.line);
-            while cursor.peek(0).is_some_and(|c| c != '\n') {
-                cursor.advance();
-            }
+            cursor.skip_to_end_of_line();
         } else if cursor.starts_with("/*") {
             skip_block_comment(&mut cursor, &mut lines);
+        } else if is_doc_attribute(&cursor) {
+            lines.push(cursor.line);
+            cursor.advance();
         } else if let Some(hashes) = raw_string_opening(&cursor) {
             skip_raw_string(&mut cursor, hashes, &mut lines);
         } else if c == '"' {
@@ -195,6 +237,15 @@ fn slash_comment_lines(source: &str) -> Vec<usize> {
         }
     }
     lines
+}
+
+fn is_doc_attribute(cursor: &Cursor) -> bool {
+    const OPENING: &str = "[doc";
+    cursor.starts_with(OPENING)
+        && (OPENING.len()..)
+            .map_while(|i| cursor.peek(i))
+            .find(|c| !c.is_whitespace())
+            == Some('=')
 }
 
 fn skip_block_comment(cursor: &mut Cursor, lines: &mut Vec<usize>) {
@@ -255,24 +306,31 @@ fn skip_string(
     cursor: &mut Cursor,
     closing: &str,
     escapes: Escapes,
-    embedded_comments: &mut Vec<usize>,
+    comments_in_embedded_code: &mut Vec<usize>,
 ) {
     cursor.advance();
-    let mut at_line_start = false;
+    let mut spans_lines = false;
+    let mut found = Vec::new();
     while cursor.peek(0).is_some() && !cursor.starts_with(closing) {
-        let c = cursor.advance().unwrap_or_default();
-        if c == '\\' && escapes == Escapes::Honoured {
-            cursor.advance();
-        } else if c == '\n' {
-            at_line_start = true;
-        } else if at_line_start && !c.is_whitespace() {
-            at_line_start = false;
-            if c == '/' && cursor.peek(0) == Some('/') {
-                embedded_comments.push(cursor.line);
+        if cursor.is_at_word_start() && opens_a_comment_of_embedded_code(cursor) {
+            found.push(cursor.line);
+        }
+        match cursor.advance() {
+            Some('\\') if escapes == Escapes::Honoured => {
+                cursor.advance();
             }
+            Some('\n') => spans_lines = true,
+            _ => {}
         }
     }
     cursor.advance_by(closing.chars().count());
+    if spans_lines {
+        comments_in_embedded_code.append(&mut found);
+    }
+}
+
+fn opens_a_comment_of_embedded_code(cursor: &Cursor) -> bool {
+    ["//", "/*", "-- "].iter().any(|o| cursor.starts_with(o))
 }
 
 fn skip_escaped_char_literal(cursor: &mut Cursor) {
@@ -290,58 +348,84 @@ fn skip_char_literal_or_lifetime(cursor: &mut Cursor) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HashRule {
-    Anywhere,
-    WordStart,
+struct HashSyntax {
+    comment_opens: fn(&Cursor) -> bool,
+    has_triple_quotes: bool,
+    has_docstrings: bool,
 }
 
-fn hash_comment_lines(source: &str, rule: HashRule) -> Vec<usize> {
+const TOML: HashSyntax = HashSyntax {
+    comment_opens: |_| true,
+    has_triple_quotes: true,
+    has_docstrings: false,
+};
+const SHELL: HashSyntax = HashSyntax {
+    comment_opens: |cursor| cursor.is_at_word_start(),
+    has_triple_quotes: false,
+    has_docstrings: false,
+};
+const PYTHON: HashSyntax = HashSyntax {
+    comment_opens: |_| true,
+    has_triple_quotes: true,
+    has_docstrings: true,
+};
+
+fn hash_comment_lines(source: &str, syntax: &HashSyntax) -> Vec<usize> {
+    const TRIPLE_QUOTES: [&str; 2] = ["\"\"\"", "'''"];
+    let chars: Vec<char> = source.chars().collect();
+    let mut cursor = Cursor::at_the_start_of(&chars);
     let mut lines = Vec::new();
-    let mut open_multiline_quote: Option<&str> = None;
-    for (index, line) in source.lines().enumerate() {
-        let line_number = index + 1;
-        let is_shebang = line_number == 1 && line.starts_with("#!");
-        if is_shebang {
-            continue;
+    let mut open_brackets = 0_usize;
+    if cursor.starts_with("#!") {
+        cursor.skip_to_end_of_line();
+    }
+    while let Some(c) = cursor.peek(0) {
+        let is_quote = matches!(c, '"' | '\'');
+        if is_quote && syntax.has_docstrings && open_brackets == 0 && cursor.is_first_on_its_line()
+        {
+            lines.push(cursor.line);
         }
-        let chars: Vec<char> = line.chars().collect();
-        let mut at = 0;
-        while at < chars.len() {
-            let rest: String = chars[at..].iter().collect();
-            if let Some(quote) = open_multiline_quote {
-                match rest.find(quote) {
-                    Some(end) => {
-                        at += rest[..end].chars().count() + 3;
-                        open_multiline_quote = None;
-                    }
-                    None => at = chars.len(),
-                }
-                continue;
+        let triple_quote = TRIPLE_QUOTES
+            .into_iter()
+            .find(|q| syntax.has_triple_quotes && cursor.starts_with(q));
+        if let Some(quote) = triple_quote {
+            skip_triple_quoted(&mut cursor, quote);
+        } else if is_quote {
+            skip_quoted_on_one_line(&mut cursor, c);
+        } else if c == '#' && (syntax.comment_opens)(&cursor) {
+            lines.push(cursor.line);
+            cursor.skip_to_end_of_line();
+        } else {
+            match c {
+                '(' | '[' | '{' => open_brackets += 1,
+                ')' | ']' | '}' => open_brackets = open_brackets.saturating_sub(1),
+                _ => {}
             }
-            if let Some(quote) = ["\"\"\"", "'''"].into_iter().find(|q| rest.starts_with(q)) {
-                open_multiline_quote = Some(quote);
-                at += 3;
-                continue;
-            }
-            let c = chars[at];
-            if c == '"' || c == '\'' {
-                at += 1;
-                while at < chars.len() && chars[at] != c {
-                    at += if chars[at] == '\\' { 2 } else { 1 };
-                }
-                at += 1;
-                continue;
-            }
-            let starts_word = at == 0 || chars[at - 1].is_whitespace();
-            if c == '#' && (rule == HashRule::Anywhere || starts_word) {
-                lines.push(line_number);
-                break;
-            }
-            at += 1;
+            cursor.advance();
         }
     }
     lines
+}
+
+fn skip_triple_quoted(cursor: &mut Cursor, quote: &str) {
+    cursor.advance_by(quote.len());
+    while cursor.peek(0).is_some() && !cursor.starts_with(quote) {
+        cursor.advance();
+    }
+    cursor.advance_by(quote.len());
+}
+
+fn skip_quoted_on_one_line(cursor: &mut Cursor, quote: char) {
+    cursor.advance();
+    while let Some(c) = cursor.peek(0).filter(|c| *c != '\n') {
+        cursor.advance();
+        if c == quote {
+            return;
+        }
+        if c == '\\' && cursor.peek(0) != Some('\n') {
+            cursor.advance();
+        }
+    }
 }
 
 fn long_bracket_level(cursor: &Cursor, from: usize) -> Option<usize> {
@@ -386,11 +470,7 @@ fn luau_directive_length(cursor: &Cursor) -> Option<usize> {
 
 fn dash_comment_lines(source: &str) -> Vec<usize> {
     let chars: Vec<char> = source.chars().collect();
-    let mut cursor = Cursor {
-        chars: &chars,
-        at: 0,
-        line: 1,
-    };
+    let mut cursor = Cursor::at_the_start_of(&chars);
     let mut lines = Vec::new();
     while let Some(c) = cursor.peek(0) {
         if let Some(directive) = luau_directive_length(&cursor) {
@@ -402,11 +482,7 @@ fn dash_comment_lines(source: &str) -> Vec<usize> {
                     cursor.advance_by(2);
                     skip_long_bracket(&mut cursor, level, Some(&mut lines));
                 }
-                None => {
-                    while cursor.peek(0).is_some_and(|c| c != '\n') {
-                        cursor.advance();
-                    }
-                }
+                None => cursor.skip_to_end_of_line(),
             }
         } else if let Some(level) = long_bracket_level(&cursor, 0) {
             skip_long_bracket(&mut cursor, level, None);
@@ -512,9 +588,27 @@ mod tests {
     }
 
     #[test]
-    fn strings_hide_slashes_except_shader_line_comments() {
+    fn strings_on_one_line_hide_slashes_and_code_in_longer_ones_is_checked() {
         let source = "let s = r#\"a // \"b\" \"#;\nlet w = r\"\n  // shader note\n  x\";\nlet r#type = 1;\nconst S: &str = \"\n// wgsl\nx\";\n";
         assert_eq!(slash(source), vec![3, 7]);
+    }
+
+    #[test]
+    fn code_in_a_string_over_several_lines_is_checked_for_trailing_and_block_comments_and_luau_dashes()
+     {
+        let source = "let s = r#\"\nlet a = 1; // b\n/* c */ d\n  -- e\nx --y https://z\n\"#;\n";
+        assert_eq!(slash(source), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn a_string_continued_over_source_lines_without_line_breaks_is_one_line() {
+        assert_eq!(slash("let s = \"a // b\\\n // c\";\n"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_doc_attribute_is_a_comment_and_doc_hidden_is_not() {
+        let source = "#[doc = \"a\"]\nfn f() {}\n#[doc(hidden)]\nfn g() {}\n#![doc=\"b\"]\n";
+        assert_eq!(slash(source), vec![1, 5]);
     }
 
     #[test]
@@ -564,9 +658,9 @@ mod tests {
     }
 
     #[test]
-    fn a_python_docstring_is_a_string_and_a_hash_inside_it_is_not_a_comment() {
-        let source = "\"\"\"Usage:\n  run it  # with flags\n\"\"\"\ndef f():\n    '''one # line'''\n    return 1  # c\n";
-        assert_eq!(comment_lines(source, Syntax::Python), vec![6]);
+    fn a_python_docstring_is_a_comment_reported_once_and_a_string_that_is_a_value_is_not() {
+        let source = "\"\"\"Usage:\n  run it  # with flags\n\"\"\"\ndef f():\n    'one # line'\n    return g(\n        \"\"\"a # b\"\"\"\n    )  # c\nT = \"\"\"\n# kept\n\"\"\"\n";
+        assert_eq!(comment_lines(source, Syntax::Python), vec![1, 5, 8]);
     }
 
     #[test]
