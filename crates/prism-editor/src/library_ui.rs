@@ -1102,20 +1102,9 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         return Some(photo.absolute(x, y).size(w, h));
     }
     let inset = z.inset_in(lay.size);
-    let crate::geometry::StageInsets {
-        top: t,
-        right: r,
-        bottom: b,
-        left: l,
-    } = z.covers_in(lay.size);
     Some(
         el().key("stage-photo-room")
-            .pin(
-                Some(l + inset),
-                Some(t + inset),
-                Some(r + inset),
-                Some(b + inset),
-            )
+            .pin(Some(inset), Some(inset), Some(inset), Some(inset))
             .center()
             .transition(rune::Transition::none())
             .a11y_hidden()

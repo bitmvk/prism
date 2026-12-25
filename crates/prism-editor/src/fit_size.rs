@@ -195,7 +195,7 @@ pub(crate) fn resize_the_fit_once_the_stage_settled(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::geometry::{StageInsets, StageSize};
+    use crate::geometry::StageSize;
     use crate::session::view::ViewTransform;
     use crate::stage::{FIT_MARGIN, StageGeometry};
 
@@ -207,7 +207,6 @@ pub(crate) mod tests {
         geometry.sync_layout(
             StageSize::new(with_margins(width), with_margins(height)),
             DISPLAY_SCALE,
-            StageInsets::NONE,
         );
         FitRoom::showing(ZoomView::of(geometry, ViewTransform::FIT))
     }

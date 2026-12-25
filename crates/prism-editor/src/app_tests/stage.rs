@@ -2346,7 +2346,7 @@ fn a_double_tap_drag_below_fit_centres_the_photo_only_after_the_release() {
         (crate::stage::MIN_ZOOM..0.9).contains(&dragged_to),
         "zoom {dragged_to}"
     );
-    let fit = rt.state.zoom().fit_pan();
+    let fit = StagePt::ORIGIN;
     let p = rt.state.zoom().pan;
     assert!(
         (p.x - fit.x).hypot(p.y - fit.y) > 5.0,

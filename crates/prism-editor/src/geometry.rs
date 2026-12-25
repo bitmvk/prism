@@ -208,27 +208,6 @@ impl StageRect {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct StageInsets {
-    pub(crate) top: f32,
-    pub(crate) right: f32,
-    pub(crate) bottom: f32,
-    pub(crate) left: f32,
-}
-
-impl StageInsets {
-    pub(crate) const NONE: Self = Self {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    };
-
-    pub(crate) fn to_array(self) -> [f32; 4] {
-        [self.top, self.right, self.bottom, self.left]
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StageChrome {
     pub(crate) above: f32,
     pub(crate) below: f32,

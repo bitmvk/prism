@@ -313,11 +313,7 @@ pub fn scene_photo(s: &mut State) {
         && z > 1.0
     {
         s.close_panels();
-        s.geometry.sync_layout(
-            StageSize::new(370.0, 680.0),
-            2.0,
-            crate::geometry::StageInsets::NONE,
-        );
+        s.geometry.sync_layout(StageSize::new(370.0, 680.0), 2.0);
         let (aspect, frame_px) = (s.preview_aspect(), s.session.shown.frame_px);
         s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| {
             zoom.zoom_at(z, StagePt::new(185.0, 340.0), aspect, frame_px)

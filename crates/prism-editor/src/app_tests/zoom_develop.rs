@@ -1,6 +1,6 @@
 use super::*;
 use crate::fit_size::{FitRoom, PreviewDetail};
-use crate::geometry::{Aspect, ImageSize, StageInsets, StagePt, StageSize};
+use crate::geometry::{Aspect, ImageSize, StagePt, StageSize};
 use crate::session::view::ViewTransform;
 use crate::stage::{StageGeometry, ZoomView};
 use prism_core::RenderScale;
@@ -42,7 +42,7 @@ struct Bench {
 
 fn phone_stage() -> StageGeometry {
     let mut stage = StageGeometry::default();
-    stage.sync_layout(PHONE_STAGE, PHONE_DPI_SCALE, StageInsets::NONE);
+    stage.sync_layout(PHONE_STAGE, PHONE_DPI_SCALE);
     stage
 }
 
