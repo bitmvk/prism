@@ -600,7 +600,7 @@ fn open_photo_with_inner(
     }
     let key = content_key(&bytes);
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
-    let shows_an_embedded_preview = media::raw_signature(&bytes);
+    let shows_an_embedded_preview = prism_core::raw::has_raw_signature(&bytes);
     let read_to_decide_on_the_preview = shows_an_embedded_preview
         .then(|| SavedEdits::read(eng, store, &key).ok())
         .flatten();

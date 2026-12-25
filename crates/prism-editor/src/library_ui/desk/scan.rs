@@ -24,7 +24,6 @@ pub(super) fn scan(dir: &Path, depth: usize, out: &mut Vec<(String, String)>) {
 
 pub(super) fn is_image(name: &str) -> bool {
     media::MediaKind::of("", name) != media::MediaKind::Other
-        || is_raw(name)
         || ["tif", "tiff", "webp", "bmp"]
             .iter()
             .any(|x| name.to_ascii_lowercase().ends_with(&format!(".{x}")))

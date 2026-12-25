@@ -1,5 +1,6 @@
 use crate::export::ExportLocation;
 use prism_core::poison;
+use prism_core::raw::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
@@ -52,7 +53,7 @@ impl MediaKind {
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
         let mime = mime.to_ascii_lowercase();
-        if RAW_EXTENSIONS.contains(&ext.as_str()) || mime == "image/dng" || mime.contains("raw") {
+        if is_raw_name(name) || mime == "image/dng" || mime.contains("raw") {
             return Self::Raw;
         }
         match (mime.as_str(), ext.as_str()) {
@@ -66,11 +67,6 @@ impl MediaKind {
         }
     }
 }
-
-const RAW_EXTENSIONS: &[&str] = &[
-    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
-    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaItem {
@@ -423,30 +419,11 @@ pub(crate) fn is_raw(kind: MediaKind, handle: &FileHandle) -> bool {
     let mut head = Vec::new();
     handle
         .reader()
-        .and_then(|r| r.take(16).read_to_end(&mut head))
-        .is_ok_and(|_| raw_signature(&head))
-}
-
-pub(crate) fn raw_signature(head: &[u8]) -> bool {
-    use raw_magic::*;
-    const STARTS: &[&[u8]] = &[
-        TIFF_LE, TIFF_BE, ORF_RO, ORF_RS, ORF_MMOR, RW2, CRW, RAF, X3F, MRW,
-    ];
-    STARTS.iter().any(|s| head.starts_with(s)) || head.get(4..11) == Some(CR3_FTYP_AT_4)
-}
-
-mod raw_magic {
-    pub(super) const TIFF_LE: &[u8] = b"II*\0";
-    pub(super) const TIFF_BE: &[u8] = b"MM\0*";
-    pub(super) const ORF_RO: &[u8] = b"IIRO";
-    pub(super) const ORF_RS: &[u8] = b"IIRS";
-    pub(super) const ORF_MMOR: &[u8] = b"MMOR";
-    pub(super) const RW2: &[u8] = b"IIU\0";
-    pub(super) const CRW: &[u8] = b"II\x1a\0\0\0HEAPCCDR";
-    pub(super) const RAF: &[u8] = b"FUJIFILMCCD-RAW";
-    pub(super) const X3F: &[u8] = b"FOVb";
-    pub(super) const MRW: &[u8] = b"\0MRM";
-    pub(super) const CR3_FTYP_AT_4: &[u8] = b"ftypcrx";
+        .and_then(|r| {
+            r.take(HEAD_WITH_ANY_RAW_SIGNATURE_BYTES as u64)
+                .read_to_end(&mut head)
+        })
+        .is_ok_and(|_| has_raw_signature(&head))
 }
 
 static RAW_PREVIEW_DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -458,7 +435,7 @@ pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Th
 
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
     let src = memory_source(bytes);
-    if raw_signature(&src.bytes) {
+    if has_raw_signature(&src.bytes) {
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
         if let Ok(Some((size, rgba))) =
             prism_core::Engine::embedded_preview_at_least(&src, long_edge)
@@ -598,7 +575,7 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         .reader()
         .and_then(|r| r.take(HEADER_READ_BYTES).read_to_end(&mut head))
         .map_err(|e| e.to_string())?;
-    let raw = raw_signature(&head);
+    let raw = has_raw_signature(&head);
     if !raw && let Ok(a) = aspect(&head) {
         return Ok(a);
     }
@@ -1310,9 +1287,9 @@ mod tests {
         let mut cr3 = vec![0, 0, 0, 24];
         cr3.extend_from_slice(b"ftypcrx ");
         for head in [&b"IIRO\x08\0"[..], b"IIU\0", b"FUJIFILMCCD-RAW 0201", &cr3] {
-            assert!(raw_signature(head), "{head:?}");
+            assert!(has_raw_signature(head), "{head:?}");
         }
-        assert!(!raw_signature(&test_files::jpeg(1)));
+        assert!(!has_raw_signature(&test_files::jpeg(1)));
     }
 
     #[test]

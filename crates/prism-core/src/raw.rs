@@ -13,6 +13,7 @@ use crate::io::{
 };
 use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::parallel::fill_rows_in_parallel;
+pub use container::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;

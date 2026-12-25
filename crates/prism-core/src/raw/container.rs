@@ -7,6 +7,51 @@ const ISO_FILE_TYPE_BOX: &[u8] = b"ftyp";
 const BRAND_OF_A_RAW_ISO_FILE: &[u8] = b"crx ";
 const MAJOR_BRAND_AT: usize = 8;
 
+const RAW_EXTENSIONS: &[&str] = &[
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
+    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+];
+
+const TIFF_LITTLE_ENDIAN: &[u8] = b"II*\0";
+const TIFF_BIG_ENDIAN: &[u8] = b"MM\0*";
+const ORF_RO: &[u8] = b"IIRO";
+const ORF_RS: &[u8] = b"IIRS";
+const ORF_BIG_ENDIAN: &[u8] = b"MMOR";
+const RW2: &[u8] = b"IIU\0";
+const CRW: &[u8] = b"II\x1a\0\0\0HEAPCCDR";
+const RAF: &[u8] = b"FUJIFILMCCD-RAW";
+const X3F: &[u8] = b"FOVb";
+const MRW: &[u8] = b"\0MRM";
+const RAW_SIGNATURES: &[&[u8]] = &[
+    TIFF_LITTLE_ENDIAN,
+    TIFF_BIG_ENDIAN,
+    ORF_RO,
+    ORF_RS,
+    ORF_BIG_ENDIAN,
+    RW2,
+    CRW,
+    RAF,
+    X3F,
+    MRW,
+];
+pub const HEAD_WITH_ANY_RAW_SIGNATURE_BYTES: usize = 16;
+
+pub fn is_raw_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        (RAW_EXTENSIONS.iter()).any(|raw| extension.eq_ignore_ascii_case(raw))
+    })
+}
+
+pub fn has_raw_signature(head: &[u8]) -> bool {
+    RAW_SIGNATURES.iter().any(|s| head.starts_with(s)) || is_iso_file_with_a_major_raw_brand(head)
+}
+
+fn is_iso_file_with_a_major_raw_brand(head: &[u8]) -> bool {
+    let major_brand = MAJOR_BRAND_AT..MAJOR_BRAND_AT + BRAND_OF_A_RAW_ISO_FILE.len();
+    head.get(4..8) == Some(ISO_FILE_TYPE_BOX)
+        && head.get(major_brand) == Some(BRAND_OF_A_RAW_ISO_FILE)
+}
+
 pub(super) fn rules_out_raw(bytes: &[u8]) -> bool {
     bytes.starts_with(PNG_SIGNATURE)
         || bytes.starts_with(OPEN_EXR_MAGIC)
@@ -94,6 +139,38 @@ mod tests {
             + MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS.len();
         assert!(!rules_out_raw(&whole[..up_to_the_make]));
         assert!(rules_out_raw(JPEG_WITH_LEADING_EXIF));
+    }
+
+    #[test]
+    fn a_raw_file_is_known_by_its_extension_in_either_case() {
+        for name in [
+            "a.dng", "a.DNG", "a.b.Cr3", "a.crw", "a.3FR", "a.iiq", "a.x3f",
+        ] {
+            assert!(is_raw_name(name), "{name}");
+        }
+        for name in ["a.jpg", "dng", "a.dng.jpg", "adng", "a.", ""] {
+            assert!(!is_raw_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_raw_the_app_takes_is_known_by_the_head_of_its_file_and_left_to_rawler() {
+        for signature in RAW_SIGNATURES {
+            let file = padded(signature);
+            assert!(has_raw_signature(
+                &file[..HEAD_WITH_ANY_RAW_SIGNATURE_BYTES]
+            ));
+            assert!(!rules_out_raw(&file), "{signature:?}");
+            let cut_short = &signature[..signature.len() - 1];
+            assert!(!has_raw_signature(cut_short), "{cut_short:?}");
+        }
+        let cr3 = iso_file(&[b"crx ", b"crx ", b"isom"]);
+        assert!(has_raw_signature(&cr3[..HEAD_WITH_ANY_RAW_SIGNATURE_BYTES]));
+        for heif in [iso_file(&[b"heic", b"mif1"]), iso_file(&[b"avif", b"mif1"])] {
+            assert!(!has_raw_signature(&heif));
+        }
+        assert!(!has_raw_signature(JPEG_WITH_LEADING_EXIF));
+        assert!(!has_raw_signature(b""));
     }
 
     #[test]
