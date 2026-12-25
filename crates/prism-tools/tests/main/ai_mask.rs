@@ -665,7 +665,7 @@ fn bake_matting(
     name: &str,
     runner: Arc<WithMatting>,
     second_pass: bool,
-    matting_model: Option<&str>,
+    matting_model: Option<&'static str>,
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
     let prism_core::engine::KeyedEngine {

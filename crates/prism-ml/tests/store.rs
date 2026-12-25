@@ -57,7 +57,7 @@ const OLDER_BUILDS_SIDECAR: &str = concat!(
     "}",
 );
 
-fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
+fn installed_file(s: &prism_ml::ModelStore, id: &'static str) -> prism_ml::ModelFile {
     s.get(&ModelId::new(id))
         .expect("the model is installed")
         .manifest

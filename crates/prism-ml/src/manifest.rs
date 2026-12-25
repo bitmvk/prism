@@ -226,9 +226,6 @@ impl Manifest {
 
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(MlError::Manifest(format!("`{}`: {m}", self.id)));
-        if !self.id.is_well_formed() {
-            return bad("ids use letters, digits, `.`, `-` and `_`");
-        }
         if self.input.sizes.is_empty() || self.input.sizes.iter().any(|s| !(32..=4096).contains(s))
         {
             return bad("input sizes must be 32..=4096 px");

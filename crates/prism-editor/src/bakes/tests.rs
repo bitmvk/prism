@@ -846,7 +846,7 @@ fn a_bake_in_flight_lands_on_the_open_photo_when_another_photo_fails_to_open() {
 
 #[test]
 fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
-    let mask = |two_pass, matting: Option<&str>| BakeTiming::Mask {
+    let mask = |two_pass, matting: Option<&'static str>| BakeTiming::Mask {
         model: "isnet-general".into(),
         two_pass,
         matting: matting.map(Into::into),

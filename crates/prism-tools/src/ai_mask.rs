@@ -224,7 +224,7 @@ pub fn model_param(model: Option<&ModelId>) -> prism_core::ParamValue {
 
 pub fn model_of(p: &Params) -> Option<ModelId> {
     match p.at(param_path!("model")) {
-        Some(prism_core::ParamValue::Text(t)) if !t.is_empty() => Some(ModelId::new(t.as_str())),
+        Some(prism_core::ParamValue::Text(id)) => ModelId::try_from(id.clone()).ok(),
         _ => None,
     }
 }

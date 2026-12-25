@@ -108,7 +108,7 @@ fn file_of_prefs_key(key: &str) -> Option<ModelFile> {
         _ => return None,
     };
     Some(ModelFile {
-        id: ModelId::new(parts.next()?),
+        id: ModelId::try_from(parts.next()?.to_string()).ok()?,
         format,
         runs_on,
     })

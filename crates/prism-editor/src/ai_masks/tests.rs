@@ -44,7 +44,7 @@ fn with_store(rt: &mut Rt, name: &str, empty: bool) {
     replace_the_installed_models(&mut rt.state);
 }
 
-fn manifest_of(rt: &Rt, id: &str) -> Manifest {
+fn manifest_of(rt: &Rt, id: &'static str) -> Manifest {
     rt.state
         .ai
         .installed_model(&ModelId::new(id))

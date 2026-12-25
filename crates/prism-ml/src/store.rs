@@ -975,7 +975,8 @@ fn read_what_is_installed(dir: &Path) -> Vec<Installed> {
     };
     let mut installed: Vec<Installed> = (entries.filter_map(|e| e.ok()))
         .filter_map(|e| {
-            read_the_model_folder(&e.path(), &ModelId::new(e.file_name().to_string_lossy()))
+            let id = ModelId::try_from(e.file_name().into_string().ok()?).ok()?;
+            read_the_model_folder(&e.path(), &id)
         })
         .collect();
     installed.sort_by(by_name);

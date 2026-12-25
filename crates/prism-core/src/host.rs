@@ -7,30 +7,50 @@ use std::sync::Arc;
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
-#[serde(transparent)]
+#[serde(try_from = "String", into = "String")]
 pub struct ModelId(String);
 
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{0}` is not a model id: ids use letters, digits, `.`, `-` and `_`, and do not start with `.`"
+)]
+pub struct NotAModelId(String);
+
 impl ModelId {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
+    pub fn new(written_in_code: &'static str) -> Self {
+        Self::try_from(written_in_code.to_string()).unwrap_or_else(|e| panic!("{e}"))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
 
-    pub fn is_well_formed(&self) -> bool {
-        !self.0.is_empty()
-            && self
-                .0
+impl TryFrom<String> for ModelId {
+    type Error = NotAModelId;
+
+    fn try_from(id: String) -> Result<Self, NotAModelId> {
+        let names_one_visible_folder = !id.is_empty()
+            && !id.starts_with('.')
+            && id
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        match names_one_visible_folder {
+            true => Ok(Self(id)),
+            false => Err(NotAModelId(id)),
+        }
     }
 }
 
-impl From<&str> for ModelId {
-    fn from(id: &str) -> Self {
-        Self::new(id)
+impl From<&'static str> for ModelId {
+    fn from(written_in_code: &'static str) -> Self {
+        Self::new(written_in_code)
+    }
+}
+
+impl From<ModelId> for String {
+    fn from(id: ModelId) -> Self {
+        id.0
     }
 }
 
@@ -287,6 +307,35 @@ impl std::fmt::Debug for HostData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_id_names_one_visible_folder_however_it_is_made() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            ".isnet.new",
+            "a/b",
+            "../up",
+            "a b",
+            "é",
+        ] {
+            assert_eq!(
+                ModelId::try_from(bad.to_string()),
+                Err(NotAModelId(bad.to_string()))
+            );
+            assert!(
+                serde_json::from_value::<ModelId>(bad.into()).is_err(),
+                "{bad:?}"
+            );
+        }
+        for good in ["isnet-general", "bench.isnet_8bit", "modnet-512", "a..b"] {
+            let id = ModelId::try_from(good.to_string()).unwrap();
+            assert_eq!(serde_json::to_value(&id).unwrap(), good);
+            assert_eq!(serde_json::from_value::<ModelId>(good.into()).unwrap(), id);
+        }
+    }
 
     #[test]
     fn a_bake_record_an_older_build_wrote_reads_and_writes_back_byte_for_byte() {

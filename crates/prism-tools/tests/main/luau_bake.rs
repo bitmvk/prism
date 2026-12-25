@@ -295,7 +295,7 @@ fn hand_the_installed_models_to(
     eng: &Engine,
     key: &prism_core::engine::HostDataKey,
     runner: &Arc<Installable>,
-    chosen_model: &str,
+    chosen_model: &'static str,
 ) {
     let mut models = MaskModels::new(runner.clone());
     models.settings.subject_model = Some(chosen_model.into());
@@ -304,7 +304,7 @@ fn hand_the_installed_models_to(
 
 fn baked_with(
     runner: &Arc<Installable>,
-    chosen_model: &str,
+    chosen_model: &'static str,
 ) -> (
     prism_core::engine::KeyedEngine,
     prism_core::edit::InstanceId,

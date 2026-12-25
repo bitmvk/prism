@@ -97,7 +97,7 @@ fn manifest(tile: u32, file: &str) -> Manifest {
     let mut m: Manifest = serde_json::from_value::<prism_ml::CatalogEntry>(m.clone())
         .unwrap()
         .manifest;
-    m.id = ModelId::new(format!("test.{file}"));
+    m.id = ModelId::try_from(format!("test.{file}")).unwrap();
     m
 }
 

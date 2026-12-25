@@ -3,7 +3,7 @@ use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::host::{
     MattingStage, Ml, MlKind, MlMask, MlQuality, MlRequest, MlRun, MlSetting, MlSettingValue,
-    MlSettings, ModelId,
+    MlSettings, ModelId, NotAModelId,
 };
 use prism_core::parallel::{
     fill_rows_in_parallel, for_each_band, for_each_row_band, rows_per_band,
@@ -524,7 +524,11 @@ fn ml_settings_view(lua: &Lua) -> mlua::Result<Table> {
     Ok(view)
 }
 
-fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequest> {
+fn ml_request(
+    lua: &Lua,
+    opts: Option<Table>,
+    what: &str,
+) -> mlua::Result<Result<MlRequest, NotAModelId>> {
     let [model, quality, second_pass, matting, matting_model]: [Value; 5] =
         options(opts, &crate::host_types::ML_REQUEST.keys(), what)?
             .try_into()
@@ -545,23 +549,23 @@ fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequ
             crate::values::type_of(&v)
         ))),
     };
-    let model = match opt_string(model, "model")? {
-        Some(id) => Some(ModelId::new(id)),
-        None => {
-            read_setting(lua, MlSetting::SubjectModel, what)?;
-            None
-        }
-    };
-    let matting_model = opt_string(matting_model, "matting_model")?.map(ModelId::new);
-    let matting = flag(matting, "matting")?.then_some(MattingStage {
-        preferred: matting_model,
-    });
-    Ok(MlRequest {
-        model,
-        quality,
-        second_pass: flag(second_pass, "second_pass")?,
-        matting,
-    })
+    let model = opt_string(model, "model")?;
+    if model.is_none() {
+        read_setting(lua, MlSetting::SubjectModel, what)?;
+    }
+    let matting_model = opt_string(matting_model, "matting_model")?;
+    let matting = flag(matting, "matting")?;
+    let second_pass = flag(second_pass, "second_pass")?;
+    let known = |id: Option<String>| id.map(ModelId::try_from).transpose();
+    Ok(known(model).and_then(|model| {
+        let preferred = known(matting_model)?;
+        Ok(MlRequest {
+            model,
+            quality,
+            second_pass,
+            matting: matting.then_some(MattingStage { preferred }),
+        })
+    }))
 }
 
 fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
@@ -572,6 +576,10 @@ fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value
     let request = ml_request(lua, opts, WHAT)?;
     let Some(ml) = ml else {
         return Ok((Value::Nil, Some("no subject model installed".into())));
+    };
+    let request = match request {
+        Ok(request) => request,
+        Err(e) => return Ok((Value::Nil, Some(e.to_string()))),
     };
     let image = src.cpu(WHAT)?;
     let chosen = match ml.choose(&request, image.size) {
@@ -605,7 +613,9 @@ fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     const WHAT: &str = "prism.ml.input_size";
     let ml = ml_state(lua, WHAT)?;
     let request = ml_request(lua, opts, WHAT)?;
-    Ok(ml.and_then(|ml| ml.input_size(&request)))
+    Ok(ml
+        .zip(request.ok())
+        .and_then(|(ml, request)| ml.input_size(&request)))
 }
 
 pub(crate) fn blobs_from_lua(
