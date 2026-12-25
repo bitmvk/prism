@@ -289,7 +289,6 @@ impl State {
         self.curve_drag = None;
         self.canvas_drag = None;
         self.session.view.crop.draft = None;
-        self.session.view.crop.draft_orphaned_secs = None;
         self.session.guides.end_drags();
         self.drag_moved.clear();
         self.axis_lock.clear();

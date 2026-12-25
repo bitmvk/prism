@@ -40,8 +40,14 @@ pub(crate) struct CropFraming {
         crate::geometry::StageSize,
     )>,
     pub(crate) settle: Option<f64>,
-    pub(crate) draft: Option<(InstanceId, crate::crop_frame::CropShape)>,
-    pub(crate) draft_orphaned_secs: Option<f64>,
+    pub(crate) draft: Option<CropDraft>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CropDraft {
+    pub(crate) instance: InstanceId,
+    pub(crate) shape: crate::crop_frame::CropShape,
+    pub(crate) orphaned_at_secs: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

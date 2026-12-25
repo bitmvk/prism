@@ -1,6 +1,6 @@
 use crate::document::Progress;
 use crate::geometry::{ConvexUvQuad, StagePt, UvPt, UvRect};
-use crate::session::view::{CroppingInputs, How, ViewTransform};
+use crate::session::view::{CropDraft, CroppingInputs, How, ViewTransform};
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt, Rect, State, Tx,
     ZOOM_ANIM_SECS, ZoomAnim, choose, crop_view, set_param_value,
@@ -152,14 +152,14 @@ impl State {
             .crop
             .draft
             .as_ref()
-            .filter(|(d, _)| *d == id);
+            .filter(|draft| draft.instance == id);
         if view.is_none() && draft.is_none() {
             return Some(Cow::Borrowed(inst));
         }
         let mut drawn = view.unwrap_or_else(|| inst.params().clone());
         let def = self.engine.get()?.registry().tool(inst.tool())?;
-        if let Some((_, shape)) = draft {
-            shape.write_to(def, &mut drawn);
+        if let Some(draft) = draft {
+            draft.shape.write_to(def, &mut drawn);
         }
         Some(Cow::Owned(inst.with_params(def, drawn).ok()?))
     }
@@ -177,11 +177,8 @@ pub(crate) fn draft_value<'a>(
     id: InstanceId,
     path: &ParamPath,
 ) -> Option<&'a ParamValue> {
-    let (d, shape) = s.session.view.crop.draft.as_ref()?;
-    if *d != id {
-        return None;
-    }
-    shape.at(crop_controls(s, id)?, path)
+    let draft = (s.session.view.crop.draft.as_ref()).filter(|draft| draft.instance == id)?;
+    draft.shape.at(crop_controls(s, id)?, path)
 }
 
 pub(crate) fn shown_shape(s: &State, id: InstanceId) -> Option<CropShape> {
@@ -189,7 +186,11 @@ pub(crate) fn shown_shape(s: &State, id: InstanceId) -> Option<CropShape> {
 }
 
 pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, shape: CropShape) {
-    s.session.view.crop.draft = Some((id, shape));
+    s.session.view.crop.draft = Some(CropDraft {
+        instance: id,
+        shape,
+        orphaned_at_secs: None,
+    });
 }
 
 pub(crate) fn commit_shape(s: &mut State, id: InstanceId, shape: CropShape) {
@@ -207,8 +208,12 @@ pub(crate) fn commit_shape(s: &mut State, id: InstanceId, shape: CropShape) {
 }
 
 pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
-    s.session.view.crop.draft_orphaned_secs = None;
-    let Some((id, shape)) = s.session.view.crop.draft.take() else {
+    let Some(CropDraft {
+        instance: id,
+        shape,
+        ..
+    }) = s.session.view.crop.draft.take()
+    else {
         return false;
     };
     let Some(controls) = crop_controls(s, id) else {
@@ -268,20 +273,17 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
 
 pub(crate) const CROP_ORPHAN_SECS: f64 = 0.3;
 
-pub(crate) fn orphan_crop_draft(s: &mut State, clock: f64) {
-    if s.session.view.crop.draft.is_some() {
-        s.session.view.crop.draft_orphaned_secs = Some(clock);
-    }
-}
-
 pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    let Some(at) = s.session.view.crop.draft_orphaned_secs else {
+    let draft = s.session.view.crop.draft.as_ref();
+    let Some(orphaned_at) = draft.and_then(|draft| draft.orphaned_at_secs) else {
         return false;
     };
-    if s.session.view.gesture_running() || clock < at + CROP_ORPHAN_SECS {
-        tx.wake_after(Duration::from_secs_f64(
-            (at + CROP_ORPHAN_SECS - clock).max(0.0),
-        ));
+    let secs_left = orphaned_at + CROP_ORPHAN_SECS - clock;
+    if secs_left > 0.0 {
+        tx.wake_after(Duration::from_secs_f64(secs_left));
+        return false;
+    }
+    if s.session.view.gesture_running() {
         return false;
     }
     commit_crop_draft(s);
@@ -487,7 +489,9 @@ fn crop_controls(s: &State, id: InstanceId) -> Option<&CropControls> {
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
     s.canvas_drag = None;
-    s.session.view.crop.draft_orphaned_secs = None;
+    if let Some(draft) = &mut s.session.view.crop.draft {
+        draft.orphaned_at_secs = None;
+    }
     let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
     let Some((r, frame)) = crop_box(s, id) else {
         if ended {

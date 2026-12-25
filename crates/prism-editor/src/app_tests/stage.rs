@@ -4814,6 +4814,53 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
 }
 
 #[test]
+fn a_crop_move_begun_where_a_second_finger_ended_the_last_one_keeps_its_draft_and_lets_the_app_rest()
+ {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    rt.touch(1, TouchPhase::Moved, x + 15.0, y + 5.0, 0.02);
+    rt.touch(1, TouchPhase::Moved, x + 30.0, y + 10.0, 0.04);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Started, x + 30.0, y + 70.0, 0.06);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, x + 30.0, y + 70.0, 0.08);
+    rt.touch(1, TouchPhase::Ended, x + 30.0, y + 10.0, 0.10);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.session.view.crop.draft.is_some(),
+        "the ended move left its draft"
+    );
+
+    let done = |rt: &Runtime<State>| crate::editor::history(&rt.state).done.len();
+    let before = done(&rt);
+    let [x, y] = crop_point_on_screen(&rt, crop_rect_of(&rt, id).center());
+    rt.touch(3, TouchPhase::Started, x, y, 0.12);
+    rt.touch(3, TouchPhase::Moved, x - 15.0, y, 0.14);
+    rt.touch(3, TouchPhase::Moved, x - 30.0, y, 0.16);
+    rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.session.view.crop.draft.is_some(),
+        "the new move holds the draft"
+    );
+    assert_eq!(done(&rt), before, "nothing is written while it holds");
+    assert_ne!(
+        rt.next_wake(),
+        Some(std::time::Duration::ZERO),
+        "a finger that holds still asks for no frame after frame"
+    );
+    rt.touch(3, TouchPhase::Ended, x - 30.0, y, 0.7);
+    settle(&mut rt, "released", idle);
+    assert_eq!(done(&rt), before + 1, "both moves are one edit");
+}
+
+#[test]
 fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let mut rt = opened();
     let h = test_frame().height();

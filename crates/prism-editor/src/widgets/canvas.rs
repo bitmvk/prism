@@ -387,12 +387,15 @@ pub(crate) fn on_canvas(
                         return;
                     };
                     let moved = CanvasValue::shown(s, id, target).as_ref() != Some(&cd.start_val);
-                    if d.cancelled() && is_geom_crop && s.session.view.crop.draft.is_some() {
-                        crate::crop_frame::orphan_crop_draft(s, tx.clock().max(s.clock));
+                    if d.cancelled()
+                        && is_geom_crop
+                        && let Some(draft) = &mut s.session.view.crop.draft
+                    {
+                        draft.orphaned_at_secs = Some(tx.clock().max(s.clock));
                         return;
                     }
                     let draft = (s.session.view.crop.draft.take())
-                        .map(|(_, shape)| CanvasValue::Crop(shape));
+                        .map(|draft| CanvasValue::Crop(draft.shape));
                     if d.cancelled() {
                         if moved
                             && let Some(now) = draft.or_else(|| CanvasValue::shown(s, id, target))
