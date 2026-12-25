@@ -1,5 +1,3 @@
-use crate::media::MemoryWarnings;
-use crate::needs::Needs;
 use crate::tiles::{TileNamespace, TileRef};
 use crate::{State, ToastKind};
 use std::collections::HashSet;
@@ -29,52 +27,8 @@ fn follow_the_app_focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
     }
 }
 
-pub(crate) struct MemoryWarningAnswers {
-    answered_up_to: u64,
-    app_is_visible: bool,
-}
-
-impl Default for MemoryWarningAnswers {
-    fn default() -> Self {
-        Self {
-            answered_up_to: 0,
-            app_is_visible: true,
-        }
-    }
-}
-
-impl MemoryWarningAnswers {
-    fn a_trim_is_owed(&mut self, told: u64) -> bool {
-        let unanswered = told != self.answered_up_to;
-        self.answered_up_to = told;
-        unanswered && self.app_is_visible
-    }
-
-    fn the_app_became(&mut self, visible: bool, told: u64) {
-        self.app_is_visible = visible;
-        self.answered_up_to = told;
-    }
-}
-
-fn memory_warnings_told(s: &State) -> Option<u64> {
-    s.lib.media.memory_warnings().map(MemoryWarnings::told)
-}
-
-pub(crate) fn trim_once_memory_ran_low(s: &mut State) -> Needs {
-    let Some(told) = memory_warnings_told(s) else {
-        return Needs::NOTHING;
-    };
-    if s.memory_warning_answers.a_trim_is_owed(told) {
-        s.give_back_what_can_be_rebuilt_as_memory_runs_low();
-    }
-    Needs::NOTHING
-}
-
 pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
     crate::diag::log(format!("visibility visible={visible}"));
-    if let Some(told) = memory_warnings_told(s) {
-        s.memory_warning_answers.the_app_became(visible, told);
-    }
     if !visible {
         s.stop_warming_the_pipelines();
         s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
@@ -209,53 +163,6 @@ mod tests {
         });
     }
 
-    fn memory_runs_low(s: &State) {
-        s.lib
-            .media
-            .memory_warnings()
-            .expect("the test media tells memory warnings")
-            .memory_ran_low();
-    }
-
-    #[test]
-    fn a_memory_warning_trims_what_can_be_rebuilt_once_at_the_next_poll() {
-        let mut s = State::with_media(None, crate::media::for_tests());
-        bake_a_ramp(&s);
-        memory_runs_low(&s);
-        trim_once_memory_ran_low(&mut s);
-        assert_eq!(s.ramps.len(), 0, "the ramp bakes are trimmed");
-        bake_a_ramp(&s);
-        trim_once_memory_ran_low(&mut s);
-        assert_eq!(s.ramps.len(), 1, "one warning trims once");
-    }
-
-    #[test]
-    fn a_memory_warning_told_while_the_app_is_stopped_is_not_acted_on_when_it_comes_back() {
-        let mut s = State::with_media(None, crate::media::for_tests());
-        follow_the_app_visibility(&mut s, false);
-        memory_runs_low(&s);
-        trim_once_memory_ran_low(&mut s);
-        memory_runs_low(&s);
-        follow_the_app_visibility(&mut s, true);
-        bake_a_ramp(&s);
-        trim_once_memory_ran_low(&mut s);
-        assert_eq!(s.ramps.len(), 1, "what the return rebuilt is kept");
-    }
-
-    #[test]
-    fn a_memory_warning_told_while_the_app_is_visible_still_trims_once_after_a_stop_and_return() {
-        let mut s = State::with_media(None, crate::media::for_tests());
-        follow_the_app_visibility(&mut s, false);
-        follow_the_app_visibility(&mut s, true);
-        bake_a_ramp(&s);
-        memory_runs_low(&s);
-        trim_once_memory_ran_low(&mut s);
-        assert_eq!(s.ramps.len(), 0, "the warning told while visible trims");
-        bake_a_ramp(&s);
-        trim_once_memory_ran_low(&mut s);
-        assert_eq!(s.ramps.len(), 1, "and trims once");
-    }
-
     struct ARenderedPhoto {
         state: State,
         _source: prism_core::Source,
@@ -347,9 +254,11 @@ mod tests {
     }
 
     #[test]
-    fn trimming_drops_staged_tiles_and_releases_engine_caches() {
+    fn trimming_drops_staged_tiles_and_ramp_bakes_and_releases_engine_caches() {
         let mut photo = a_rendered_photo_with_staged_tiles();
+        bake_a_ramp(&photo.state);
         photo.state.trim_what_can_be_rebuilt();
+        assert_eq!(photo.state.ramps.len(), 0, "the ramp bakes are trimmed");
         assert_eq!(
             photo.staged_tiles_left(),
             0,
@@ -414,16 +323,18 @@ mod tests {
     #[test]
     fn a_memory_warning_stops_the_pipeline_warm_up() {
         let mut photo = a_photo_whose_pipelines_are_warming();
-        memory_runs_low(&photo.state);
-        trim_once_memory_ran_low(&mut photo.state);
+        photo
+            .state
+            .give_back_what_can_be_rebuilt_as_memory_runs_low();
         assert!(photo.state.pipeline_warm_up.is_none());
     }
 
     #[test]
     fn a_memory_warning_releases_the_open_photos_engine_caches() {
         let mut photo = a_rendered_photo_with_staged_tiles();
-        memory_runs_low(&photo.state);
-        trim_once_memory_ran_low(&mut photo.state);
+        photo
+            .state
+            .give_back_what_can_be_rebuilt_as_memory_runs_low();
         assert_eq!(photo.staged_tiles_left(), 0);
         assert_eq!(
             photo.engine.cache_bytes(),

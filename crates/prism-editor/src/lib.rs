@@ -37,9 +37,6 @@ use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
 
 fn setup(s: &mut State, waker: Waker) {
-    if let Some(warnings) = s.lib.media.memory_warnings() {
-        warnings.wake_with(waker.clone());
-    }
     s.wake.attach(waker);
     if !cfg!(test) {
         tool_sources::check_due(s);

@@ -12,8 +12,8 @@ use jni::objects::{
 use jni::{JNIEnv, JavaVM};
 use prism_core::poison;
 use prism_editor::editor::platform::{
-    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420,
-    media_store_id, parse_media_store, sort_newest_first, unique_name,
+    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, Thumb, i420, media_store_id,
+    parse_media_store, sort_newest_first, unique_name,
 };
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
@@ -27,8 +27,6 @@ static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 static ACTIVITY_RESUMES: AtomicU64 = AtomicU64::new(0);
 
 static IMAGE_CHANGES: AtomicU64 = AtomicU64::new(0);
-
-static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
 
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
 
@@ -110,14 +108,6 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeImagesChanged<'loc
     _class: JClass<'local>,
 ) {
     IMAGE_CHANGES.fetch_add(1, Ordering::SeqCst);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeMemoryRanLow<'local>(
-    _env: JNIEnv<'local>,
-    _class: JClass<'local>,
-) {
-    MEMORY_WARNINGS.memory_ran_low();
 }
 
 fn call_kotlin<'local>(
@@ -326,10 +316,6 @@ impl Media for MediaStore {
     fn items_revision(&self) -> Option<u64> {
         let changes = IMAGE_CHANGES.load(Ordering::SeqCst);
         Some(changes + ACTIVITY_RESUMES.load(Ordering::SeqCst))
-    }
-
-    fn memory_warnings(&self) -> Option<&MemoryWarnings> {
-        Some(&MEMORY_WARNINGS)
     }
 
     fn files_dir(&self) -> Option<PathBuf> {

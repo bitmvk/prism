@@ -24,13 +24,6 @@ class PrismActivity : RuneActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         PrismMedia.recordTrimMemory(level)
-        PrismMedia.memoryRanLow()
-    }
-
-    @Deprecated("Superseded by onTrimMemory on the platform")
-    override fun onLowMemory() {
-        super.onLowMemory()
-        PrismMedia.memoryRanLow()
     }
 
     @Deprecated("Activity result API of the platform")

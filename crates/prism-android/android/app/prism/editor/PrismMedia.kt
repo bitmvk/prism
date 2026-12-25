@@ -56,9 +56,6 @@ object PrismMedia {
     private external fun nativeResumed()
 
     @JvmStatic
-    private external fun nativeMemoryRanLow()
-
-    @JvmStatic
     private external fun nativeImagesChanged()
 
     private var imagesObserver: ContentObserver? = null
@@ -111,10 +108,6 @@ object PrismMedia {
 
     fun resumed() {
         nativeResumed()
-    }
-
-    fun memoryRanLow() {
-        nativeMemoryRanLow()
     }
 
     fun recordTrimMemory(level: Int) {
