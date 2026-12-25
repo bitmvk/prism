@@ -3858,6 +3858,34 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
 }
 
 #[test]
+fn a_failed_upgrade_of_the_binned_preview_is_followed_by_a_full_render() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, true);
+    open_via(
+        &mut rt,
+        "upgrade_fails.dng",
+        synthetic_dng_with_preview(3600, 2400, 1, true),
+    );
+    settle(&mut rt, "the binned preview", |s| {
+        s.session.shown.open_stage == OpenStage::Binned && !s.session.jobs.rendered.in_flight()
+    });
+    let eng = rt.state.engine.cloned().unwrap();
+    eng.fail_next_run_with_a_gpu_error();
+    rt.update(|s, _| {
+        crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, false);
+        s.schedule_full_proxy_upgrade();
+    });
+    settle(&mut rt, "the photo at rest", idle);
+    assert!(
+        toast_text(&rt.state).starts_with("Render failed"),
+        "the upgrade failed"
+    );
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::Full);
+}
+
+#[test]
 fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     let bytes_no_prev = synthetic_dng_with_preview(3600, 2400, 1, false);
     let mut rt = runtime();
@@ -5681,34 +5709,6 @@ fn a_failed_tile_is_given_up_for_its_drawn_version_and_engine_epoch_and_its_caus
 }
 
 #[test]
-fn tiles_the_zoomed_view_asks_for_that_were_given_up_are_not_stale_work_in_flight() {
-    let mut rt = crate::app_tests::big_opened();
-    rt.update(|s, _| {
-        let aspect = s.preview_aspect();
-        let stage = s.zoom().stage_size();
-        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        let mut zoomed = s.zoom();
-        zoomed.zoom_at(z200, stage.centre(), aspect, s.session.shown.frame_px);
-        s.set_view(
-            zoomed.transform(),
-            crate::session::view::How::SettledWithoutRendering,
-        );
-        s.render(Quality::Final);
-    });
-    settle(&mut rt, "zoomed in", idle);
-    rt.update(|s, _| {
-        s.session
-            .rendered
-            .tiles
-            .clear_namespace(tiles::TileNamespace::Edited);
-        assert!(
-            s.in_flight().any(|f| f == InFlight::StaleZoomTiles),
-            "missing visible tiles are owed"
-        );
-        let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
-        let asked_for = s
-            .on_screen_tiles(tiles::TileNamespace::Edited)
-#[test]
 fn a_batch_that_failed_for_an_older_version_leaves_what_the_drawn_one_gave_up_and_told() {
     let slot = tiles::TileRef {
         namespace: tiles::TileNamespace::Edited,
@@ -5742,6 +5742,34 @@ fn a_batch_that_failed_for_an_older_version_leaves_what_the_drawn_one_gave_up_an
     assert!(given_up.has_given_up(&slot, drawn, epoch));
 }
 
+#[test]
+fn tiles_the_zoomed_view_asks_for_that_were_given_up_are_not_stale_work_in_flight() {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom().stage_size();
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(z200, stage.centre(), aspect, s.session.shown.frame_px);
+        s.set_view(
+            zoomed.transform(),
+            crate::session::view::How::SettledWithoutRendering,
+        );
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed in", idle);
+    rt.update(|s, _| {
+        s.session
+            .rendered
+            .tiles
+            .clear_namespace(tiles::TileNamespace::Edited);
+        assert!(
+            s.in_flight().any(|f| f == InFlight::StaleZoomTiles),
+            "missing visible tiles are owed"
+        );
+        let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
+        let asked_for = s
+            .on_screen_tiles(tiles::TileNamespace::Edited)
             .protected
             .into_iter()
             .chain(s.margin_ring_slots())

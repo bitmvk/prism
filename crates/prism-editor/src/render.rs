@@ -793,6 +793,10 @@ impl State {
 
     fn ask_the_look_of_the_zoomed_photo(&mut self) {
         let wanted = self.what_the_zoomed_view_owes();
+        if wanted == ReadbacksWanted::Nothing {
+            self.session.jobs.look_while_zoomed.asked_for = None;
+            return;
+        }
         let drawn = self.session.doc.drawn_version();
         let job = &self.session.jobs.look_while_zoomed;
         if self.published_holds(wanted)
@@ -907,6 +911,20 @@ impl State {
                 |e| e,
             )
         });
+    }
+
+    fn render_the_full_photo_the_upgrade_did_not_bring(&mut self) {
+        if self.session.drags.geometry.is_none() {
+            self.render(Quality::Final);
+        }
+    }
+
+    fn a_render_failed(&mut self, why: &str) {
+        if self.gpu_lost() {
+            self.engine_lost();
+        } else if self.engine.get().is_some() {
+            self.toast_what_happened(format!("Render failed: {why}"), ToastKind::Error);
+        }
     }
 
     pub(crate) fn note_render_started(&mut self, tag: u64) {
@@ -2560,11 +2578,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
             if !s.session.jobs.rendered.is_pending() {
                 s.clear_render_busy();
             }
-            if s.gpu_lost() {
-                s.engine_lost();
-            } else if s.engine.get().is_some() {
-                s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
-            }
+            s.a_render_failed(&e);
         }
     }
     Needs::REBUILD
@@ -2600,20 +2614,15 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     {
                         s.schedule_original_fit();
                     }
-                } else if s.session.drags.geometry.is_none() {
-                    s.render(Quality::Final);
+                } else {
+                    s.render_the_full_photo_the_upgrade_did_not_bring();
                 }
             }
         }
         Err(e) => {
-            if s.gpu_lost() {
-                s.engine_lost();
-            } else {
-                s.session.shown.uses_binned_stage = false;
-                if s.engine.get().is_some() {
-                    s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
-                }
-            }
+            s.session.shown.uses_binned_stage = false;
+            s.a_render_failed(&e);
+            s.render_the_full_photo_the_upgrade_did_not_bring();
         }
     }
     Needs::REBUILD
@@ -2636,7 +2645,7 @@ fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
             Needs::REBUILD
         }
         Some(Err(e)) => {
-            s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
+            s.a_render_failed(&e);
             Needs::REBUILD
         }
     }
@@ -2663,11 +2672,7 @@ fn land_the_original(s: &mut State) -> Needs {
             if !s.session.jobs.original_rendered.is_pending() {
                 s.session.original.rendering_stopped();
             }
-            if s.gpu_lost() {
-                s.engine_lost();
-            } else if s.engine.get().is_some() {
-                s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
-            }
+            s.a_render_failed(&e);
         }
     }
     Needs::REBUILD
