@@ -39,7 +39,7 @@ gpu_block! {
         probe_len: u32,
         cfa: UniformArray<[u32; 4], CFA_VEC4S>,
         probe: [f32; 4],
-        lens_focal: f32,
+        focal_per_sensor_diagonal: f32,
         as_shot: [f32; 2],
         calibration_mired: [f32; CALIBRATION_KNOTS],
         xyz_to_camera: UniformArray<Mat3, CALIBRATION_KNOTS>,

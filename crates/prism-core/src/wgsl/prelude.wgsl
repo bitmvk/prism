@@ -20,7 +20,7 @@ fn core_px_per_pt() -> f32 { return core_globals.scale * core_globals.long_edge;
 fn core_long_edge() -> f32 { return core_globals.long_edge; }
 fn core_origin() -> vec2i { return core_globals.origin; }
 fn core_cfa_size() -> vec2u { return core_globals.cfa_size; }
-fn core_lens_focal() -> f32 { return core_globals.lens_focal; }
+fn core_focal_per_sensor_diagonal() -> f32 { return core_globals.focal_per_sensor_diagonal; }
 fn core_probe() -> vec4f { return core_globals.probe; }
 fn core_as_shot() -> vec2f { return core_globals.as_shot; }
 fn core_probe_len() -> u32 { return core_globals.probe_len; }

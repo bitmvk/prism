@@ -2472,12 +2472,7 @@ fn pick_returns_checked_writes_or_a_message() {
 
 const LENS_READER: &str = r#"
 return { drag = function(p, ctx, id, at)
-  local function show(v) return if v == nil then "nil" else tostring(v) end
-  if id == "lens" then
-    local l = ctx.lens
-    return { model = if l then table.concat({ l.camera_make, l.camera_model, l.lens_make, l.lens_model,
-      show(l.focal_length), show(l.f_number), show(l.crop_factor) }, "/") else "none" }
-  elseif id == "profile" then
+  if id == "profile" then
     local pr = ctx.lens_profile
     return { model = if pr then pr.lens .. "/" .. pr.k.x .. "," .. pr.k.y .. "," .. pr.k.z .. "/" .. tostring(pr.imported) else "none" }
   elseif id == "shading" then
@@ -2489,11 +2484,11 @@ return { drag = function(p, ctx, id, at)
     end
     return { model = "none" }
   elseif id == "same" then
-    return { model = tostring(rawequal(ctx.lens, ctx.lens)) }
+    return { model = tostring(rawequal(ctx.shading, ctx.shading)) }
   elseif id == "meta" then
     return { model = tostring(getmetatable(ctx)) }
   elseif id == "write" then
-    ctx.lens.focal_length = 1
+    ctx.shading.period = vector.one
   end
   return nil
 end }
@@ -2529,7 +2524,7 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     };
 
     let plain = ctx();
-    for id in ["lens", "profile", "shading"] {
+    for id in ["profile", "shading"] {
         assert_eq!(read(&plain, id), "none", "{id}");
     }
     assert_eq!(lookups.load(Ordering::Relaxed), 0, "no lens, no lookup");
@@ -2550,7 +2545,6 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     c.shading = Some(Arc::new(
         GainMap::new([2, 1], vec![grid(2, 1.0), grid(3, 1.5)]).unwrap(),
     ));
-    assert_eq!(read(&c, "lens"), "Make/Cam//50mm/50/nil/1.5");
     assert_eq!(read(&c, "profile"), "Cam lens/-0.25,0.5,0/true");
     assert_eq!(read(&c, "profile"), "Cam lens/-0.25,0.5,0/true");
     assert_eq!(
@@ -2569,6 +2563,33 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
         Pt::new(0.0, 0.0),
     ));
     assert!(e.contains("readonly"), "{e}");
+}
+
+#[test]
+fn ctx_knows_the_focal_length_in_sensor_diagonals_as_shaders_do() {
+    use prism_core::io::{LensInfo, focal_per_sensor_diagonal};
+    let def = tool(
+        "t.focal",
+        "return { drag = function(p, ctx) return { model = tostring(ctx.focal_per_sensor_diagonal) } end }",
+    )
+    .unwrap();
+    let read = |c: &Ctx| {
+        let mut p = def.default_params();
+        value(def.drag(Caller::Plan, &mut p, c, "x", Pt::new(0.0, 0.0)));
+        text(&p).parse::<f64>().expect("a number")
+    };
+    let lens = LensInfo {
+        focal_length: Some(50.0),
+        crop_factor: Some(1.5),
+        ..LensInfo::default()
+    };
+    let mut with_lens = ctx();
+    with_lens.lens = Some(Arc::new(lens.clone()));
+    assert_eq!(
+        read(&with_lens),
+        f64::from(focal_per_sensor_diagonal(Some(&lens)))
+    );
+    assert_eq!(read(&ctx()), 0.0, "unknown without a lens");
 }
 
 #[test]

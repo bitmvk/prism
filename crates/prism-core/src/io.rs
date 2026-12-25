@@ -234,6 +234,20 @@ pub struct LensInfo {
     pub crop_factor: Option<f32>,
 }
 
+const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
+const LARGEST_FOCAL_PER_SENSOR_DIAGONAL: f32 = 1000.0;
+const UNKNOWN_FOCAL_PER_SENSOR_DIAGONAL: f32 = 0.0;
+
+pub fn focal_per_sensor_diagonal(lens: Option<&LensInfo>) -> f32 {
+    let known = |x: &f32| x.is_finite() && *x > 0.0;
+    let of_a_known_lens = lens.and_then(|lens| {
+        let focal_mm = lens.focal_length.filter(known)?;
+        let sensor_diagonal_mm = FULL_FRAME_DIAGONAL_MM / lens.crop_factor.filter(known)?;
+        Some((focal_mm / sensor_diagonal_mm).min(LARGEST_FOCAL_PER_SENSOR_DIAGONAL))
+    });
+    of_a_known_lens.unwrap_or(UNKNOWN_FOCAL_PER_SENSOR_DIAGONAL)
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum GainMapError {
     #[error("a gain map repeats over at least one pixel each way, not a period of {0:?}")]
@@ -1256,5 +1270,38 @@ mod gain_map_tests {
                 found: 3
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod focal_tests {
+    use super::*;
+
+    #[test]
+    fn a_focal_length_counts_in_sensor_diagonals_only_when_both_numbers_are_real() {
+        let of = |focal_length, crop_factor| {
+            focal_per_sensor_diagonal(Some(&LensInfo {
+                focal_length,
+                crop_factor,
+                ..LensInfo::default()
+            }))
+        };
+        assert_eq!(of(Some(FULL_FRAME_DIAGONAL_MM), Some(1.0)), 1.0);
+        assert_eq!(of(Some(FULL_FRAME_DIAGONAL_MM), Some(2.0)), 2.0);
+        assert_eq!(
+            of(Some(f32::MAX), Some(1.0)),
+            LARGEST_FOCAL_PER_SENSOR_DIAGONAL
+        );
+        assert_eq!(focal_per_sensor_diagonal(None), 0.0);
+        for unreal in [
+            None,
+            Some(0.0),
+            Some(-1.0),
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+        ] {
+            assert_eq!(of(unreal, Some(1.0)), 0.0, "{unreal:?} mm");
+            assert_eq!(of(Some(50.0), unreal), 0.0, "a crop factor of {unreal:?}");
+        }
     }
 }
