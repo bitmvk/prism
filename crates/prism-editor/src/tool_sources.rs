@@ -10,7 +10,7 @@ use prism_core::files::{Durability, write_atomic};
 use prism_core::package::PackageAge;
 use prism_core::tool::RETIRED_BUILTIN_NAMESPACE;
 use prism_core::{DeviceLimits, Engine, Registry};
-use prism_tools::installed::{self, Package, Store};
+use prism_tools::installed::{self, Store};
 use prism_tools::sources::{
     Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_the_bundled_tools,
 };
@@ -263,7 +263,6 @@ pub(crate) enum Have {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Status {
-    pub(crate) package: Option<Package>,
     pub(crate) have: Have,
     pub(crate) unfit: Option<PackageAge>,
     pub(crate) update: bool,
@@ -293,7 +292,6 @@ pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
         update: unfit.is_none() && newer,
         can_revert: matches!(have, Have::Installed(_))
             && (builtin || package.as_ref().is_some_and(|p| p.previous.is_some())),
-        package,
         have,
         unfit,
     }
@@ -657,12 +655,6 @@ pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let mut changed = false;
-    s.report_contexts_not_followed(Vec::new());
-    let hook_failures = s.hook_failures.borrow_mut().take_unshown();
-    if !hook_failures.is_empty() {
-        s.toast_what_happened(hook_failures.join("\n"), ToastKind::Error);
-        changed = true;
-    }
     for (key, r) in s.sources.checks.take_done() {
         changed = true;
         let (kind, address) = key.split_once(':').unwrap_or(("check", &key));

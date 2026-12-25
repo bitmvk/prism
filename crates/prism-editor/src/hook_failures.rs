@@ -4,6 +4,8 @@ use prism_core::Registry;
 use prism_core::error::{EngineError, ToolFailure};
 use prism_core::tool::{Hook, HookFailure, HookFault, HookOutcome, ToolDef, ToolId};
 
+use crate::ToastKind;
+use crate::needs::Needs;
 use crate::state::State;
 use crate::tool_row::tool_label;
 
@@ -147,6 +149,15 @@ impl State {
     pub(crate) fn hook_value<T>(&self, def: &ToolDef, outcome: HookOutcome<T>) -> Option<T> {
         self.hook_defined(def, outcome).flatten()
     }
+}
+
+pub(crate) fn poll(s: &mut State) -> Needs {
+    s.report_contexts_not_followed(Vec::new());
+    let unshown = s.hook_failures.borrow_mut().take_unshown();
+    if !unshown.is_empty() {
+        s.toast_what_happened(unshown.join("\n"), ToastKind::Error);
+    }
+    Needs::rebuild_if(!unshown.is_empty())
 }
 
 #[cfg(test)]

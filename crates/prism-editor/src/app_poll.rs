@@ -117,6 +117,10 @@ const POLLED: &[Polled] = &[
         owes: |s| s.ai_bench.in_flight().then_some(InFlight::AiBench),
     },
     Polled {
+        poll: |s, _| crate::hook_failures::poll(s),
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
+    },
+    Polled {
         poll: |s, _| crate::tool_sources::poll(s),
         owes: |s| s.sources.in_flight().then_some(InFlight::ToolSources),
     },

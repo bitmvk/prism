@@ -737,7 +737,11 @@ fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
     let src = s.sources.source(DEFAULT_SOURCE).unwrap();
     let entry = src.tools().iter().find(|e| e.id == "bitmvk.grain").unwrap();
     let status = status(s, src, entry);
-    assert!(status.package.is_some(), "the package is kept");
+    let store = s.sources.store.as_ref().unwrap();
+    assert!(
+        store.get(BUILTIN_NAMESPACE, "bitmvk.grain").is_some(),
+        "the package is kept"
+    );
     assert_eq!(status.have, Have::BuiltIn, "the built-in is what runs");
     assert_eq!(
         tool_name_loaded(s, "bitmvk.grain").as_deref(),
