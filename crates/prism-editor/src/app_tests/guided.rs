@@ -242,6 +242,51 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
 }
 
 #[test]
+fn a_photo_drag_beside_the_guides_works_when_the_tools_inverse_hook_fails() {
+    let mut geometry = builtin_variant("bitmvk.geometry");
+    let inverse = geometry.callbacks.clone();
+    geometry
+        .callbacks
+        .set_inverse(Arc::new(move |caller, params, ctx| {
+            if matches!(caller, Caller::Gesture) {
+                return Err("no way back".to_string().into());
+            }
+            let map = inverse
+                .inverse_map(caller, params, ctx)
+                .defined()
+                .expect("the built-in tool maps back");
+            Ok(map.expect("the built-in tool defines the hook"))
+        }));
+    let mut rt = opened_with((390.0, 844.0), vec![geometry]);
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    assert!(!rt.state.session.guides.armed(), "no guide is being drawn");
+    rt.update(|s, _| {
+        s.settings.photo_drag = crate::settings::PhotoDrag::AdjustWhenNotZoomed;
+        let (aspect, stage) = (s.preview_aspect(), s.zoom().stage_size());
+        let mut by_hand = s.zoom();
+        by_hand.zoom_at(2.5, stage.centre(), aspect, s.session.shown.frame_px);
+        s.set_view(by_hand.transform(), s.view_how_now());
+    });
+    settle(&mut rt, "zoomed", idle);
+    let pan_before = rt.state.zoom().pan;
+    let (x, y) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    for step in 1..=4 {
+        rt.pointer_move(x + 12.0 * step as f32, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 48.0, y);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.zoom().pan.x > pan_before.x + 10.0,
+        "the drag pans the zoomed photo: {pan_before:?} -> {:?}",
+        rt.state.zoom().pan
+    );
+}
+
+#[test]
 fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);

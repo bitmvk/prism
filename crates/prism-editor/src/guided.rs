@@ -788,18 +788,13 @@ pub(crate) fn guide_canvas(
                         });
                         return;
                     }
-                    let Some(out) = screen_to_output(d.x, d.y, img, out_frame) else {
-                        s.session.guides.photo_drag = Some(id);
-                        crate::handle_photo_drag(s, d, aspect, tx);
-                        return;
-                    };
-                    let Some(at) = inverse_at(s, &params, out) else {
-                        return;
-                    };
-                    if s.session.guides.open == Some(id)
+                    let draws_a_guide = s.session.guides.open == Some(id)
                         && s.session.guides.armed
-                        && committed.len() < at_most
-                    {
+                        && committed.len() < at_most;
+                    if draws_a_guide && let Some(out) = screen_to_output(d.x, d.y, img, out_frame) {
+                        let Some(at) = inverse_at(s, &params, out) else {
+                            return;
+                        };
                         s.end_photo_gesture(
                             crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
                         );
