@@ -429,7 +429,6 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 &prism_jxl::Image {
                     width: w,
                     height: h,
-                    has_alpha: false,
                     samples,
                 },
                 &prism_jxl::Options {

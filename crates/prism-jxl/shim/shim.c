@@ -8,7 +8,6 @@
 typedef struct {
   uint32_t width;
   uint32_t height;
-  uint32_t channels;
   uint32_t bits;
   int32_t lossless;
   float quality;
@@ -23,7 +22,7 @@ typedef struct {
   size_t exif_box_len;
 } PrismJxlParams;
 
-enum { INITIAL_OUTPUT_CAPACITY = 1 << 20 };
+enum { INITIAL_OUTPUT_CAPACITY = 1 << 20, RGB_CHANNELS = 3 };
 
 static int fail(char *err, size_t err_len, const char *what, JxlEncoder *enc) {
   snprintf(err, err_len, "%s (libjxl error %d)", what, enc ? (int)JxlEncoderGetError(enc) : 0);
@@ -35,6 +34,8 @@ void prism_jxl_free(uint8_t *out) { free(out); }
 void *prism_jxl_runner_create(void) {
   return JxlThreadParallelRunnerCreate(NULL, JxlThreadParallelRunnerDefaultNumWorkerThreads());
 }
+
+void prism_jxl_runner_destroy(void *runner) { JxlThreadParallelRunnerDestroy(runner); }
 
 int prism_jxl_encode(const PrismJxlParams *p, void *runner, const void *pixels, size_t pixels_len,
                      uint8_t **out, size_t *out_len, char *err, size_t err_len) {
@@ -62,9 +63,7 @@ int prism_jxl_encode(const PrismJxlParams *p, void *runner, const void *pixels, 
   info.ysize = p->height;
   info.bits_per_sample = p->bits;
   info.exponent_bits_per_sample = 0;
-  info.num_color_channels = 3;
-  info.num_extra_channels = p->channels == 4 ? 1 : 0;
-  info.alpha_bits = p->channels == 4 ? p->bits : 0;
+  info.num_color_channels = RGB_CHANNELS;
   info.uses_original_profile = p->lossless ? JXL_TRUE : JXL_FALSE;
   info.intensity_target = p->brightest_nits_or_0_for_sdr;
   if (JxlEncoderSetBasicInfo(enc, &info) != JXL_ENC_SUCCESS) {
@@ -116,7 +115,7 @@ int prism_jxl_encode(const PrismJxlParams *p, void *runner, const void *pixels, 
     JxlEncoderCloseBoxes(enc);
   }
 
-  JxlPixelFormat fmt = {p->channels, p->bits == 16 ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8,
+  JxlPixelFormat fmt = {RGB_CHANNELS, p->bits == 16 ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8,
                         JXL_NATIVE_ENDIAN, 0};
   if (JxlEncoderAddImageFrame(settings, &fmt, pixels, pixels_len) != JXL_ENC_SUCCESS) {
     ok = fail(err, err_len, "image", enc);

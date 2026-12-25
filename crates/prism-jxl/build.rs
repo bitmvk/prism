@@ -54,6 +54,7 @@ fn main() {
         "ANDROID_NDK_HOME",
         "ANDROID_NDK_ROOT",
         "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
         "NUM_JOBS",
     ] {
         println!("cargo:rerun-if-env-changed={v}");
@@ -247,6 +248,7 @@ fn find_ndk(target: &str, pinned_ndk_version: &str) -> Option<PathBuf> {
         return Some(p.to_path_buf());
     }
     let sdk = env::var_os("ANDROID_HOME")
+        .or_else(|| env::var_os("ANDROID_SDK_ROOT"))
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join("Android/Sdk")))?;
     Some(sdk.join("ndk").join(pinned_ndk_version)).filter(|p| is_ndk(p))
