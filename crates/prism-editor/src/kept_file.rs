@@ -73,11 +73,15 @@ fn set_aside(path: &Path) -> Unread {
     }
 }
 
+pub(crate) fn entries_of(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        entries => entries?.collect(),
+    }
+}
+
 pub(crate) fn files_oldest_first(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut files = match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        files => files?.collect::<std::io::Result<Vec<_>>>()?,
-    };
+    let mut files = entries_of(dir)?;
     files.sort_by_cached_key(|f| f.metadata().and_then(|m| m.modified()).ok());
     Ok(files.iter().map(|f| f.path()).collect())
 }

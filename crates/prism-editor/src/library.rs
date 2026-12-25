@@ -394,9 +394,25 @@ struct LibraryFile {
         skip_serializing_if = "no_photo_is_set_aside"
     )]
     set_aside: Arc<Vec<Photo>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    other_copies_may_be_of_a_lost_library: bool,
 }
 
 impl LibraryFile {
+    fn start_over_in(dir: &Path) -> Self {
+        let thumbs_of_a_lost_library = dir.join(THUMBS_DIR);
+        if let Err(e) = std::fs::remove_dir_all(&thumbs_of_a_lost_library)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("prism: can't delete the thumbnails of a lost library: {e}");
+        }
+        let copies = cleanup::entries(&dir.join(COPIED_ORIGINALS_DIR));
+        Self {
+            other_copies_may_be_of_a_lost_library: copies.is_none_or(|c| !c.is_empty()),
+            ..Self::empty()
+        }
+    }
+
     fn empty() -> Self {
         Self {
             version: LIBRARY_VERSION,
@@ -404,6 +420,7 @@ impl LibraryFile {
             photos: Arc::default(),
             tags: Tags::default(),
             set_aside: Arc::default(),
+            other_copies_may_be_of_a_lost_library: false,
         }
     }
 }
@@ -1027,10 +1044,10 @@ fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64, trimmed_to: u64) -> Trim {
 fn trim_thumbs(dir: &Path, cap: u64, trimmed_to: u64, disk_use: &Mutex<ThumbDiskUse>) {
     let written_before = poison::lock(disk_use).written;
     crate::test_seam::note(crate::test_seam::Seen::ThumbFolderScanned);
-    let thumbs = cleanup::entries(dir)
-        .iter()
-        .filter_map(ThumbOnDisk::of)
-        .collect();
+    let Some(files) = cleanup::entries(dir) else {
+        return;
+    };
+    let thumbs = files.iter().filter_map(ThumbOnDisk::of).collect();
     let trim = thumbs_to_trim(thumbs, cap, trimmed_to);
     poison::lock(disk_use).scanned(trim.left, written_before);
     for path in trim.paths {
@@ -1048,9 +1065,12 @@ impl Plan {
     ) {
         self.then(move |plan| {
             let written_before = poison::lock(&disk_use).written;
+            let Some(files) = cleanup::entries(&dir) else {
+                return;
+            };
             let seen = Arc::new(Mutex::new(Vec::new()));
             let tally = seen.clone();
-            plan.then_for_each_entry_of(dir, move |e| {
+            plan.then_for_each(files, move |e| {
                 poison::lock(&tally).extend(ThumbOnDisk::of(&e))
             });
             plan.then(move |plan| {
@@ -1106,7 +1126,7 @@ impl PickThumb {
 }
 
 fn picks_beyond(dir: &Path, limit: usize) -> Vec<PathBuf> {
-    let picks = cleanup::entries(dir);
+    let picks = cleanup::entries(dir).unwrap_or_default();
     let surplus = picks.len().saturating_sub(limit);
     if surplus == 0 {
         return Vec::new();
@@ -1163,6 +1183,7 @@ pub(crate) struct Library {
     picks_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     copies_to_delete: Arc<Mutex<HashSet<PathBuf>>>,
+    other_copies_may_be_of_a_lost_library: bool,
     saves_queued: AtomicU64,
     last_save_on_disk: Arc<AtomicU64>,
     failed_write: Option<FailedWrite>,
@@ -1179,11 +1200,13 @@ impl Library {
         let path = dir.join(LIBRARY_FILE);
         match KeptFile::<LibraryFile>::read(&path) {
             KeptFile::Missing => {
-                let lib = Self::new(wake, Some(dir), LibraryFile::empty(), None);
+                let file = LibraryFile::start_over_in(&dir);
+                let lib = Self::new(wake, Some(dir), file, None);
                 lib.clean_old_thumbs();
                 lib
             }
-            KeptFile::Read(f) if f.version <= LIBRARY_VERSION => {
+            KeptFile::Read(mut f) if f.version <= LIBRARY_VERSION => {
+                f.other_copies_may_be_of_a_lost_library |= an_earlier_one_was_set_aside(&path);
                 let lib = Self::new(wake, Some(dir), f, None);
                 lib.clean_old_thumbs();
                 lib.sweep();
@@ -1206,8 +1229,11 @@ impl Library {
             }
             KeptFile::Unread(unread) => {
                 let warning = Some(unread.warning("library"));
-                let dir = unread.a_new_one_may_take_its_place().then_some(dir);
-                Self::new(wake, dir, LibraryFile::empty(), warning)
+                if !unread.a_new_one_may_take_its_place() {
+                    return Self::new(wake, None, LibraryFile::empty(), warning);
+                }
+                let file = LibraryFile::start_over_in(&dir);
+                Self::new(wake, Some(dir), file, warning)
             }
         }
     }
@@ -1248,6 +1274,7 @@ impl Library {
                 ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
             ),
             copies_to_delete: Arc::default(),
+            other_copies_may_be_of_a_lost_library: file.other_copies_may_be_of_a_lost_library,
             saves_queued: AtomicU64::new(0),
             last_save_on_disk: Arc::default(),
             failed_write: None,
@@ -2003,6 +2030,7 @@ impl Library {
             photos: Arc::clone(&self.photos),
             tags: self.tags.clone(),
             set_aside: Arc::clone(&self.set_aside),
+            other_copies_may_be_of_a_lost_library: self.other_copies_may_be_of_a_lost_library,
         };
         let path = dir.join(LIBRARY_FILE);
         let this_save = self.saves_queued.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2107,7 +2135,7 @@ impl Library {
             THUMB_DISK_TRIMMED_TO_BYTES,
             self.thumb_disk_use.clone(),
         );
-        if !an_earlier_one_was_set_aside(&dir.join(LIBRARY_FILE)) {
+        if !self.other_copies_may_be_of_a_lost_library {
             plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let older_than_this_launch = e
@@ -3813,6 +3841,86 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_copied_originals_of_a_library_whose_list_is_missing_are_never_deleted() {
+        let dir = temp_dir("missing-copies");
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
+        std::fs::create_dir_all(&originals).unwrap();
+        std::fs::write(originals.join("a.jpg"), b"the only copy").unwrap();
+        let mut lib = start();
+        lib.import(&[pair("b")], 0, OncePlaced::Nothing);
+        lib.flush();
+        start().save();
+        start().flush();
+        start().flush();
+        assert!(originals.join("a.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copied_original_the_list_never_got_is_deleted_when_every_list_was_read() {
+        let dir = temp_dir("stray-copies");
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let mut lib = start();
+        lib.import(&[pair("b")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
+        std::fs::create_dir_all(&originals).unwrap();
+        std::fs::write(originals.join("a.jpg"), b"copied, then the app was ended").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        start().flush();
+        assert!(!originals.join("a.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_thumbnail_folder_that_could_not_be_listed_is_not_taken_for_an_empty_one() {
+        let dir = temp_dir("unlisted");
+        let no_folder = dir.join("thumbs");
+        std::fs::write(&no_folder, b"").unwrap();
+        let disk_use = Mutex::<ThumbDiskUse>::default();
+        trim_thumbs(&no_folder, 10, 10, &disk_use);
+        assert!(poison::lock(&disk_use).may_need_trimming(10));
+        let mut plan = Plan::default();
+        let disk_use = Arc::new(disk_use);
+        plan.then_trim_thumbs(no_folder, 10, 10, disk_use.clone());
+        let lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
+        lib.flush();
+        assert!(poison::lock(&disk_use).may_need_trimming(10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_library_never_shows_the_thumbnails_of_the_one_that_was_lost() {
+        let dir = temp_dir("lost-thumbs");
+        let file = dir.join(LIBRARY_DIR).join(LIBRARY_FILE);
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let of_the_lost_library = crate::media::Thumb {
+            width: 512,
+            height: 256,
+            rgba: vec![9; 512 * 256 * 4],
+        };
+        for lose_the_list in [
+            (|file| std::fs::remove_file(file).unwrap()) as fn(&Path),
+            |file| std::fs::write(file, b"{\"ver").unwrap(),
+        ] {
+            let mut lib = start();
+            let first = lib.import(&[pair("a")], 0, OncePlaced::Nothing)[0];
+            let writer = lib.thumb_writer(first);
+            writer.write(&of_the_lost_library, 512).unwrap();
+            lib.flush();
+            lose_the_list(&file);
+            let mut again = start();
+            assert_eq!(again.import(&[pair("b")], 0, OncePlaced::Nothing), [first]);
+            assert!(!again.has_thumb(first));
+            again.flush();
+            lose_the_list(&file);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_newer_library_file_is_left_alone_and_nothing_is_written() {
         let dir = temp_dir("newer");
         let lib_dir = dir.join(LIBRARY_DIR);
@@ -3854,6 +3962,7 @@ pub(crate) mod tests {
             }]),
             tags: serde_json::from_value(serde_json::json!([{"id": 4, "name": "Goa"}])).unwrap(),
             set_aside: Arc::default(),
+            other_copies_may_be_of_a_lost_library: false,
         };
         assert_eq!(
             serde_json::to_value(&file).unwrap(),

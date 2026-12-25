@@ -1,5 +1,6 @@
 use super::{WriterJob, Written};
 use crate::jobs::{Job, QueueForTheRunningJobs};
+use crate::kept_file::entries_of;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,7 @@ impl Plan {
         dir: PathBuf,
         act: impl Fn(std::fs::DirEntry) + Clone + Send + 'static,
     ) {
-        self.then(move |plan| plan.then_for_each(entries(&dir), act));
+        self.then(move |plan| plan.then_for_each(entries(&dir).unwrap_or_default(), act));
     }
 
     pub(super) fn then_remove_the_dir(&mut self, dir: PathBuf, what: &'static str) {
@@ -50,10 +51,10 @@ impl Plan {
     }
 }
 
-pub(super) fn entries(dir: &Path) -> Vec<std::fs::DirEntry> {
-    std::fs::read_dir(dir)
-        .map(|r| r.flatten().collect())
-        .unwrap_or_default()
+pub(super) fn entries(dir: &Path) -> Option<Vec<std::fs::DirEntry>> {
+    entries_of(dir)
+        .inspect_err(|e| eprintln!("prism: can't list {}: {e}", dir.display()))
+        .ok()
 }
 
 pub(super) struct Cleanup {
