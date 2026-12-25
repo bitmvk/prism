@@ -1744,339 +1744,342 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     )
 }
 
-pub(crate) fn photo_stage(
+struct DrawnPhoto {
+    layers: Vec<El>,
+    shows_the_original: bool,
+}
+
+struct TilesOnStage<'a> {
+    s: &'a State,
+    pyramid: tiles::Pyramid,
+    visible_uv: UvRect,
+    displayed_width_px: f32,
+    target_level: u8,
+    photo: StageRect,
+}
+
+type TileRange = (u32, u32, u32, u32);
+
+impl<'a> TilesOnStage<'a> {
+    fn of(s: &'a State, lay: &StageLayout) -> Option<Self> {
+        let frame = s.session.shown.base_frame_px;
+        if frame.width == 0 || frame.height == 0 {
+            return None;
+        }
+        let pyramid = tiles::Pyramid::new(frame);
+        let displayed_width_px = lay.baked.displayed_width_px(lay.aspect);
+        Some(Self {
+            s,
+            target_level: pyramid.target_level(displayed_width_px),
+            pyramid,
+            visible_uv: lay.baked.visible_uv(lay.aspect),
+            displayed_width_px,
+            photo: lay.baked.image_rect(lay.size, lay.aspect),
+        })
+    }
+
+    fn grid(&self, namespace: tiles::TileNamespace, level: u8) -> tiles::TileGrid {
+        tiles::TileGrid {
+            namespace,
+            crop: self.s.session.shown.fit.crop_view(),
+            frame_px: self.s.session.shown.base_frame_px,
+            level,
+        }
+    }
+
+    fn visible_in(&self, level: u8) -> TileRange {
+        self.pyramid.visible_tile_range(level, self.visible_uv)
+    }
+
+    fn visible_and_their_neighbours_in(&self, level: u8) -> TileRange {
+        let (tx0, tx1, ty0, ty1) = self.visible_in(level);
+        let (columns, rows) = self.pyramid.grid_dims(level);
+        (
+            tx0.saturating_sub(1),
+            tx1.saturating_add(1).min(columns - 1),
+            ty0.saturating_sub(1),
+            ty1.saturating_add(1).min(rows - 1),
+        )
+    }
+
+    fn original_is_ready(&self) -> bool {
+        let drawn = self.s.session.doc.drawn_version();
+        let grid = self.grid(tiles::TileNamespace::Original, self.target_level);
+        slots_of(grid, self.visible_in(self.target_level))
+            .all(|slot| self.s.session.rendered.tiles.has_fresh(&slot, drawn))
+    }
+
+    fn filter(&self, level: u8) -> ImageFilter {
+        let shows_single_pixels = level == self.target_level
+            && self.pyramid.display_scale(level, self.displayed_width_px) >= 1.0 - 1e-3;
+        match shows_single_pixels {
+            true => ImageFilter::Nearest,
+            false => ImageFilter::Linear,
+        }
+    }
+
+    fn drawn_at(
+        &self,
+        version: DrawnVersion,
+        grid: tiles::TileGrid,
+        range: TileRange,
+    ) -> impl Iterator<Item = El> {
+        let filter = self.filter(grid.level);
+        slots_of(grid, range).filter_map(move |slot| {
+            let tile = self.s.session.rendered.tiles.get(&slot)?;
+            let is_shown = tile.edit_rev == version && tile.pixels.size() != (0, 0);
+            is_shown.then(|| {
+                let tile = tile.pixels.paint_its_part_of(el(), filter);
+                laid_over(self.photo, tile.key(keys::tile(&slot)))
+            })
+        })
+    }
+
+    fn of_the_original(&self) -> Vec<El> {
+        let level = self.target_level;
+        let version = self.s.session.doc.drawn_version();
+        let grid = self.grid(tiles::TileNamespace::Original, level);
+        let range = self.visible_and_their_neighbours_in(level);
+        self.drawn_at(version, grid, range).collect()
+    }
+
+    fn of_the_edit(&self) -> Vec<El> {
+        let edited = |level| self.grid(tiles::TileNamespace::Edited, level);
+        let whole_level =
+            (self.s).best_uniform_edited_level(&self.pyramid, self.visible_uv, self.target_level);
+        if let Some((level, version)) = whole_level {
+            let range = self.visible_and_their_neighbours_in(level);
+            return self.drawn_at(version, edited(level), range).collect();
+        }
+        let version = self.s.session.shown.fit.drawn();
+        (0..=self.target_level)
+            .flat_map(|level| self.drawn_at(version, edited(level), self.visible_in(level)))
+            .collect()
+    }
+}
+
+fn slots_of(
+    grid: tiles::TileGrid,
+    (tx0, tx1, ty0, ty1): TileRange,
+) -> impl Iterator<Item = tiles::TileRef> {
+    (ty0..=ty1).flat_map(move |ty| (tx0..=tx1).map(move |tx| grid.tile(tx, ty)))
+}
+
+fn laid_over(photo: StageRect, layer: El) -> El {
+    let [x, y, w, h] = photo.to_xywh();
+    layer
+        .absolute(x, y)
+        .size(w, h)
+        .transition(Transition::none())
+        .a11y_hidden()
+}
+
+fn zoomed_photo(s: &State, picture: &GpuImage, lay: &StageLayout) -> DrawnPhoto {
+    let fit = picture
+        .paint_its_part_of(el(), ImageFilter::Linear)
+        .key(keys::PREVIEW_FIT);
+    let photo = lay.baked.image_rect(lay.size, lay.aspect);
+    let mut layers = vec![laid_over(photo, fit)];
+    let tiles = TilesOnStage::of(s, lay);
+    let shows_the_original =
+        s.session.original.holding() && tiles.as_ref().is_some_and(|t| t.original_is_ready());
+    layers.extend(
+        tiles
+            .into_iter()
+            .flat_map(|tiles| match shows_the_original {
+                true => tiles.of_the_original(),
+                false => tiles.of_the_edit(),
+            }),
+    );
+    DrawnPhoto {
+        layers,
+        shows_the_original,
+    }
+}
+
+fn photo_at_fit(s: &State, picture: &GpuImage, lay: &StageLayout) -> DrawnPhoto {
+    let original = (s.session.original.fit())
+        .filter(|original| original.pixels.size() != (0, 0))
+        .filter(|_| s.session.original.holding() && s.original_fit_fresh());
+    let pixels = original.map_or(picture, |original| &original.pixels);
+    let aspect = original
+        .filter(|original| original.without.is_none())
+        .and_then(|original| original.pixels.aspect_of_its_frame())
+        .unwrap_or(lay.aspect);
+    let [x, y, w, h] = lay.baked.image_rect(lay.size, aspect).to_xywh();
+    let (right, bottom) = (lay.size.width - x - w, lay.size.height - y - h);
+    let place = el().pin(Some(x), Some(y), Some(right), Some(bottom));
+    let layer = pixels
+        .paint_fit(place.key(keys::PREVIEW_FIT))
+        .transition(Transition::none())
+        .a11y_hidden();
+    DrawnPhoto {
+        layers: vec![layer],
+        shows_the_original: original.is_some(),
+    }
+}
+
+fn photo_with_its_gestures(
     s: &State,
-    k: &Kit,
+    drawn: DrawnPhoto,
     lay: &StageLayout,
     canvas: impl FnOnce(bool) -> Option<(El, El)>,
 ) -> El {
-    let t = tok::theme(true);
-    let stage_motion = Anim::INSTANT;
-    let StageLayout {
-        size: stage_size,
-        aspect,
-        baked: ref baked_zoom,
-    } = *lay;
-    let picture_on_stage = s.picture_on_stage();
-    let preview = if let Some(picture) = picture_on_stage {
-        let mut p = el()
-            .key(crate::stage::keys::PREVIEW)
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .frame_motion(stage_motion)
-            .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
-            .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
-                s.session.taps.cancel_the_chrome_toggle();
-                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
-                    s.session.taps.forget_the_last_tap();
-                }
-            });
-        if !photo_adjust::active(s) {
-            p = p
-                .on_magnify(move |s: &mut State, e: MagnifyEvent, tx| {
-                    if e.wheel && !s.phone() {
-                        let pan = WheelEvent::new(0.0, e.delta * WHEEL_ZOOM_SPAN).phase(e.phase);
-                        return handle_photo_wheel(s, pan, aspect, tx);
-                    }
-                    handle_photo_magnify(s, e, aspect, tx)
-                })
-                .on_wheel(move |s: &mut State, e: WheelEvent, tx| {
-                    if !s.phone() && !e.touch {
-                        return handle_photo_magnify(s, wheel_zoom(e), aspect, tx);
-                    }
-                    handle_photo_wheel(s, e, aspect, tx)
-                });
-        }
-        let mut scale_layer = el()
-            .key("preview-scale")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .live_scale(&s.zoom_live_scale)
-            .transition(Transition::none())
-            .a11y_hidden();
-        let mut original_pixels_ready = false;
-        if baked_zoom.is_zoomed() {
-            let [ix, iy, iw, ih] = baked_zoom.image_rect(stage_size, aspect).to_xywh();
-            scale_layer = scale_layer.child(
-                picture
-                    .paint_its_part_of(el(), ImageFilter::Linear)
-                    .key(crate::stage::keys::PREVIEW_FIT)
-                    .absolute(ix, iy)
-                    .size(iw, ih)
-                    .transition(Transition::none())
-                    .a11y_hidden(),
-            );
-            let display_frame = s.session.shown.base_frame_px;
-            let display_crop = s.session.shown.fit.crop_view();
-            if display_frame.width > 0 && display_frame.height > 0 {
-                let pyramid = tiles::Pyramid::new(display_frame);
-                let visible_uv = baked_zoom.visible_uv(aspect);
-                let displayed_w = baked_zoom.displayed_width_px(aspect);
-                let target_level = pyramid.target_level(displayed_w);
-                let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(target_level, visible_uv);
-
-                let all_orig_ready = s.session.original.holding()
-                    && (ty0..=ty1).all(|ty| {
-                        (tx0..=tx1).all(|tx| {
-                            let slot = tiles::TileGrid {
-                                namespace: tiles::TileNamespace::Original,
-                                crop: display_crop,
-                                frame_px: display_frame,
-                                level: target_level,
-                            }
-                            .tile(tx, ty);
-                            s.session
-                                .rendered
-                                .tiles
-                                .has_fresh(&slot, s.session.doc.drawn_version())
-                        })
-                    });
-                original_pixels_ready = all_orig_ready;
-                let best_uniform: Option<(u8, tiles::TileNamespace, DrawnVersion)> =
-                    if all_orig_ready {
-                        Some((
-                            target_level,
-                            tiles::TileNamespace::Original,
-                            s.session.doc.drawn_version(),
-                        ))
-                    } else {
-                        s.best_uniform_edited_level(&pyramid, visible_uv, target_level)
-                            .map(|(lvl, rev)| (lvl, tiles::TileNamespace::Edited, rev))
-                    };
-
-                let push_level = |parent: El,
-                                  lvl: u8,
-                                  ns: tiles::TileNamespace,
-                                  only_rev: DrawnVersion,
-                                  include_margin: bool|
-                 -> El {
-                    let mut p = parent;
-                    let (mut lx0, mut lx1, mut ly0, mut ly1) =
-                        pyramid.visible_tile_range(lvl, visible_uv);
-                    if include_margin {
-                        let (gx, gy) = pyramid.grid_dims(lvl);
-                        lx0 = lx0.saturating_sub(1);
-                        ly0 = ly0.saturating_sub(1);
-                        lx1 = lx1.saturating_add(1).min(gx - 1);
-                        ly1 = ly1.saturating_add(1).min(gy - 1);
-                    }
-                    let shows_single_pixels = lvl == target_level
-                        && pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3;
-                    let filter = if shows_single_pixels {
-                        ImageFilter::Nearest
-                    } else {
-                        ImageFilter::Linear
-                    };
-                    for ty in ly0..=ly1 {
-                        for tx in lx0..=lx1 {
-                            let slot = tiles::TileGrid {
-                                namespace: ns,
-                                crop: display_crop,
-                                frame_px: display_frame,
-                                level: lvl,
-                            }
-                            .tile(tx, ty);
-                            let Some(tile) = s.session.rendered.tiles.get(&slot) else {
-                                continue;
-                            };
-                            if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {
-                                continue;
-                            }
-                            p = p.child(
-                                tile.pixels
-                                    .paint_its_part_of(el(), filter)
-                                    .key(keys::tile(&slot))
-                                    .absolute(ix, iy)
-                                    .size(iw, ih)
-                                    .transition(Transition::none())
-                                    .a11y_hidden(),
-                            );
-                        }
-                    }
-                    p
-                };
-
-                if let Some((lvl, ns, rev)) = best_uniform {
-                    scale_layer = push_level(scale_layer, lvl, ns, rev, true);
-                } else {
-                    for lvl in 0..target_level {
-                        scale_layer = push_level(
-                            scale_layer,
-                            lvl,
-                            tiles::TileNamespace::Edited,
-                            s.session.shown.fit.drawn(),
-                            false,
-                        );
-                    }
-                    scale_layer = push_level(
-                        scale_layer,
-                        target_level,
-                        tiles::TileNamespace::Edited,
-                        s.session.shown.fit.drawn(),
-                        false,
-                    );
-                }
+    let aspect = lay.aspect;
+    let mut preview = el()
+        .key(keys::PREVIEW)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .frame_motion(Anim::INSTANT)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
+        .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
+            s.session.taps.cancel_the_chrome_toggle();
+            if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                s.session.taps.forget_the_last_tap();
             }
-        } else {
-            let orig_ready = s.original_fit_fresh()
-                && s.session
-                    .original
-                    .fit()
-                    .is_some_and(|o| o.pixels.size() != (0, 0));
-            original_pixels_ready = s.session.original.holding() && orig_ready;
-            let fit_pixels = if original_pixels_ready && let Some(orig) = s.session.original.fit() {
-                &orig.pixels
-            } else {
-                picture
-            };
-            let unplaced = original_pixels_ready
-                && s.session
-                    .original
-                    .fit()
-                    .is_some_and(|o| o.without.is_none());
-            let fit_aspect = (fit_pixels.aspect_of_its_frame())
-                .filter(|_| unplaced)
-                .unwrap_or(aspect);
-            let [x, y, w, h] = baked_zoom.image_rect(stage_size, fit_aspect).to_xywh();
-            let (r, b) = (stage_size.width - x - w, stage_size.height - y - h);
-            let fit = el().pin(Some(x), Some(y), Some(r), Some(b));
-            scale_layer = scale_layer.child(
-                fit_pixels
-                    .paint_fit(fit.key(crate::stage::keys::PREVIEW_FIT))
-                    .transition(Transition::none())
-                    .a11y_hidden(),
-            );
-        }
-        let mut canvas_input = None;
-        let showing_original = s.session.original.holding() && original_pixels_ready;
-        if !showing_original {
-            scale_layer = scale_layer
-                .children(color_pick::area(s, lay))
-                .children(crate::framing::overlay(s, lay));
-        }
-        if let Some((visuals, input)) = canvas(showing_original) {
-            scale_layer = scale_layer.child(visuals);
-            canvas_input = Some(input);
-        }
-        canvas_input = eyedropper::input(s, lay).or(canvas_input);
-        let pan_layer = el()
-            .key("preview-pan")
-            .absolute(0.0, 0.0)
-            .size(stage_size.width, stage_size.height)
-            .live_offset(&s.zoom_live_offset)
-            .transition(Transition::none())
-            .a11y_hidden()
-            .child(scale_layer);
-        let clipped = el()
-            .key(crate::stage::keys::PREVIEW_CLIP)
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .clip_soft(0.0)
-            .instant_changes()
-            .transition(Transition::none())
-            .a11y_hidden()
-            .child(pan_layer);
-        p = p.child(clipped);
-        p = p.children(library_ui::stage_photo(s, lay));
-        if let Some(input) = canvas_input {
-            p = p.child(input);
-        }
-        (p, original_pixels_ready)
-    } else {
-        let opening = s.open_in_flight() || s.session.doc.rec().is_some();
-        let (msg, hint) = if opening {
-            ("Opening…", "")
-        } else {
-            ("No photo yet", "Go back to the Library to pick one.")
-        };
-        let mut c = col()
-            .key(crate::stage::keys::PREVIEW)
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(10.0)
-            .frame_motion(stage_motion)
-            .center();
-        if opening {
-            c = c.child(
-                el().key(crate::stage::keys::OPENING_LOADER)
-                    .center()
-                    .a11y_hidden()
-                    .child(Loader::new().size(20.0).color(t.text_secondary).build(k)),
-            );
-        }
-        c = c.child(text(msg).font(type_::BODY).color(t.text_secondary));
-        if !hint.is_empty() {
-            c = c.child(
-                text(hint)
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .opacity(0.7),
-            );
-        }
-        (c.children(library_ui::stage_photo(s, lay)), false)
-    };
-    let (preview, original_pixels_ready) = preview;
-    let mut preview = crate::chrome::measures_toast_area(
-        crate::frame_metrics::measures(preview, Part::Stage, None),
-        crate::chrome::ToastAreaPart::Stage,
-    );
-    if s.has_preview && s.session.original.holding() && !s.session.stage.chrome_hidden {
-        let held = if s.hold_without().is_some() {
-            "Mask off"
-        } else {
-            "Original"
-        };
-        let badge = if original_pixels_ready {
-            el().key(crate::stage::keys::ORIGINAL_BADGE)
-                .pin(Some(20.0), Some(10.0), None, None)
-                .h(28.0)
-                .px(10.0)
-                .radius(14.0)
-                .center()
-                .fill(t.card.alpha(0.88))
-                .border(1.0, t.card_border)
-                .transition(Transition::none())
-                .child(text(held).font(type_::LABEL).color(t.text).nowrap())
-        } else {
-            el().key(crate::stage::keys::ORIGINAL_BADGE)
-                .pin(Some(20.0), Some(10.0), None, None)
-                .h(28.0)
-                .px(10.0)
-                .radius(14.0)
-                .center()
-                .fill(t.card.alpha(0.72))
-                .border(1.0, t.card_border.alpha(0.65))
-                .transition(Transition::none())
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            el().key(crate::stage::keys::ORIGINAL_BADGE_LOADING)
-                                .center()
-                                .child(Loader::new().size(12.0).color(t.text_secondary).build(k)),
-                        )
-                        .child(
-                            text(held)
-                                .font(type_::LABEL)
-                                .color(t.text_secondary)
-                                .nowrap(),
-                        ),
-                )
-        };
-        preview = preview.child(badge);
+        });
+    if !photo_adjust::active(s) {
+        preview = preview
+            .on_magnify(move |s: &mut State, e: MagnifyEvent, tx| {
+                if e.wheel && !s.phone() {
+                    let pan = WheelEvent::new(0.0, e.delta * WHEEL_ZOOM_SPAN).phase(e.phase);
+                    return handle_photo_wheel(s, pan, aspect, tx);
+                }
+                handle_photo_magnify(s, e, aspect, tx)
+            })
+            .on_wheel(move |s: &mut State, e: WheelEvent, tx| {
+                if !s.phone() && !e.touch {
+                    return handle_photo_magnify(s, wheel_zoom(e), aspect, tx);
+                }
+                handle_photo_wheel(s, e, aspect, tx)
+            });
     }
-    preview = preview.children(photo_adjust::overlay(s));
-    if picture_on_stage.is_some()
-        && !s.session.stage.chrome_hidden
-        && (s.session.shown.show_render_indicator || s.waiting_on_open_or_export())
-    {
-        let indicator = takes_presses(el())
-            .key(crate::stage::keys::RENDER_INDICATOR)
+    let shows_the_original = drawn.shows_the_original;
+    let mut scale_layer = el()
+        .key("preview-scale")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .live_scale(&s.zoom_live_scale)
+        .transition(Transition::none())
+        .a11y_hidden()
+        .children(drawn.layers);
+    if !shows_the_original {
+        scale_layer = scale_layer
+            .children(color_pick::area(s, lay))
+            .children(crate::framing::overlay(s, lay));
+    }
+    let (visuals, canvas_input) = canvas(shows_the_original).unzip();
+    let pan_layer = el()
+        .key("preview-pan")
+        .absolute(0.0, 0.0)
+        .size(lay.size.width, lay.size.height)
+        .live_offset(&s.zoom_live_offset)
+        .transition(Transition::none())
+        .a11y_hidden()
+        .child(scale_layer.children(visuals));
+    let clipped = el()
+        .key(keys::PREVIEW_CLIP)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .clip_soft(0.0)
+        .instant_changes()
+        .transition(Transition::none())
+        .a11y_hidden()
+        .child(pan_layer);
+    preview
+        .child(clipped)
+        .children(library_ui::stage_photo(s, lay))
+        .children(eyedropper::input(s, lay).or(canvas_input))
+}
+
+fn stage_without_a_photo(s: &State, k: &Kit, lay: &StageLayout) -> El {
+    let t = tok::theme(true);
+    let opening = s.open_in_flight() || s.session.doc.rec().is_some();
+    let (msg, hint) = if opening {
+        ("Opening…", "")
+    } else {
+        ("No photo yet", "Go back to the Library to pick one.")
+    };
+    let mut c = col()
+        .key(keys::PREVIEW)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .frame_motion(Anim::INSTANT)
+        .center();
+    if opening {
+        c = c.child(
+            el().key(keys::OPENING_LOADER)
+                .center()
+                .a11y_hidden()
+                .child(Loader::new().size(20.0).color(t.text_secondary).build(k)),
+        );
+    }
+    c = c.child(text(msg).font(type_::BODY).color(t.text_secondary));
+    if !hint.is_empty() {
+        c = c.child(
+            text(hint)
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .opacity(0.7),
+        );
+    }
+    c.children(library_ui::stage_photo(s, lay))
+}
+
+fn original_badge(s: &State, k: &Kit, its_pixels_show: bool) -> Option<El> {
+    if !s.has_preview || !s.session.original.holding() || s.session.stage.chrome_hidden {
+        return None;
+    }
+    let t = tok::theme(true);
+    let held = match s.hold_without() {
+        Some(_) => "Mask off",
+        None => "Original",
+    };
+    let label = text(held).font(type_::LABEL).nowrap();
+    let (fill, border, content) = match its_pixels_show {
+        true => (t.card.alpha(0.88), t.card_border, label.color(t.text)),
+        false => (
+            t.card.alpha(0.72),
+            t.card_border.alpha(0.65),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    el().key(keys::ORIGINAL_BADGE_LOADING)
+                        .center()
+                        .child(Loader::new().size(12.0).color(t.text_secondary).build(k)),
+                )
+                .child(label.color(t.text_secondary)),
+        ),
+    };
+    Some(
+        el().key(keys::ORIGINAL_BADGE)
+            .pin(Some(20.0), Some(10.0), None, None)
+            .h(28.0)
+            .px(10.0)
+            .radius(14.0)
+            .center()
+            .fill(fill)
+            .border(1.0, border)
+            .transition(Transition::none())
+            .child(content),
+    )
+}
+
+fn render_indicator(s: &State, k: &Kit) -> Option<El> {
+    let is_busy = s.session.shown.show_render_indicator || s.waiting_on_open_or_export();
+    if s.picture_on_stage().is_none() || s.session.stage.chrome_hidden || !is_busy {
+        return None;
+    }
+    let t = tok::theme(true);
+    Some(
+        takes_presses(el())
+            .key(keys::RENDER_INDICATOR)
             .pin(None, Some(10.0), Some(20.0), None)
             .size(24.0, 24.0)
             .radius(12.0)
@@ -2084,48 +2087,55 @@ pub(crate) fn photo_stage(
             .fill(t.card.alpha(0.82))
             .border(1.0, t.card_border.alpha(0.7))
             .child(Loader::new().size(14.0).color(t.text).build(k))
-            .a11y_hidden();
-        preview = preview.child(indicator);
-    }
-    if s.has_preview
-        && !s.session.stage.chrome_hidden
-        && crop_view(s).is_none()
-        && (!baked_zoom.is_at_fit() || s.session.view.animation().is_some_and(|a| !a.to_fit))
-        && !s.session.view.animation().is_some_and(|a| a.to_fit)
+            .a11y_hidden(),
+    )
+}
+
+fn reset_zoom_button(s: &State, zoom: &ZoomView) -> Option<El> {
+    let is_away_from_fit = match s.session.view.animation() {
+        Some(anim) => !anim.to_fit,
+        None => !zoom.is_at_fit(),
+    };
+    if !s.has_preview
+        || s.session.stage.chrome_hidden
+        || crop_view(s).is_some()
+        || !is_away_from_fit
     {
-        let reset_label = if baked_zoom.is_at_fit() {
-            "Fit".into()
-        } else {
-            format!(
-                "{}% · Fit",
-                baked_zoom.display_percent(s.session.shown.frame_px)
-            )
-        };
-        let pill = row()
-            .key(crate::stage::keys::RESET_ZOOM_PILL)
-            .h(28.0)
-            .px(10.0)
-            .gap(5.0)
-            .radius(14.0)
-            .center_y()
-            .fill(t.card.alpha(0.90))
-            .border(1.0, t.card_border)
-            .box_shadow(Shadow {
-                blur: 6.0,
-                y: 2.0,
-                color: Color::BLACK.alpha(0.35),
-                ..Shadow::default()
-            })
-            .a11y_hidden()
-            .child(icon(s, UiIcon::Reset, 13.0))
-            .child(
-                text(reset_label)
-                    .font(TextStyle::new(11.0, 500.0))
-                    .color(t.text)
-                    .nowrap(),
-            );
-        let reset_btn = el()
-            .pin(Some(12.0), None, None, Some(4.0))
+        return None;
+    }
+    let t = tok::theme(true);
+    let label = match zoom.is_at_fit() {
+        true => "Fit".into(),
+        false => {
+            let percent = zoom.display_percent(s.session.shown.frame_px);
+            format!("{percent}% · Fit")
+        }
+    };
+    let pill = row()
+        .key(keys::RESET_ZOOM_PILL)
+        .h(28.0)
+        .px(10.0)
+        .gap(5.0)
+        .radius(14.0)
+        .center_y()
+        .fill(t.card.alpha(0.90))
+        .border(1.0, t.card_border)
+        .box_shadow(Shadow {
+            blur: 6.0,
+            y: 2.0,
+            color: Color::BLACK.alpha(0.35),
+            ..Shadow::default()
+        })
+        .a11y_hidden()
+        .child(icon(s, UiIcon::Reset, 13.0))
+        .child(
+            text(label)
+                .font(TextStyle::new(11.0, 500.0))
+                .color(t.text)
+                .nowrap(),
+        );
+    Some(
+        el().pin(Some(12.0), None, None, Some(4.0))
             .min_w(44.0)
             .min_h(44.0)
             .py(8.0)
@@ -2134,24 +2144,46 @@ pub(crate) fn photo_stage(
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.96)
-            .into_button(
-                crate::stage::keys::RESET_ZOOM,
-                "Reset zoom",
-                ButtonFeel::Plain,
-            )
+            .into_button(keys::RESET_ZOOM, "Reset zoom", ButtonFeel::Plain)
             .el()
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.animate_reset_zoom(tx);
             })
-            .child(pill);
-        preview = preview.child(reset_btn);
-    }
+            .child(pill),
+    )
+}
+
+pub(crate) fn photo_stage(
+    s: &State,
+    k: &Kit,
+    lay: &StageLayout,
+    canvas: impl FnOnce(bool) -> Option<(El, El)>,
+) -> El {
+    let drawn = s
+        .picture_on_stage()
+        .map(|picture| match lay.baked.is_zoomed() {
+            true => zoomed_photo(s, picture, lay),
+            false => photo_at_fit(s, picture, lay),
+        });
+    let shows_the_original = drawn.as_ref().is_some_and(|drawn| drawn.shows_the_original);
+    let preview = match drawn {
+        Some(drawn) => photo_with_its_gestures(s, drawn, lay, canvas),
+        None => stage_without_a_photo(s, k, lay),
+    };
+    let preview = crate::chrome::measures_toast_area(
+        crate::frame_metrics::measures(preview, Part::Stage, None),
+        crate::chrome::ToastAreaPart::Stage,
+    )
+    .children(original_badge(s, k, shows_the_original))
+    .children(photo_adjust::overlay(s))
+    .children(render_indicator(s, k))
+    .children(reset_zoom_button(s, &lay.baked));
     col()
-        .key(crate::stage::keys::PREVIEW_STAGE)
+        .key(keys::PREVIEW_STAGE)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .frame_motion(stage_motion)
+        .frame_motion(Anim::INSTANT)
         .child(preview)
 }
 
