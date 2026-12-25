@@ -1016,3 +1016,29 @@ fn a_range_mask_after_a_tool_that_reads_the_coverage_follows_edits_of_the_mask_a
     );
     a_range_mask_follows_the_mask_around_it(&mask, Some(&shows_the_coverage));
 }
+
+#[test]
+fn a_geometry_step_whose_tool_changed_is_not_shared_by_two_outputs() {
+    let shorten = frame_shortening_geometry();
+    let mut mirror = shorten.clone();
+    mirror.tool.id = ToolId::new("test.mirror");
+    (mirror.callbacks).set_inverse(Arc::new(|_, _, _| {
+        Ok(Arc::new(|_, at| {
+            Ok(at.iter().map(|p| Pt::new(1.0 - p.x, p.y)).collect())
+        }))
+    }));
+    let mut edited = Edited::with_tools(&[shorten.clone(), mirror.clone()]);
+    let id = edited.rec.alloc_id();
+    let [from, to] = [&shorten, &mirror].map(|def| {
+        let mut rec = edited.rec.clone();
+        rec.edit(edited.eng.registry(), |rec| {
+            rec.push(
+                Place::Stack,
+                StackEntry::Tool(Instance::for_test(id, def.id.clone())),
+            )
+        });
+        rec
+    });
+    let map = (edited.eng.output_map(Caller::Plan, &from, &to).unwrap()).expect("both map");
+    assert!(!map.is_identity());
+}

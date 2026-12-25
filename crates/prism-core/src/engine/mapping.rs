@@ -169,7 +169,7 @@ impl Engine {
             .iter()
             .zip(&to_chain)
             .take_while(|((a, ac), (b, bc))| {
-                a.id() == b.id() && a.params() == b.params() && ac.frame == bc.frame
+                from.instance_key(a) == to.instance_key(b) && ac.frame == bc.frame
             })
             .count();
         let steps_above_shared_prefix = |res: &Resolved, chain: Vec<(&Instance, Ctx)>| {
