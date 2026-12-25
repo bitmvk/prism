@@ -4844,6 +4844,40 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
     assert_eq!(desk_shown(&rt).len(), 2);
 }
 
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_says_so_and_a_locked_subfolder_keeps_the_rest_of_it() {
+    let root = temp_dir("desk-locked-folder").join("Trip");
+    let locked = root.join("Locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(root.join("a.png"), png(160, 100, 40)).unwrap();
+    std::fs::write(locked.join("b.png"), png(100, 160, 90)).unwrap();
+    let mut rt = desk_on(phone());
+    let link = |rt: &mut Rt| {
+        let folder = root.clone();
+        rt.update(move |s, _| crate::library_ui::desk::scan::link_folder(s, folder));
+        settle(rt, "folder read", |s| {
+            idle(s) && !s.lib.desk.in_flight() && !s.lib.library.holds_any()
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    set_mode(&locked, 0o000);
+    link(&mut rt);
+    assert_eq!(desk_shown(&rt), ["a.png"]);
+
+    set_mode(&root, 0o000);
+    link(&mut rt);
+    let said = toast_text(&rt.state).to_string();
+    set_mode(&root, 0o755);
+    set_mode(&locked, 0o755);
+    let could_not = format!("Can't read {}: ", root.display());
+    assert!(said.starts_with(&could_not), "{said}");
+}
+
 #[test]
 fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() {
     let media = phone();

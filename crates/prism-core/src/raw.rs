@@ -14,7 +14,9 @@ use crate::io::{
 use crate::jpeg::{START_OF_IMAGE_AND_NEXT_MARKER, colour_frame_size, length_to_end_of_image};
 use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::parallel::fill_rows_in_parallel;
-pub use container::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
+pub use container::{
+    HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, RAW_EXTENSIONS, has_raw_signature, is_raw_name,
+};
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;

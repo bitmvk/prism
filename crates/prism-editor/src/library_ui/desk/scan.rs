@@ -1,43 +1,26 @@
 use super::*;
 
-pub(super) const SCAN_DEPTH: usize = 6;
-pub(super) fn scan(dir: &Path, depth: usize, out: &mut Vec<(String, String)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let Ok(ty) = e.file_type() else { continue };
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let path = e.path();
-        if ty.is_dir() {
-            if depth < SCAN_DEPTH {
-                scan(&path, depth + 1, out);
-            }
-        } else if ty.is_file() && is_image(&name) {
-            out.push((path.to_string_lossy().into_owned(), name));
-        }
-    }
+const LINKED_FOLDERS_DEEP: usize = 6;
+
+fn photos_in(folder: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let mut photos: Vec<(String, String)> = media::pictures_under(folder, LINKED_FOLDERS_DEEP)?
+        .iter()
+        .filter_map(|path| uri_and_name(path))
+        .filter(|(_, name)| !name.starts_with('.'))
+        .collect();
+    photos.sort();
+    Ok(photos)
 }
 
-pub(super) fn is_image(name: &str) -> bool {
-    media::MediaKind::of("", name) != media::MediaKind::Other
-        || ["tif", "tiff", "webp", "bmp"]
-            .iter()
-            .any(|x| name.to_ascii_lowercase().ends_with(&format!(".{x}")))
+fn uri_and_name(path: &Path) -> Option<(String, String)> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some((path.to_string_lossy().into_owned(), name))
 }
 
 pub(super) fn scan_folder(s: &mut State, folder: String) {
     s.lib.desk.scans.push_back(
         folder.clone(),
-        Box::new(move || {
-            let mut out = Vec::new();
-            scan(Path::new(&folder), 0, &mut out);
-            out.sort();
-            Ok(out)
-        }),
+        Box::new(move || photos_in(Path::new(&folder)).map_err(|e| e.to_string())),
     );
 }
 
@@ -88,13 +71,7 @@ pub(crate) fn open_files(_: &mut State, tx: &mut Tx) {
         title: "Open files".into(),
         ..Default::default()
     }
-    .filter(
-        "Photos",
-        &[
-            "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "nef", "cr2", "cr3",
-            "arw", "dng", "raf", "orf", "rw2", "pef", "srw",
-        ],
-    );
+    .filter("Photos", &media::picture_extensions());
     tx.open_files(options, |s: &mut State, res, _: &mut Tx| match res {
         Ok(Some(paths)) => opened_files(s, &paths),
         Ok(None) => {}
@@ -103,13 +80,7 @@ pub(crate) fn open_files(_: &mut State, tx: &mut Tx) {
 }
 
 pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
-    let found: Vec<(String, String)> = paths
-        .iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            Some((p.to_string_lossy().into_owned(), name))
-        })
-        .collect();
+    let found: Vec<(String, String)> = paths.iter().filter_map(|path| uri_and_name(path)).collect();
     s.lib
         .restore(|lib| lib.restore_uris(found.iter().map(|(uri, _)| uri.as_str())));
     if let [(uri, _)] = &found[..] {
@@ -135,8 +106,10 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
 pub(crate) fn scene(s: &mut State, folder: &str) {
     s.app_data = crate::app_data::AppData::load(None, &s.wake);
     s.lib = LibraryUi::new(None, s.lib.media.clone(), &s.wake);
-    let mut found = Vec::new();
-    scan(Path::new(folder), 0, &mut found);
+    let found = photos_in(Path::new(folder)).unwrap_or_else(|e| {
+        eprintln!("prism: can't read {folder}: {e}");
+        Vec::new()
+    });
     let ids = s.lib.add_photos(&found, OncePlaced::Nothing);
     let library = &s.lib.library;
     let read: Vec<(PhotoId, Option<f32>)> = ids
