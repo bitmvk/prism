@@ -36,10 +36,6 @@ pub enum PackageError {
     Invalid(String),
     #[error("tool.toml: {age}: the package's format is {}, this app reads format {PACKAGE_FORMAT}", say_format(.found))]
     OtherFormat { found: Option<i64>, age: PackageAge },
-    #[error(
-        "tool.toml: `{PACKAGE_FORMAT_KEY}` must be an integer such as {PACKAGE_FORMAT}, not {found}"
-    )]
-    FormatNotAnInteger { found: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,41 +61,26 @@ fn say_format(found: &Option<i64>) -> String {
     )
 }
 
-fn refuse_other_package_formats(manifest: &str) -> Result<(), PackageError> {
-    let table: toml::Table = toml::from_str(manifest)?;
-    let stated = table.get(PACKAGE_FORMAT_KEY);
-    if let Some(value) = stated.filter(|v| !v.is_integer()) {
-        return Err(PackageError::FormatNotAnInteger {
-            found: value.to_string(),
-        });
+fn parsed_manifest(manifest: &str) -> Result<Manifest, PackageError> {
+    #[derive(Deserialize)]
+    struct StatedFormat {
+        package: Option<i64>,
     }
-    let found = stated.and_then(toml::Value::as_integer);
+    let read = toml::from_str::<Manifest>(manifest);
+    let found = match &read {
+        Ok(m) => Some(m.package),
+        Err(_) => toml::from_str::<StatedFormat>(manifest)?.package,
+    };
     match age_of_package_format(found) {
         Some(age) => Err(PackageError::OtherFormat { found, age }),
-        None => Ok(()),
-    }
-}
-
-fn parsed_manifest(manifest: &str) -> Result<Manifest, PackageError> {
-    match toml::from_str::<Manifest>(manifest) {
-        Ok(m) => match age_of_package_format(Some(i64::from(m.package))) {
-            Some(age) => Err(PackageError::OtherFormat {
-                found: Some(i64::from(m.package)),
-                age,
-            }),
-            None => Ok(m),
-        },
-        Err(unreadable) => {
-            refuse_other_package_formats(manifest)?;
-            Err(unreadable.into())
-        }
+        None => Ok(read?),
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    package: u32,
+    package: i64,
     id: String,
     version: u32,
     name: String,
@@ -1087,7 +1068,7 @@ writes = { name = "out", format = "rgba32f" }
                 .unwrap_err()
                 .to_string();
             assert!(
-                said.contains("must be an integer") && said.contains(&not_an_integer),
+                said.contains("invalid type") && said.contains(&not_an_integer),
                 "{said}"
             );
         }
