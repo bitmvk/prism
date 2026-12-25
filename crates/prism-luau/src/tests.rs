@@ -2239,6 +2239,14 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
             red:set_row(y, b)
           end
           local m = prism.min_filter(red, 1)
+          local h = prism.max_filter(red, 1)
+          assert(h:get(1, 0) == 0.5 and h:get(0, 0) == 0.25 and h:channels() == 1)
+          for name, filter in { min_filter = prism.min_filter, max_filter = prism.max_filter } do
+            local ok, e = pcall(filter, red, -1)
+            assert(not ok and tostring(e):find("radius"), e)
+            ok, e = pcall(filter, 1, 1)
+            assert(not ok and tostring(e):find("prism." .. name, 1, true), e)
+          end
           if p.forever then
             while true do end
           end

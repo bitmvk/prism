@@ -355,7 +355,15 @@ pub(crate) fn register(lua: &Lua, prism: &Table) -> mlua::Result<()> {
     prism.raw_set("blur", lua.create_function(blur)?)?;
     prism.raw_set("resize", lua.create_function(resize)?)?;
     prism.raw_set("histogram", lua.create_function(histogram)?)?;
-    prism.raw_set("min_filter", lua.create_function(min_filter)?)?;
+    for (name, extreme) in [
+        (MIN_FILTER, Extreme::Lowest),
+        (MAX_FILTER, Extreme::Highest),
+    ] {
+        let filter = lua.create_function(move |lua, (src, radius): (Value, f64)| {
+            extreme_filter(lua, name, extreme, &src, radius)
+        })?;
+        prism.raw_set(name, filter)?;
+    }
     let ml = lua.create_table()?;
     ml.raw_set("models", lua.create_function(ml_models)?)?;
     ml.raw_set("run", lua.create_function(ml_run)?)?;
@@ -455,13 +463,24 @@ fn histogram(lua: &Lua, (src, channel, bins): (Value, Value, Option<f64>)) -> ml
     lua.create_sequence_from(counts.into_iter().map(|n| n as f64))
 }
 
-fn min_filter(lua: &Lua, (src, radius): (Value, f64)) -> mlua::Result<Value> {
-    pixels(lua, "prism.min_filter")?;
-    let src = image_arg(&src, "prism.min_filter", 1)?;
+const MIN_FILTER: &str = "min_filter";
+const MAX_FILTER: &str = "max_filter";
+
+fn extreme_filter(
+    lua: &Lua,
+    name: &str,
+    extreme: Extreme,
+    src: &Value,
+    radius: f64,
+) -> mlua::Result<Value> {
+    let name = format!("prism.{name}");
+    pixels(lua, &name)?;
+    let src = image_arg(src, &name, 1)?;
     let r = count(radius, 0, MAX_SIDE, "radius")? as usize;
     let img = Image::make(lua, src.size, src.channels, src.format, || {
         let mut out = src.data.clone();
-        min_filter_both_axes(&mut out, src.size, src.channels, r);
+        let filter = WindowFilter::Extreme { extreme, radius: r };
+        filter_rows_then_columns(&mut out, src.size, src.channels, filter);
         out
     })?;
     lua.create_userdata(img).map(Value::UserData)
@@ -656,10 +675,6 @@ fn gaussian(data: &mut [f32], size: Size, ch: usize, sigma: f64) {
     }
 }
 
-fn min_filter_both_axes(data: &mut [f32], size: Size, ch: usize, radius: usize) {
-    filter_rows_then_columns(data, size, ch, WindowFilter::Lowest { radius });
-}
-
 const BOX_BLUR_PASSES: usize = 3;
 
 fn box_radii(sigma: f64) -> [usize; BOX_BLUR_PASSES] {
@@ -705,18 +720,24 @@ fn each_band_on_its_own_thread_unless_there_is_one<T: Send>(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Extreme {
+    Lowest,
+    Highest,
+}
+
 #[derive(Clone, Copy)]
 enum WindowFilter {
     Mean { radius: usize },
-    Lowest { radius: usize },
+    Extreme { extreme: Extreme, radius: usize },
 }
 
 #[derive(Default)]
 struct WindowScratch {
     with_the_ends_repeated: Vec<f32>,
     sums: Vec<f64>,
-    lowest_to_block_end: Vec<f32>,
-    lowest_from_block_start: Vec<f32>,
+    extreme_to_block_end: Vec<f32>,
+    extreme_from_block_start: Vec<f32>,
 }
 
 impl WindowFilter {
@@ -740,9 +761,14 @@ impl WindowFilter {
             WindowFilter::Mean { radius } => {
                 mean_of_each_window(samples, lanes, radius, scratch, filtered)
             }
-            WindowFilter::Lowest { radius } => {
-                lowest_of_each_window(samples, lanes, radius, scratch, filtered)
-            }
+            WindowFilter::Extreme {
+                extreme: Extreme::Lowest,
+                radius,
+            } => extreme_of_each_window::<Lowest>(samples, lanes, radius, scratch, filtered),
+            WindowFilter::Extreme {
+                extreme: Extreme::Highest,
+                radius,
+            } => extreme_of_each_window::<Highest>(samples, lanes, radius, scratch, filtered),
         }
     }
 }
@@ -783,50 +809,77 @@ fn mean_of_each_window(
     }
 }
 
-fn lower(a: f32, b: f32) -> f32 {
-    if b < a { b } else { a }
+trait KeepsOneOfTwo {
+    const YIELDS_TO_ANY_VALUE: f32;
+    fn of(a: f32, b: f32) -> f32;
 }
 
-fn lowest_of_each_window(
+struct Lowest;
+
+impl KeepsOneOfTwo for Lowest {
+    const YIELDS_TO_ANY_VALUE: f32 = f32::INFINITY;
+
+    fn of(a: f32, b: f32) -> f32 {
+        if b < a { b } else { a }
+    }
+}
+
+struct Highest;
+
+impl KeepsOneOfTwo for Highest {
+    const YIELDS_TO_ANY_VALUE: f32 = f32::NEG_INFINITY;
+
+    fn of(a: f32, b: f32) -> f32 {
+        if b > a { b } else { a }
+    }
+}
+
+fn extreme_of_each_window<E: KeepsOneOfTwo>(
     samples: &[f32],
     lanes: usize,
     radius: usize,
     scratch: &mut WindowScratch,
-    lowest: &mut [f32],
+    extremes: &mut [f32],
 ) {
     use std::cell::Cell;
-    let nan_as_infinity = |v: &f32| if v.is_nan() { f32::INFINITY } else { *v };
+    let nan_yielding = |v: &f32| {
+        if v.is_nan() {
+            E::YIELDS_TO_ANY_VALUE
+        } else {
+            *v
+        }
+    };
     let sample_count = samples.len() / lanes;
     let radius_within_the_line = radius.min(sample_count.saturating_sub(1));
     let outside_the_line = radius_within_the_line * lanes;
     let block = (2 * radius_within_the_line + 1) * lanes;
 
-    let padded = &mut scratch.lowest_from_block_start;
+    let padded = &mut scratch.extreme_from_block_start;
     padded.clear();
-    padded.resize(outside_the_line, f32::INFINITY);
-    padded.extend(samples.iter().map(nan_as_infinity));
-    padded.resize(padded.len() + outside_the_line, f32::INFINITY);
-    scratch.lowest_to_block_end.clone_from(padded);
+    padded.resize(outside_the_line, E::YIELDS_TO_ANY_VALUE);
+    padded.extend(samples.iter().map(nan_yielding));
+    padded.resize(padded.len() + outside_the_line, E::YIELDS_TO_ANY_VALUE);
+    scratch.extreme_to_block_end.clone_from(padded);
 
-    for block in scratch.lowest_to_block_end.chunks_mut(block) {
+    for block in scratch.extreme_to_block_end.chunks_mut(block) {
         let values = Cell::from_mut(block).as_slice_of_cells();
         for (earlier, later) in values.iter().zip(&values[lanes.min(values.len())..]).rev() {
-            earlier.set(lower(earlier.get(), later.get()));
+            earlier.set(E::of(earlier.get(), later.get()));
         }
     }
-    for block in scratch.lowest_from_block_start.chunks_mut(block) {
+    for block in scratch.extreme_from_block_start.chunks_mut(block) {
         let values = Cell::from_mut(block).as_slice_of_cells();
         for (earlier, later) in values.iter().zip(&values[lanes.min(values.len())..]) {
-            later.set(lower(later.get(), earlier.get()));
+            later.set(E::of(later.get(), earlier.get()));
         }
     }
-    let to_block_end_from_window_start = scratch.lowest_to_block_end.iter();
-    let from_block_start_to_window_end = scratch.lowest_from_block_start[block - lanes..].iter();
-    for ((lowest, a), b) in (lowest.iter_mut())
+    let to_block_end_from_window_start = scratch.extreme_to_block_end.iter();
+    let from_block_start_to_window_end = scratch.extreme_from_block_start[block - lanes..].iter();
+    for ((extreme, a), b) in (extremes.iter_mut())
         .zip(to_block_end_from_window_start)
         .zip(from_block_start_to_window_end)
     {
-        *lowest = lower(*a, *b);
+        *extreme = E::of(*a, *b);
     }
 }
 
@@ -987,7 +1040,12 @@ mod tests {
     }
 
     #[test]
-    fn the_min_filter_matches_a_naive_minimum_in_every_band_of_rows_and_columns() {
+    fn a_min_or_max_filter_matches_a_naive_one_in_every_band_of_rows_and_columns() {
+        type Beats = fn(f32, f32) -> bool;
+        let filters: [(Extreme, f32, Beats); 2] = [
+            (Extreme::Lowest, f32::INFINITY, |v, m| v < m),
+            (Extreme::Highest, f32::NEG_INFINITY, |v, m| v > m),
+        ];
         let mut seed = 7u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -1012,26 +1070,33 @@ mod tests {
                     _ => (next() % 100) as f32 / 10.0 - 2.0,
                 })
                 .collect();
-            let mut fast = data.clone();
-            min_filter_both_axes(&mut fast, Size::new(w as u32, h as u32), ch, r);
             let at = |x: usize, y: usize, c: usize| data[(y * w + x) * ch + c];
-            for y in 0..h {
-                for x in 0..w {
-                    for c in 0..ch {
-                        let mut m = f32::INFINITY;
-                        for yy in y.saturating_sub(r)..(y + r + 1).min(h) {
-                            for xx in x.saturating_sub(r)..(x + r + 1).min(w) {
-                                let v = at(xx, yy, c);
-                                if v < m {
-                                    m = v;
+            for (extreme, over_no_values, beats) in filters {
+                let mut fast = data.clone();
+                filter_rows_then_columns(
+                    &mut fast,
+                    Size::new(w as u32, h as u32),
+                    ch,
+                    WindowFilter::Extreme { extreme, radius: r },
+                );
+                for y in 0..h {
+                    for x in 0..w {
+                        for c in 0..ch {
+                            let mut m = over_no_values;
+                            for yy in y.saturating_sub(r)..(y + r + 1).min(h) {
+                                for xx in x.saturating_sub(r)..(x + r + 1).min(w) {
+                                    let v = at(xx, yy, c);
+                                    if beats(v, m) {
+                                        m = v;
+                                    }
                                 }
                             }
+                            assert_eq!(
+                                fast[(y * w + x) * ch + c],
+                                m,
+                                "{extreme:?} {w}×{h}×{ch} r {r} at {x}, {y}, {c}"
+                            );
                         }
-                        assert_eq!(
-                            fast[(y * w + x) * ch + c],
-                            m,
-                            "{w}×{h}×{ch} r {r} at {x}, {y}, {c}"
-                        );
                     }
                 }
             }
