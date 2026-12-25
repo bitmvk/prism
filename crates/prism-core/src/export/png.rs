@@ -114,7 +114,7 @@ impl Rows<'_> {
         let mut bands: Vec<deflate::Band> = (0..self.height.div_ceil(rows_per_band))
             .map(|_| deflate::Band::new())
             .collect();
-        crate::util::for_each_row_in_parallel(
+        crate::parallel::for_each_row_in_parallel(
             bands.iter_mut().collect(),
             rows_per_band * self.samples_per_row,
             |nth, slot| {

@@ -12,7 +12,7 @@ use crate::io::{
     Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
 };
 use crate::noise::{MeasuredPixels, NoiseModel};
-use crate::util::fill_rows_in_parallel;
+use crate::parallel::fill_rows_in_parallel;
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;

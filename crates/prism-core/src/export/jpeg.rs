@@ -68,7 +68,7 @@ pub(super) fn encode(
     let image = Pixels { rgb, width, height };
     let mut mcu_rows = vec![BitRun::default(); height.div_ceil(BLOCK_SIDE)];
     let samples_per_mcu_row = width * BLOCK_SIDE * RGB_CHANNELS;
-    crate::util::for_each_row_in_parallel(
+    crate::parallel::for_each_row_in_parallel(
         mcu_rows.iter_mut().collect(),
         samples_per_mcu_row,
         |row, run| *run = image.entropy_coded_mcu_row(row, &tables),

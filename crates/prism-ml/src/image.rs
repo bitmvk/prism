@@ -1,7 +1,7 @@
 use crate::manifest::{Aspect, InputSpec, Layout};
-use crate::parallel::{for_each_row_band, for_each_row_band_of_planes};
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::geom::Size;
+use prism_core::parallel::{for_each_row_band, for_each_row_in_parallel};
 use prism_core::tool::CpuImage;
 
 pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
@@ -63,12 +63,10 @@ fn normalized_tensor(
         Layout::Nchw => {
             let (r, gb) = out.split_at_mut(n);
             let (g, b) = gb.split_at_mut(n);
-            let planes = [r, g, b];
-            for_each_row_band_of_planes(planes, w, |first_row, [r, g, b]| {
-                let start = first_row * w;
-                for (i, ((r, g), b)) in r.iter_mut().zip(g.iter_mut()).zip(b.iter_mut()).enumerate()
-                {
-                    [*r, *g, *b] = normalized(srgb_at(start + i));
+            let rows = (r.chunks_mut(w).zip(g.chunks_mut(w)).zip(b.chunks_mut(w))).collect();
+            for_each_row_in_parallel(rows, 3 * w, |y, ((r, g), b)| {
+                for (i, ((r, g), b)) in r.iter_mut().zip(g).zip(b).enumerate() {
+                    [*r, *g, *b] = normalized(srgb_at(y * w + i));
                 }
             });
         }

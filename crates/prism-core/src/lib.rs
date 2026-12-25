@@ -24,6 +24,7 @@ mod noise;
 mod oklab;
 mod orientation;
 pub mod package;
+pub mod parallel;
 mod perceptual_ramp;
 mod plan;
 pub mod poison;

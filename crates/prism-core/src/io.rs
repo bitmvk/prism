@@ -5,8 +5,9 @@ use crate::color::{
 use crate::edit::{EditRecord, SavedRecord, SourceId};
 use crate::geom::{Mat3, Size};
 use crate::noise::NoiseModel;
+use crate::parallel::fill_rows_in_parallel;
 use crate::raw::Original;
-use crate::util::{fill_rows_in_parallel, hash_bytes};
+use crate::util::hash_bytes;
 pub use crate::warp::LensWarp;
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};

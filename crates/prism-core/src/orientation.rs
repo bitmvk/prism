@@ -91,7 +91,7 @@ fn swap_buffer_axes<P, const CHANNELS: usize>(
         let walk = SourceWalk::over(swap, width, height);
         let (pixels, _) = turned.as_chunks_mut::<CHANNELS>();
         let pixels_per_band = TILE_SIDE_PX * turned_width;
-        crate::util::for_each_row_in_parallel(
+        crate::parallel::for_each_row_in_parallel(
             pixels.chunks_mut(pixels_per_band).collect(),
             pixels_per_band * CHANNELS,
             |band, rows| {

@@ -4,7 +4,6 @@ mod http;
 mod image;
 pub mod litert;
 mod manifest;
-mod parallel;
 #[cfg(not(target_os = "android"))]
 mod runtime;
 mod store;

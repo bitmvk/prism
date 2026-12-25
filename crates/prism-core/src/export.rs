@@ -967,7 +967,7 @@ fn av1_frame<P: rav1e::Pixel>(
         .take(h)
         .map(|((y, cb), cr)| [&mut y[..w], &mut cb[..w], &mut cr[..w]])
         .collect();
-    crate::util::for_each_row_in_parallel(rows, w, |y, [luma, cb, cr]| {
+    crate::parallel::for_each_row_in_parallel(rows, w, |y, [luma, cb, cr]| {
         for x in 0..w {
             let [ly, lcb, lcr] = px(y * w + x);
             (luma[x], cb[x], cr[x]) = (ly, lcb, lcr);

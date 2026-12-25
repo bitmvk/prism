@@ -1,5 +1,6 @@
 use crate::media::Media;
 use prism_core::edit::EditRecord;
+use prism_core::parallel::for_each_row_in_parallel;
 use prism_core::{
     DynamicRange, Engine, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace,
     SharpenAmount, SharpenMedium, Sharpening,
@@ -465,60 +466,47 @@ pub fn i420(img: &ExportImage) -> Vec<u8> {
     let (cw, ch) = (w / 2, h / 2);
     let mut out = vec![0u8; w * h + 2 * cw * ch];
     let (luma, chroma) = out.split_at_mut(w * h);
-    let (mut cb, mut cr) = chroma.split_at_mut(cw * ch);
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let row_pairs_per_band = h.div_ceil(2).div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        let luma_bands = luma.chunks_mut((2 * row_pairs_per_band * w).max(1));
-        for (band, luma) in luma_bands.enumerate() {
-            let chroma_len = cb.len().min(row_pairs_per_band * cw);
-            let (cb_band, cb_rest) = std::mem::take(&mut cb).split_at_mut(chroma_len);
-            let (cr_band, cr_rest) = std::mem::take(&mut cr).split_at_mut(chroma_len);
-            (cb, cr) = (cb_rest, cr_rest);
-            let first_row = band * 2 * row_pairs_per_band;
-            let rgb = &rgb;
-            scope.spawn(move || i420_row_pairs(rgb, w, first_row, luma, cb_band, cr_band));
-        }
+    let (cb, cr) = chroma.split_at_mut(cw * ch);
+    let mut cb_rows = cb.chunks_mut(cw.max(1));
+    let mut cr_rows = cr.chunks_mut(cw.max(1));
+    let row_pairs = (luma.chunks_mut((2 * w).max(1)))
+        .map(|luma| {
+            let [cb, cr] = [&mut cb_rows, &mut cr_rows].map(|c| c.next().unwrap_or_default());
+            (luma, cb, cr)
+        })
+        .collect();
+    for_each_row_in_parallel(row_pairs, 3 * w, |pair, (luma, cb, cr)| {
+        i420_row_pair(&rgb, w, 2 * pair, luma, cb, cr);
     });
     out
 }
 
-fn i420_row_pairs(
-    rgb: &[u8],
-    w: usize,
-    first_row: usize,
-    luma: &mut [u8],
-    cb: &mut [u8],
-    cr: &mut [u8],
-) {
+fn i420_row_pair(rgb: &[u8], w: usize, top: usize, luma: &mut [u8], cb: &mut [u8], cr: &mut [u8]) {
     let px = |x: usize, y: usize| {
         let i = (y * w + x) * 3;
         [rgb[i], rgb[i + 1], rgb[i + 2]].map(|v| v as f32)
     };
     let code = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-    let cw = w / 2;
-    for (pair, rows) in luma.chunks_mut(2 * w).enumerate() {
-        let top = first_row + 2 * pair;
-        for (dy, row) in rows.chunks_mut(w).enumerate() {
-            for (x, out) in row.iter_mut().enumerate() {
-                let [r, g, b] = px(x, top + dy);
-                *out = code(bt709_luma(r, g, b));
-            }
+    for (dy, row) in luma.chunks_mut(w).enumerate() {
+        for (x, out) in row.iter_mut().enumerate() {
+            let [r, g, b] = px(x, top + dy);
+            *out = code(bt709_luma(r, g, b));
         }
-        if rows.len() < 2 * w {
-            continue;
+    }
+    let the_last_row_of_an_odd_height = luma.len() < 2 * w;
+    if the_last_row_of_an_odd_height {
+        return;
+    }
+    for (x, (cb, cr)) in cb.iter_mut().zip(cr).enumerate() {
+        let mut s = [0f32; 3];
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let p = px(2 * x + dx, top + dy);
+            (0..3).for_each(|c| s[c] += p[c] / 4.0);
         }
-        for x in 0..cw {
-            let mut s = [0f32; 3];
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let p = px(2 * x + dx, top + dy);
-                (0..3).for_each(|c| s[c] += p[c] / 4.0);
-            }
-            let [r, g, b] = s;
-            let l = bt709_luma(r, g, b);
-            cb[pair * cw + x] = code((b - l) / BT709_CB_DIVISOR + FULL_RANGE_CHROMA_ZERO);
-            cr[pair * cw + x] = code((r - l) / BT709_CR_DIVISOR + FULL_RANGE_CHROMA_ZERO);
-        }
+        let [r, g, b] = s;
+        let l = bt709_luma(r, g, b);
+        *cb = code((b - l) / BT709_CB_DIVISOR + FULL_RANGE_CHROMA_ZERO);
+        *cr = code((r - l) / BT709_CR_DIVISOR + FULL_RANGE_CHROMA_ZERO);
     }
 }
 
