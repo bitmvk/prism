@@ -42,6 +42,7 @@ pub(crate) enum Seen {
     LibraryShownComputed,
     DeskReadingCounted,
     DeskCountsComputed,
+    TagsOnTheTargetsCounted,
     PhoneBandsLaidOut,
     DeskRowsLaidOut,
     LibraryMediaUseComputed,

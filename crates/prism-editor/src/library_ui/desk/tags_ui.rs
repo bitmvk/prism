@@ -1,5 +1,5 @@
 use super::screen::{FONT, FONT_STRONG, SIDE_PAD, SMALL, section, side_row};
-use super::tagging::{self, PickerRow, TagFilter, TagSpread, keys};
+use super::tagging::{self, PickerRow, TagFilter, TagSpread, TagsOn, keys};
 use super::*;
 use crate::DialogTone;
 use crate::UiIcon;
@@ -83,19 +83,19 @@ fn tag_menu(tag: TagId, at: rune::PointerPress, tx: &mut Tx) {
 
 pub(super) fn info_section(s: &State) -> El {
     let t = tok::theme(true);
-    let photos = tagging::targets(s);
-    let heading = match photos.len() {
+    let on = tagging::tags_on_the_targets(s);
+    let heading = match on.photos {
         0 | 1 => "TAGS".to_string(),
         n => format!("TAGS ON {n} PHOTOS"),
     };
-    let lib = &s.lib.library;
-    let chips = (lib.tags().by_name().into_iter()).filter_map(|tag| {
-        match TagSpread::over(lib, &photos, tag.id) {
+    let by_name = s.lib.library.tags().by_name();
+    let chips = by_name
+        .into_iter()
+        .filter_map(|tag| match on.spread(tag.id) {
             TagSpread::Absent => None,
-            TagSpread::Partial(n) => Some(info_chip(s, tag, Some((n, photos.len())))),
+            TagSpread::Partial(n) => Some(info_chip(s, tag, Some((n, on.photos)))),
             TagSpread::Complete => Some(info_chip(s, tag, None)),
-        }
-    });
+        });
     let add = row()
         .h(24.0)
         .px(8.0)
@@ -195,6 +195,7 @@ pub(super) fn picker(s: &State) -> Option<El> {
     let typed = &s.lib.desk.tag_picker_text;
     let rows = picker.rows(&typed.text, &s.lib.library);
     let highlighted = picker.highlighted(&typed.text, rows.len());
+    let on = TagsOn::the(&picker.photos, &s.lib.library);
     let field = text_input(typed, FONT)
         .key(keys::TAG_PICKER_FIELD)
         .single_line()
@@ -238,7 +239,7 @@ pub(super) fn picker(s: &State) -> Option<El> {
         .children(
             rows.into_iter()
                 .enumerate()
-                .map(|(at, row)| picker_row(s, &picker.photos, at, row, highlighted == Some(at))),
+                .map(|(at, row)| picker_row(s, &on, at, row, highlighted == Some(at))),
         )
         .child(text(hint).font(SMALL).color(t.text_secondary));
     Some(
@@ -255,17 +256,21 @@ pub(super) fn picker(s: &State) -> Option<El> {
     )
 }
 
-fn picker_row(s: &State, photos: &[PhotoId], at: usize, choice: PickerRow, on: bool) -> El {
+fn picker_row(s: &State, on: &TagsOn, at: usize, choice: PickerRow, highlighted: bool) -> El {
     let t = tok::theme(true);
     let lib = &s.lib.library;
     let (label, mark, trailing) = match &choice {
         PickerRow::Create(name) => (format!("Create “{name}”"), Some(UiIcon::Add), None),
         PickerRow::Existing(tag) => {
             let name = (lib.tags().get(*tag)).map_or_else(String::new, |t| t.name.to_string());
-            match TagSpread::over(lib, photos, *tag) {
+            match on.spread(*tag) {
                 TagSpread::Absent => (name, None, None),
-                TagSpread::Partial(n) => (name, None, Some(format!("{n} of {}", photos.len()))),
-                TagSpread::Complete => (name, Some(UiIcon::Check), on.then(|| "Remove".into())),
+                TagSpread::Partial(n) => (name, None, Some(format!("{n} of {}", on.photos))),
+                TagSpread::Complete => (
+                    name,
+                    Some(UiIcon::Check),
+                    highlighted.then(|| "Remove".into()),
+                ),
             }
         }
     };
@@ -276,12 +281,12 @@ fn picker_row(s: &State, photos: &[PhotoId], at: usize, choice: PickerRow, on: b
         .gap(8.0)
         .center_y()
         .radius(5.0)
-        .fill(match on {
+        .fill(match highlighted {
             true => crate::desktop::selected_fill(),
             false => Color::TRANSPARENT,
         })
         .into_button(keys::picker_row(at), label.clone(), ButtonFeel::Row)
-        .selected(on)
+        .selected(highlighted)
         .el()
         .child(
             el().size(14.0, 14.0)

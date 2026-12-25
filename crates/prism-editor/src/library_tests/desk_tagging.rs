@@ -46,6 +46,26 @@ fn tags_on(rt: &Rt, id: PhotoId) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn the_tags_on_the_selection_are_counted_once_per_change() {
+    use crate::test_seam::Seen::{TagsOnTheTargetsCounted, ViewBuilt};
+    let (mut rt, ids) = desk_with_photos(&["fake:a", "fake:c"]);
+    let counted = |rt: &mut Rt| {
+        rt.frame(0.0);
+        crate::test_seam::count(TagsOnTheTargetsCounted)
+    };
+    press_photo(&mut rt, ids[0]);
+    let (before, builds) = (counted(&mut rt), crate::test_seam::count(ViewBuilt));
+    for _ in 0..3 {
+        rt.update(|_, _| {});
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(crate::test_seam::count(ViewBuilt) > builds, "drawn again");
+    assert_eq!(counted(&mut rt), before);
+    tag_with_the_picker(&mut rt, ids[1], "Goa");
+    assert!(counted(&mut rt) > before);
+}
+
 fn tag_with_the_picker(rt: &mut Rt, id: PhotoId, name: &str) -> crate::library::TagId {
     press_photo(rt, id);
     type_in(rt, "t");

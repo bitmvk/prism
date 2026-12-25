@@ -7,7 +7,7 @@ use crate::desktop::selected_fill;
 use crate::frame_metrics::Measured;
 use crate::{ButtonFeel, IntoButton};
 use rune::{PopupItem, PopupMenu};
-use tagging::TagSpread;
+use tagging::{TagSpread, TagsOn};
 
 pub(super) const SIDEBAR_W: f32 = 236.0;
 pub(super) const INFO_W: f32 = 284.0;
@@ -712,14 +712,15 @@ fn tags_menu(s: &State, photos: &[PhotoId]) -> PopupMenu {
         .take(TAGS_IN_THE_MENU)
         .map(|t| t.id)
         .collect();
+    let on = TagsOn::the(photos, &s.lib.library);
     let mut menu = PopupMenu::new();
     for tag in tags.by_name() {
         if !last_used.contains(&tag.id) {
             continue;
         }
-        let spread = TagSpread::over(&s.lib.library, photos, tag.id);
+        let spread = on.spread(tag.id);
         let title = match spread {
-            TagSpread::Partial(n) => format!("{} ({n} of {})", tag.name, photos.len()),
+            TagSpread::Partial(n) => format!("{} ({n} of {})", tag.name, on.photos),
             TagSpread::Absent | TagSpread::Complete => tag.name.to_string(),
         };
         menu = menu.item(
@@ -1091,7 +1092,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         s.lib
             .thumbs
             .record_demand(&ThumbKey::Library(id), w * scale, TileSpot::AlwaysOnScreen);
-    let meta = meta_of(s, p);
+    let meta = p.meta.as_ref();
     let mut lines = col().w_full().gap(6.0);
     if let Some(m) = meta {
         if let Some(taken) = m.taken {

@@ -1,6 +1,6 @@
 use super::{Library, Photo, PhotoId};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) const MAX_TAG_NAME_CHARS: usize = 64;
@@ -162,28 +162,34 @@ impl Library {
             self.tags.was_used(tag);
         }
         let tagged: HashSet<PhotoId> = ids.iter().copied().collect();
-        self.retag(before, |p| {
-            if tagged.contains(&p.id) {
-                p.tags.extend(&known);
-            }
-        })
+        self.retag(
+            before,
+            |p| tagged.contains(&p.id) && !known.iter().all(|t| p.tags.contains(t)),
+            |tags| tags.extend(&known),
+        )
     }
 
     pub(crate) fn remove_tag(&mut self, ids: &[PhotoId], tag: TagId) -> TagsBefore {
         let untagged: HashSet<PhotoId> = ids.iter().copied().collect();
-        self.retag(self.tags.clone(), |p| {
-            if untagged.contains(&p.id) {
-                p.tags.remove(&tag);
-            }
-        })
+        self.retag(
+            self.tags.clone(),
+            |p| untagged.contains(&p.id) && p.tags.contains(&tag),
+            |tags| {
+                tags.remove(&tag);
+            },
+        )
     }
 
     pub(crate) fn delete_tag(&mut self, tag: TagId) -> TagsBefore {
         let before = self.tags.clone();
         self.tags.remove(tag);
-        self.retag(before, |p| {
-            p.tags.remove(&tag);
-        })
+        self.retag(
+            before,
+            |p| p.tags.contains(&tag),
+            |tags| {
+                tags.remove(&tag);
+            },
+        )
     }
 
     pub(crate) fn rename_tag_or_merge_into_its_namesake(
@@ -195,30 +201,35 @@ impl Library {
         match self.tags.named(name).map(|t| t.id).filter(|&t| t != tag) {
             Some(namesake) => {
                 self.tags.remove(tag);
-                self.retag(before, |p| {
-                    if p.tags.remove(&tag) {
-                        p.tags.insert(namesake);
-                    }
-                })
+                self.retag(
+                    before,
+                    |p| p.tags.contains(&tag),
+                    |tags| {
+                        tags.remove(&tag);
+                        tags.insert(namesake);
+                    },
+                )
             }
             None => {
                 let renamed = self.tags.last_used_first.iter_mut().find(|t| t.id == tag);
                 if let Some(t) = renamed {
                     t.name = name.clone();
                 }
-                self.retag(before, |_| {})
+                self.retag(before, |_| false, |_| {})
             }
         }
     }
 
     pub(crate) fn put_the_tags_back(&mut self, before: TagsBefore) {
         self.tags = before.tags;
+        let mut tags_of: HashMap<PhotoId, BTreeSet<TagId>> = before.photos.into_iter().collect();
         for photos in [&mut self.photos, &mut self.set_aside] {
-            let tags_of: std::collections::HashMap<PhotoId, &BTreeSet<TagId>> =
-                before.photos.iter().map(|(id, tags)| (*id, tags)).collect();
+            if !photos.iter().any(|p| tags_of.contains_key(&p.id)) {
+                continue;
+            }
             for p in Arc::make_mut(photos) {
-                if let Some(&tags) = tags_of.get(&p.id) {
-                    p.tags.clone_from(tags);
+                if let Some(tags) = tags_of.remove(&p.id) {
+                    p.tags = tags;
                 }
             }
         }
@@ -226,15 +237,25 @@ impl Library {
         self.save();
     }
 
-    fn retag(&mut self, tags: Tags, change: impl Fn(&mut Photo)) -> TagsBefore {
+    fn retag(
+        &mut self,
+        tags: Tags,
+        would_change: impl Fn(&Photo) -> bool,
+        change: impl Fn(&mut BTreeSet<TagId>),
+    ) -> TagsBefore {
         let mut photos_before = Vec::new();
         for photos in [&mut self.photos, &mut self.set_aside] {
-            for p in Arc::make_mut(photos) {
-                let before = p.tags.clone();
-                change(p);
-                if p.tags != before {
-                    photos_before.push((p.id, before));
-                }
+            let changing: Vec<usize> = (0..photos.len())
+                .filter(|&at| would_change(&photos[at]))
+                .collect();
+            if changing.is_empty() {
+                continue;
+            }
+            let photos = Arc::make_mut(photos);
+            for at in changing {
+                let p = &mut photos[at];
+                photos_before.push((p.id, p.tags.clone()));
+                change(&mut p.tags);
             }
         }
         let before = TagsBefore {
@@ -346,6 +367,23 @@ mod tests {
         lib.delete_tag(goa);
         lib.restore(&ids);
         assert!(lib.get(ids[0]).unwrap().tags.is_empty());
+    }
+
+    #[test]
+    fn a_change_of_tags_copies_only_a_list_that_has_a_photo_to_change() {
+        let (mut lib, ids) = with_photos(None, &["a", "b"]);
+        let (goa, _) = lib.add_tag_named(&ids[..1], &name("Goa"));
+        lib.set_aside(&ids[1..]);
+        let (shown, set_aside) = (lib.photos.clone(), lib.set_aside.clone());
+        let again = lib.add_tags(&ids[..1], &[goa]);
+        lib.remove_tag(&ids[1..], goa);
+        lib.rename_tag_or_merge_into_its_namesake(goa, &name("Beach"));
+        lib.put_the_tags_back(again);
+        assert!(Arc::ptr_eq(&shown, &lib.photos));
+        let before = lib.delete_tag(goa);
+        assert_eq!(before.photos_changed(), 1);
+        assert!(!Arc::ptr_eq(&shown, &lib.photos));
+        assert!(Arc::ptr_eq(&set_aside, &lib.set_aside));
     }
 
     #[test]
