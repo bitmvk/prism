@@ -53,8 +53,9 @@ KOTLINC="$(command -v kotlinc || echo "$HOME/.local/share/kotlinc/bin/kotlinc")"
 KOTLIN_LIB="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib"
 KOTLIN_STDLIB="$KOTLIN_LIB/kotlin-stdlib.jar"
 KOTLIN_COMPILER="$KOTLIN_LIB/kotlin-compiler.jar"
+JETBRAINS_ANNOTATIONS="$KOTLIN_LIB/annotations-13.0.jar"
 R8="$BUILD_TOOLS/lib/d8.jar"
-for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$R8" "$KOTLINC" "$KOTLIN_STDLIB" "$KOTLIN_COMPILER"; do
+for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$R8" "$KOTLINC" "$KOTLIN_STDLIB" "$KOTLIN_COMPILER" "$JETBRAINS_ANNOTATIONS"; do
   [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -111,8 +112,8 @@ if [ -f "$CACHED_DEX" ]; then
   cp "$CACHED_DEX" "$OUT/dex/classes.dex"
 else
   echo "Compiling Rune's Kotlin host and Prism's activity..."
-  "$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "${KT_FILES[@]}"
-  java -cp "$R8" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" \
+  "$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" "${KT_FILES[@]}"
+  java -cp "$R8" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --classpath "$JETBRAINS_ANNOTATIONS" --min-api "$MIN_ANDROID_API" \
     --pg-conf "$R8_KEEP" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
   cp "$OUT/dex/classes.dex" "$CACHED_DEX"
 fi

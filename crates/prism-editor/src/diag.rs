@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 const DIAG_FILE: &str = "diag.log";
 const MAX_RETAINED_BYTES: usize = 96 * 1024;
 const TRIMMED_WHILE_RUNNING_PAST_BYTES: usize = 2 * MAX_RETAINED_BYTES;
-const KIB_PER_MIB: u64 = 1024;
 const LONGEST_WAIT_FOR_THE_LINES_LOGGED_SO_FAR: Duration = Duration::from_secs(2);
 
 struct LoggedLine {
@@ -138,7 +137,9 @@ fn current_rss_mb() -> Option<u64> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn parse_vm_rss_mb(status: &str) -> Option<u64> {
+    const KIB_PER_MIB: u64 = 1024;
     let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
     let kib = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
     Some(kib / KIB_PER_MIB)

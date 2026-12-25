@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(target_os = "android")]
+mod npu;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accelerator {
@@ -220,82 +223,35 @@ fn library_dir(api: &Api) -> Option<PathBuf> {
     None
 }
 
-fn vendor_npu_dir(lib: &Path, cache: &Path) -> Option<PathBuf> {
-    let (name, files) = match soc_vendor()? {
-        SocVendor::MediaTek => (
-            "mediatek",
-            [
-                "libLiteRtDispatch_MediaTek.so",
-                "libLiteRtCompilerPlugin_MediaTek.so",
-            ],
-        ),
-        SocVendor::GoogleTensor => (
-            "google_tensor",
-            [
-                "libLiteRtDispatch_GoogleTensor.so",
-                "libLiteRtCompilerPlugin_google_tensor.so",
-            ],
-        ),
-    };
-    let dir = cache.join("npu-libs").join(name);
-    std::fs::create_dir_all(&dir).ok()?;
-    #[cfg(unix)]
-    for f in files {
-        relink(&lib.join(f), &dir.join(f))?;
-    }
-    Some(dir)
-}
-
-#[cfg(unix)]
-fn relink(target: &Path, link: &Path) -> Option<()> {
-    let _ = std::fs::remove_file(link);
-    std::os::unix::fs::symlink(target, link).ok()
-}
-
 pub fn npu_available() -> bool {
-    soc_vendor().is_some()
+    #[cfg(target_os = "android")]
+    {
+        npu::soc_vendor().is_some()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
 }
 
 pub fn npu_runs_a16w8() -> bool {
-    matches!(soc_vendor(), Some(SocVendor::MediaTek))
-}
-
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-enum SocVendor {
-    MediaTek,
-    GoogleTensor,
-}
-
-fn soc_vendor() -> Option<SocVendor> {
     #[cfg(target_os = "android")]
     {
-        let prop = |name: &CStr| {
-            const PROP_VALUE_MAX: usize = 92;
-            let mut buf = [0 as c_char; PROP_VALUE_MAX];
-            let n = unsafe { libc::__system_property_get(name.as_ptr(), buf.as_mut_ptr()) };
-            let v = unsafe { CStr::from_ptr(buf.as_ptr()) };
-            (n > 0).then(|| v.to_string_lossy().to_ascii_lowercase())
-        };
-        let maker = prop(c"ro.soc.manufacturer").unwrap_or_default();
-        let platform = prop(c"ro.board.platform").unwrap_or_default();
-        if maker.contains("mediatek") || platform.starts_with("mt") {
-            return Some(SocVendor::MediaTek);
-        }
-        if maker.as_str() == "google" {
-            return Some(SocVendor::GoogleTensor);
-        }
+        matches!(npu::soc_vendor(), Some(npu::SocVendor::MediaTek))
     }
-    None
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
 }
 
-fn check(api: &Api, status: Status, what: &str) -> Result<()> {
+fn check(status: Status, what: &str) -> Result<()> {
     if status == OK {
         return Ok(());
     }
     if status == CANCELLED {
         return Err(MlError::Cancelled);
     }
-    let _ = api;
     let text = status_text(status);
     Err(MlError::Runtime(format!("{what}: {text} ({status})")))
 }
@@ -381,10 +337,13 @@ impl Model {
     pub fn open(path: &Path, accelerator: Accelerator, cache: Option<&Path>) -> Result<Self> {
         let api = api()?;
         let lib = library_dir(api);
+        #[cfg(target_os = "android")]
         let npu = lib
             .as_deref()
             .zip(cache)
-            .and_then(|(l, c)| vendor_npu_dir(l, c));
+            .and_then(|(l, c)| npu::vendor_npu_dir(l, c));
+        #[cfg(not(target_os = "android"))]
+        let npu: Option<PathBuf> = None;
         let cstr = |d: &Path| {
             CString::new(d.to_string_lossy().as_bytes())
                 .map_err(|e| MlError::Runtime(e.to_string()))
@@ -439,7 +398,6 @@ impl Model {
             .map_err(|e| MlError::Runtime(e.to_string()))?;
         unsafe {
             check(
-                api,
                 (api.LiteRtCreateEnvironment)(
                     env_opts.len() as c_int,
                     env_opts.as_ptr(),
@@ -448,21 +406,18 @@ impl Model {
                 "creating LiteRT",
             )?;
             check(
-                api,
                 (api.LiteRtCreateModelFromFile)(m.env, file.as_ptr(), &mut m.model),
                 "reading the model",
             )?;
             let mut opts = std::ptr::null_mut();
-            check(api, (api.LiteRtCreateOptions)(&mut opts), "options")?;
+            check((api.LiteRtCreateOptions)(&mut opts), "options")?;
             let compiled = check(
-                api,
                 (api.LiteRtSetOptionsHardwareAccelerators)(opts, accelerator.bit()),
                 "options",
             )
             .and_then(|()| cpu_options(api, opts))
             .and_then(|()| {
                 check(
-                    api,
                     (api.LiteRtCreateCompiledModel)(m.env, m.model, opts, &mut m.compiled),
                     &format!("compiling for the {}", accelerator.name()),
                 )
@@ -474,7 +429,6 @@ impl Model {
                 m.fully_accelerated = full;
             }
             check(
-                api,
                 (api.LiteRtSetCompiledModelCancellationFunction)(
                     m.compiled,
                     (&*m.cancel as *const CancelSlot).cast_mut().cast(),
@@ -484,31 +438,23 @@ impl Model {
             )?;
             let mut sig = std::ptr::null_mut();
             check(
-                api,
                 (api.LiteRtGetModelSignature)(m.model, 0, &mut sig),
                 "signature",
             )?;
             let (mut n_in, mut n_out) = (0, 0);
+            check((api.LiteRtGetNumSignatureInputs)(sig, &mut n_in), "inputs")?;
             check(
-                api,
-                (api.LiteRtGetNumSignatureInputs)(sig, &mut n_in),
-                "inputs",
-            )?;
-            check(
-                api,
                 (api.LiteRtGetNumSignatureOutputs)(sig, &mut n_out),
                 "outputs",
             )?;
             for i in 0..n_in {
                 let mut t = std::ptr::null_mut();
                 check(
-                    api,
                     (api.LiteRtGetSignatureInputTensorByIndex)(sig, i, &mut t),
                     "input",
                 )?;
                 let mut req = std::ptr::null_mut();
                 check(
-                    api,
                     (api.LiteRtGetCompiledModelInputBufferRequirements)(m.compiled, 0, i, &mut req),
                     "input buffer",
                 )?;
@@ -524,13 +470,11 @@ impl Model {
             for i in 0..n_out {
                 let mut t = std::ptr::null_mut();
                 check(
-                    api,
                     (api.LiteRtGetSignatureOutputTensorByIndex)(sig, i, &mut t),
                     "output",
                 )?;
                 let mut req = std::ptr::null_mut();
                 check(
-                    api,
                     (api.LiteRtGetCompiledModelOutputBufferRequirements)(
                         m.compiled, 0, i, &mut req,
                     ),
@@ -546,7 +490,6 @@ impl Model {
         let api = self.api;
         let mut ty: RankedTensorType = unsafe { std::mem::zeroed() };
         check(
-            api,
             unsafe { (api.LiteRtGetRankedTensorType)(t, &mut ty) },
             "tensor type",
         )?;
@@ -558,7 +501,6 @@ impl Model {
         }
         let mut buf = std::ptr::null_mut();
         check(
-            api,
             unsafe {
                 (api.LiteRtCreateManagedTensorBufferFromRequirements)(self.env, &ty, req, &mut buf)
             },
@@ -647,7 +589,6 @@ impl Model {
             let mut ins: Vec<Handle> = self.inputs.iter().map(|b| b.0).collect();
             let mut outs: Vec<Handle> = self.outputs.iter().map(|b| b.0).collect();
             check(
-                api,
                 (api.LiteRtRunCompiledModel)(
                     self.compiled,
                     0,
@@ -675,7 +616,6 @@ impl Model {
 unsafe fn write(api: &Api, buf: Handle, ty: c_int, values: &[f32]) -> Result<()> {
     let mut ptr = std::ptr::null_mut();
     check(
-        api,
         unsafe { (api.LiteRtLockTensorBuffer)(buf, &mut ptr, LOCK_WRITE) },
         "input",
     )?;
@@ -688,14 +628,13 @@ unsafe fn write(api: &Api, buf: Handle, ty: c_int, values: &[f32]) -> Result<()>
         } else {
             std::ptr::copy_nonoverlapping(values.as_ptr(), ptr.cast::<f32>(), values.len());
         }
-        check(api, (api.LiteRtUnlockTensorBuffer)(buf), "input")
+        check((api.LiteRtUnlockTensorBuffer)(buf), "input")
     }
 }
 
 unsafe fn read(api: &Api, buf: Handle, ty: c_int, n: usize) -> Result<Vec<f32>> {
     let mut ptr = std::ptr::null_mut();
     check(
-        api,
         unsafe { (api.LiteRtLockTensorBuffer)(buf, &mut ptr, LOCK_READ) },
         "output",
     )?;
@@ -708,11 +647,7 @@ unsafe fn read(api: &Api, buf: Handle, ty: c_int, n: usize) -> Result<Vec<f32>> 
             std::slice::from_raw_parts(ptr.cast::<f32>(), n).to_vec()
         }
     };
-    check(
-        api,
-        unsafe { (api.LiteRtUnlockTensorBuffer)(buf) },
-        "output",
-    )?;
+    check(unsafe { (api.LiteRtUnlockTensorBuffer)(buf) }, "output")?;
     Ok(values)
 }
 
@@ -780,7 +715,6 @@ unsafe fn cpu_options(api: &Api, opts: Handle) -> Result<()> {
     let mut opaque = std::ptr::null_mut();
     unsafe {
         check(
-            api,
             (api.LiteRtCreateOpaqueOptions)(
                 c"cpu_options".as_ptr(),
                 cpu_options_toml.into_raw().cast(),
@@ -789,11 +723,7 @@ unsafe fn cpu_options(api: &Api, opts: Handle) -> Result<()> {
             ),
             "CPU options",
         )?;
-        check(
-            api,
-            (api.LiteRtAddOpaqueOptions)(opts, opaque),
-            "CPU options",
-        )
+        check((api.LiteRtAddOpaqueOptions)(opts, opaque), "CPU options")
     }
 }
 

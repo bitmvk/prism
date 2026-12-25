@@ -124,10 +124,11 @@ pub(crate) fn make_engine_with(
     let cache_budget = {
         #[cfg(target_os = "android")]
         {
-            let ram = crate::device_memory::total_ram_bytes();
-            let preferred_tile = crate::device_memory::android_preferred_tile_side_px(ram);
+            use crate::device_memory::android;
+            let ram = android::total_ram_bytes();
+            let preferred_tile = android::preferred_tile_side_px(ram);
             eng.set_preferred_tile(preferred_tile.min(eng.max_tile()));
-            let budget = crate::device_memory::android_engine_cache_budget(ram);
+            let budget = android::engine_cache_budget(ram);
             eng.set_cache_budget(budget);
             eng.set_max_megapixels(64);
             budget

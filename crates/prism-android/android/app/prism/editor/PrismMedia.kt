@@ -471,9 +471,7 @@ object PrismMedia {
         return try {
             val u = Uri.parse(uri)
             val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                a.contentResolver.loadThumbnail(u, Size(size, size), null)?.let {
-                    uprightIfUnrotated(a, u, it)
-                }
+                uprightIfUnrotated(a, u, a.contentResolver.loadThumbnail(u, Size(size, size), null))
             } else {
                 uprightMiniThumbnail(a, u)
             }
@@ -536,7 +534,6 @@ object PrismMedia {
 
     private fun orientation(u: Uri): Int {
         val a = activity ?: return 0
-        @Suppress("DEPRECATION")
         val col = MediaStore.Images.ImageColumns.ORIENTATION
         return try {
             a.contentResolver.query(u, arrayOf(col), null, null, null)?.use { c ->

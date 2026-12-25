@@ -346,7 +346,7 @@ fn run_matting_case(
             })
             .collect();
         let sz = Size::new(t.size, t.size);
-        let data = image::srgb_tensor(&crop, sz, &m.input, sz);
+        let data = image::srgb_tensor(&crop, sz, &m.input, sz).values;
         let start = Instant::now();
         let out = store
             .infer_matting(m, &session, &data, t.dist)
@@ -407,7 +407,7 @@ fn run_case(
 ) -> Result<(Timing, Vec<f32>)> {
     let edge = m.size_for(prism_core::host::MlQuality::Best);
     let to = image::input_size(&m.input, size, edge);
-    let data = image::srgb_tensor(srgb, size, &m.input, to);
+    let input = image::srgb_tensor(srgb, size, &m.input, to);
     let t = Instant::now();
     let session = store.open(m, accel)?;
     let fully_accelerated = session.fully_accelerated();
@@ -416,7 +416,7 @@ fn run_case(
     let mut mask = None;
     for _ in 0..=TIMED_RUNS_AFTER_THE_FIRST {
         let t = Instant::now();
-        let (dims, values) = store.infer(m, &session, to, &data)?;
+        let (dims, values) = store.infer(m, &session, &input)?;
         times.push(t.elapsed().as_secs_f32());
         if mask.is_none() {
             mask = Some(mask_from_output(m, &dims, values)?.values);

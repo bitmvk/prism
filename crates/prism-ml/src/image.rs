@@ -4,6 +4,12 @@ use prism_core::geom::Size;
 use prism_core::parallel::{for_each_row_band, for_each_row_in_parallel};
 use prism_core::tool::CpuImage;
 
+pub struct Tensor {
+    #[cfg(not(target_os = "android"))]
+    pub shape: [usize; 4],
+    pub values: Vec<f32>,
+}
+
 pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
     match spec.aspect {
         Aspect::Stretch => Size::new(edge, edge),
@@ -16,7 +22,7 @@ pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
     }
 }
 
-pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Size) -> Vec<f32> {
+pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Size) -> Tensor {
     let m = rgb_matrix(&working.primaries, &Primaries::REC709);
     let encoded = |p: &[f32; 4]| -> [f32; 3] {
         let l = m.apply([p[0] as f64, p[1] as f64, p[2] as f64]);
@@ -35,7 +41,7 @@ pub fn tensor(image: &CpuImage, working: &WorkingSpace, spec: &InputSpec, to: Si
     srgb_tensor(&srgb, image.size, spec, to)
 }
 
-pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) -> Vec<f32> {
+pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) -> Tensor {
     if size == to {
         return normalized_tensor(to, spec, |i| srgb[i]);
     }
@@ -47,7 +53,7 @@ fn normalized_tensor(
     size: Size,
     spec: &InputSpec,
     srgb_at: impl Fn(usize) -> [f32; 3] + Sync,
-) -> Vec<f32> {
+) -> Tensor {
     let (w, n) = (size.w as usize, (size.w * size.h) as usize);
     let normalized = |p: [f32; 3]| -> [f32; 3] {
         std::array::from_fn(|c| (p[c] * spec.scale - spec.mean[c]) / spec.std[c])
@@ -71,7 +77,11 @@ fn normalized_tensor(
             });
         }
     }
-    out
+    Tensor {
+        #[cfg(not(target_os = "android"))]
+        shape: spec.layout.shape(size),
+        values: out,
+    }
 }
 
 fn area_average_taps_when_shrinking(
@@ -181,13 +191,26 @@ mod tests {
         let srgb: Vec<[f32; 3]> = (0..12)
             .map(|i| [i as f32 / 12.0, 1.0 - i as f32 / 12.0, 0.5])
             .collect();
-        let direct = srgb_tensor(&srgb, size, &spec, size);
+        let direct = srgb_tensor(&srgb, size, &spec, size).values;
         let n = srgb.len();
         for (i, p) in srgb.iter().enumerate() {
             for c in 0..3 {
                 let want = (p[c] * spec.scale - spec.mean[c]) / spec.std[c];
                 assert_eq!(direct[c * n + i], want, "pixel {i} channel {c}");
             }
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_tensor_names_its_height_before_its_width_in_either_layout() {
+        for (layout, shape) in [("nchw", [1, 3, 3, 4]), ("nhwc", [1, 3, 4, 3])] {
+            let spec: InputSpec =
+                serde_json::from_str(&format!(r#"{{"sizes":[4],"layout":"{layout}"}}"#)).unwrap();
+            let size = Size::new(4, 3);
+            let tensor = srgb_tensor(&[[0.5; 3]; 12], size, &spec, size);
+            assert_eq!(tensor.shape, shape, "{layout}");
+            assert_eq!(tensor.values.len(), shape.iter().product::<usize>());
         }
     }
 

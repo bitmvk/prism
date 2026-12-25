@@ -116,6 +116,17 @@ pub enum Layout {
     Nhwc,
 }
 
+impl Layout {
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn shape(self, size: prism_core::geom::Size) -> [usize; 4] {
+        let (w, h) = (size.w as usize, size.h as usize);
+        match self {
+            Self::Nchw => [1, 3, h, w],
+            Self::Nhwc => [1, h, w, 3],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputSpec {

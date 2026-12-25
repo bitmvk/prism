@@ -3,4 +3,3 @@
 -keepattributes *
 -keep class dev.rune.** { *; }
 -keep class app.prism.** { *; }
--dontwarn org.jetbrains.annotations.**

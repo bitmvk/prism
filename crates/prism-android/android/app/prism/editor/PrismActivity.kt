@@ -26,6 +26,7 @@ class PrismActivity : RuneActivity() {
         PrismMedia.recordTrimMemory(level)
     }
 
+    @Suppress("DEPRECATION")
     @Deprecated("Activity result API of the platform")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (!PrismMedia.onActivityResult(requestCode, resultCode, data)) {

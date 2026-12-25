@@ -434,10 +434,10 @@ impl ModelStore {
             }));
         }
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
-        let data = image::tensor(image, working, &m.input, size);
+        let input = image::tensor(image, working, &m.input, size);
         let (shape, values) = try_in_order(&m.name, targets, |accel| {
             let session = self.load_on(&m, accel)?;
-            self.infer(&m, &session, size, &data)
+            self.infer(&m, &session, &input)
         })?;
         mask_from_output(&m, &shape, values)
     }
@@ -524,7 +524,7 @@ impl ModelStore {
         }
         let out = try_in_order(&m.name, &targets, |accel| {
             let session = self.load_on(&m, accel)?;
-            self.infer_matting(&m, &session, &data, dist)
+            self.infer_matting(&m, &session, &data.values, dist)
         })?;
         let alpha = mask_from_output(&m, &out.shape, out.values)?.values;
         Ok(MattedTile {
@@ -606,23 +606,21 @@ impl ModelStore {
         changed
     }
 
-    #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub(crate) fn infer(
         &self,
         m: &Manifest,
         session: &Session,
-        size: Size,
-        data: &[f32],
+        input: &image::Tensor,
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = poison::lock(&self.running).token.clone();
         match session {
             #[cfg(not(target_os = "android"))]
-            Session::Ort(sess) => self.run_ort(m, sess, size, data),
+            Session::Ort(sess) => self.run_ort(m, sess, input),
             Session::LiteRt(model) => {
                 let mut model = poison::lock(model);
                 model.set_cancel(token);
                 let _inferring = self.inferring_on(model.accelerator);
-                model.run(data, m.output.index)
+                model.run(&input.values, m.output.index)
             }
         }
     }
@@ -632,15 +630,9 @@ impl ModelStore {
         &self,
         m: &Manifest,
         sess: &Mutex<ort::session::Session>,
-        size: Size,
-        data: &[f32],
+        input: &image::Tensor,
     ) -> Result<(Vec<usize>, Vec<f32>)> {
-        let (h, w) = (size.h as usize, size.w as usize);
-        let shape = match m.input.layout {
-            crate::Layout::Nchw => vec![1, 3, h, w],
-            crate::Layout::Nhwc => vec![1, h, w, 3],
-        };
-        let input = ort::value::TensorRef::from_array_view((shape, data))?;
+        let input = ort::value::TensorRef::from_array_view((input.shape, input.values.as_slice()))?;
         let mut sess = poison::lock(sess);
         let in_name = match &m.input.name {
             Some(n) => n.clone(),
