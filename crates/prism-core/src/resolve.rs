@@ -355,6 +355,7 @@ impl<'r> Resolved<'r> {
             StackEntry::Tool(t) => {
                 let def = self.resolved(t.id()).def.as_ref();
                 self.runs(t)
+                    && !self.noop(t)
                     && def
                         .and_then(|def| def.kind.graph())
                         .is_some_and(|graph| graph.reads_coverage())

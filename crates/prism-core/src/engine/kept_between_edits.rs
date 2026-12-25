@@ -1022,13 +1022,20 @@ fn only_an_edit_that_changes_the_plate_of_a_group_renders_again_what_its_entries
     let widen = widening_mask_modifier();
     let probing = storing_the_brightness_it_sees(image_filter("test.probing", ""));
     let (range, inside) = (range_mask(), halving());
-    let tools = [&matte, &widen, &probing, &range, &inside].map(ToolDef::clone);
+    let doing_nothing = filter(
+        "test.coverage",
+        "identity = \"at_defaults\"",
+        "reads = [\"coverage\"]\nwrites = { name = \"out\", format = \"rgba32f\" }",
+        "fn run(ctx: PassCtx, p: Params, coverage: texture_2d<f32>) -> vec4f { return vec4f(textureLoad(coverage, ctx.px, 0).rrr, 1.0); }",
+    );
+    let tools = [&matte, &widen, &probing, &range, &inside, &doing_nothing].map(ToolDef::clone);
     let red_beside_blue = crate::testing::rgb_source("red-beside-blue", PHOTO, |x, _| {
         [[0.8, 0.1, 0.1], [0.1, 0.1, 0.8]][(x >= PHOTO.w / 2) as usize]
     });
     let mut edited = Edited::of(red_beside_blue, &tools);
-    let [source, modifier, probing, range, inside] =
-        [&matte, &widen, &probing, &range, &inside].map(|def| edited.rec.instance(def));
+    let [source, modifier, probing, range, inside, doing_nothing] =
+        [&matte, &widen, &probing, &range, &inside, &doing_nothing]
+            .map(|def| edited.rec.instance(def));
     let (matte_id, modifier_id) = (source.id(), modifier.id());
     let mask = |source: Instance, modifiers: Vec<Instance>| Mask {
         layers: vec![MaskLayer {
@@ -1042,8 +1049,11 @@ fn only_an_edit_that_changes_the_plate_of_a_group_renders_again_what_its_entries
     };
     let nested = (edited.rec.mask_stack("", mask(range, vec![])))
         .with_entries(vec![StackEntry::Tool(inside)]);
-    let group = (edited.rec.mask_stack("", mask(source, vec![modifier])))
-        .with_entries(vec![StackEntry::Tool(probing), StackEntry::Masked(nested)]);
+    let group = (edited.rec.mask_stack("", mask(source, vec![modifier]))).with_entries(vec![
+        StackEntry::Tool(doing_nothing),
+        StackEntry::Tool(probing),
+        StackEntry::Masked(nested),
+    ]);
     let group_id = group.id();
     edited.push(StackEntry::Masked(group));
     edited.set(matte_id, set_to("strength", 0.4));

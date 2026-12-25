@@ -552,6 +552,7 @@ fn listing_presets_again_changes_none_of_their_files_and_the_old_index_brings_th
     let presets = dir.join(PRESETS_DIR);
     let index = presets.join("index.json");
     let good_index = std::fs::read(&index).unwrap();
+    let on_a_photo = rt.state.presets.shelf.added()[0].content.id.clone();
     let before = contents_of(&presets);
     assert!(before.len() > 2, "one keeps its LUT in a file: {before:?}");
     cut_off(&index);
@@ -559,6 +560,7 @@ fn listing_presets_again_changes_none_of_their_files_and_the_old_index_brings_th
         starts_again(&mut rt, &dir);
         every_preset_is_read(&rt, 2);
         assert_eq!(contents_of(&presets), before);
+        assert!(rt.state.presets.on_the_shelf(&on_a_photo).is_some());
     }
 
     std::fs::write(&index, good_index).unwrap();

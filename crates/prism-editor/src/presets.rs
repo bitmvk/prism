@@ -95,8 +95,11 @@ impl Presets {
     }
 
     pub(crate) fn on_the_shelf(&self, preset: &PresetId) -> Option<ShelfId> {
+        let record = record_of(preset);
         let mut items = self.shelf.items();
-        items.find(|i| i.content.id == *preset).map(|i| i.id)
+        items
+            .find(|i| record_of(&i.content.id) == record)
+            .map(|i| i.id)
     }
 }
 
