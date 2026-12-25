@@ -151,21 +151,36 @@ fn balance_dragged_by(start: f32, dx: f32, strip_w: f32) -> f32 {
         .as_a_drag_sets_it(balance, BALANCE_RANGE)
 }
 
-fn graded(tones: [WheelVal; TONES], zones: Zones, x: f32) -> Color {
+#[derive(Clone, Copy)]
+struct ToneColor {
+    tint: [f32; 3],
+    light: f32,
+}
+
+impl ToneColor {
+    fn of(tone: WheelVal) -> Self {
+        const TINT: f32 = 0.75;
+        const LIGHT: f32 = 0.15;
+        let [r, g, b] = prism_core::saturated_srgb_at_wheel_hue(tone.hue);
+        let luma = 0.3 * r + 0.59 * g + 0.11 * b;
+        Self {
+            tint: [r, g, b].map(|hue| (hue - luma) * tone.sat * TINT),
+            light: tone.lum * LIGHT,
+        }
+    }
+}
+
+fn graded(tones: [ToneColor; TONES], zones: Zones, x: f32) -> Color {
     const DARKEST: f32 = 0.05;
     const LIGHTEST: f32 = 0.93;
-    const TINT: f32 = 0.75;
-    const LIGHT: f32 = 0.15;
     const TINT_FADES_IN_AFTER_BLACK_OVER: f32 = 1.0 / 7.0;
     const TINT_FADES_OUT_BEFORE_WHITE_OVER: f32 = 1.0 / 9.0;
     let fade = (x / TINT_FADES_IN_AFTER_BLACK_OVER).min(1.0)
         * ((1.0 - x) / TINT_FADES_OUT_BEFORE_WHITE_OVER).min(1.0);
     let mut out = [DARKEST + (LIGHTEST - DARKEST) * x; 3];
-    for (tone, share) in tones.into_iter().zip(zones.shares(x)) {
-        let [r, g, b] = prism_core::saturated_srgb_at_wheel_hue(tone.hue);
-        let luma = 0.3 * r + 0.59 * g + 0.11 * b;
-        for (channel, hue) in out.iter_mut().zip([r, g, b]) {
-            *channel += ((hue - luma) * tone.sat * TINT * fade + tone.lum * LIGHT) * share;
+    for (ToneColor { tint, light }, share) in tones.into_iter().zip(zones.shares(x)) {
+        for (channel, tint) in out.iter_mut().zip(tint) {
+            *channel += (tint * fade + light) * share;
         }
     }
     color_from_srgb(out)
@@ -191,7 +206,7 @@ pub(super) enum BordersOnTheStrip {
 pub(super) fn tone_strip(ctl: &Ctl, strip: ToneStrip, width: f32) -> El {
     let t = tok::theme(true);
     let zones = strip.ranges.zones();
-    let tones = strip.tones.map(|w| w.value);
+    let tones = strip.tones.map(|w| ToneColor::of(w.value));
     let pixels = bake_horizontal_gradient((width * ctl.scale) as u32, STRIP_ROWS_PX, |x| {
         graded(tones, zones, x)
     });

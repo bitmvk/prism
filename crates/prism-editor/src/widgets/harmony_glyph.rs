@@ -49,11 +49,13 @@ fn tied_hues(s: &State, id: InstanceId, path: &ParamPath, option: &EnumOption) -
     if option.key == *default {
         return Some(Vec::new());
     }
-    let ctx = s.tool_ctx_cached(inst)?;
     let mut params = inst.params().clone();
     let chosen = ParamValue::Enum(option.key.clone());
-    def.apply_param(Caller::Gesture, &mut params, &ctx, path, chosen)
-        .ok()?;
+    if params.at(path) != Some(&chosen) {
+        let ctx = s.tool_ctx_cached(inst)?;
+        def.apply_param(Caller::Gesture, &mut params, &ctx, path, chosen)
+            .ok()?;
+    }
     let hue_of = |tone: &String| Some(params.at_as::<WheelVal>(&ParamPath::key(tone))?.hue);
     tones.iter().map(hue_of).collect()
 }
