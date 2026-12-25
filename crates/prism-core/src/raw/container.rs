@@ -1,4 +1,5 @@
-const JPEG_START: &[u8] = b"\xFF\xD8\xFF";
+use crate::jpeg::START_OF_IMAGE_AND_NEXT_MARKER;
+
 const JPEG_WITH_LEADING_EXIF: &[u8] = b"\xFF\xD8\xFF\xE1";
 const MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS: &[u8] = b"Konica Minolta Photo Imaging, Inc.";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -67,7 +68,7 @@ fn is_webp(bytes: &[u8]) -> bool {
 fn is_picture_jpeg(bytes: &[u8]) -> bool {
     let could_hold_a_raw = leading_exif_segment(bytes)
         .is_some_and(|exif| memchr::memmem::find(exif, MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS).is_some());
-    bytes.starts_with(JPEG_START) && !could_hold_a_raw
+    bytes.starts_with(START_OF_IMAGE_AND_NEXT_MARKER) && !could_hold_a_raw
 }
 
 fn leading_exif_segment(bytes: &[u8]) -> Option<&[u8]> {

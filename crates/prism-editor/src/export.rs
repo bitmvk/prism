@@ -451,7 +451,7 @@ fn exif_for(
         return (None, None);
     };
     match crate::exif::for_export(t, img.size.w, img.size.h, choice.keep_location) {
-        Some(e) if choice.format == FileFormat::Jpeg && !crate::jpeg::fits_exif_app1(&e) => (
+        Some(e) if choice.format == FileFormat::Jpeg && !prism_core::jpeg::fits_exif_app1(&e) => (
             None,
             Some("The original's EXIF is too large to copy.".into()),
         ),

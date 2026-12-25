@@ -1,4 +1,4 @@
-use crate::jpeg::{EXIF_APP1_HEADER, marker as jpeg_marker};
+use prism_core::jpeg::{self, EXIF_APP1_HEADER};
 
 mod tag {
     pub const NEW_SUBFILE_TYPE: u16 = 0x00FE;
@@ -359,7 +359,7 @@ pub(crate) fn tiff_raw_aspect(tiff: &[u8]) -> Option<f32> {
 }
 
 pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
-    if file.starts_with(&jpeg_marker::SOI) {
+    if file.starts_with(jpeg::START_OF_IMAGE) {
         return jpeg_exif(file).map(<[u8]>::to_vec);
     }
     if Tiff::new(file).is_some() {
@@ -420,12 +420,10 @@ fn webp_exif(file: &[u8]) -> Option<&[u8]> {
     None
 }
 
-pub(crate) fn jpeg_exif(jpeg: &[u8]) -> Option<&[u8]> {
-    crate::jpeg::header_segments_before_sos(jpeg)
-        .find(|s| {
-            s.marker == jpeg_marker::APP1_CODE && s.payload(jpeg).starts_with(EXIF_APP1_HEADER)
-        })
-        .map(|s| &s.payload(jpeg)[EXIF_APP1_HEADER.len()..])
+pub(crate) fn jpeg_exif(file: &[u8]) -> Option<&[u8]> {
+    jpeg::header_segments_before_sos(file)
+        .find(|s| s.marker == jpeg::marker::APP1 && s.payload(file).starts_with(EXIF_APP1_HEADER))
+        .map(|s| &s.payload(file)[EXIF_APP1_HEADER.len()..])
         .filter(|t| Tiff::new(t).is_some())
 }
 

@@ -18,6 +18,7 @@ pub mod host;
 pub mod icc;
 mod internal;
 pub mod io;
+pub mod jpeg;
 mod lock;
 pub mod lut;
 mod makernote;

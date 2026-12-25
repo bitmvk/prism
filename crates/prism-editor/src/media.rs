@@ -1,4 +1,5 @@
 use crate::export::ExportLocation;
+use prism_core::jpeg;
 use prism_core::poison;
 use prism_core::raw::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use rune::FileHandle;
@@ -467,7 +468,7 @@ fn scaled_jpeg(
     bytes: &[u8],
     long_edge: u32,
 ) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
-    if !bytes.starts_with(&crate::jpeg::marker::SOI) {
+    if !bytes.starts_with(jpeg::START_OF_IMAGE) {
         return None;
     }
     let mut dec = jpeg_decoder::Decoder::new(bytes);
@@ -527,7 +528,6 @@ fn decoder(
 
 const HEADER_READ_BYTES: u64 = 512 * 1024;
 const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
-const EMBEDDED_JPEG_START: &[u8] = b"\xFF\xD8\xFF";
 const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
 
 fn upright_aspect(width: u32, height: u32, exif_orientation: u8) -> f32 {
@@ -542,10 +542,10 @@ fn upright_aspect(width: u32, height: u32, exif_orientation: u8) -> f32 {
 fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
     let orientation = u8::try_from(crate::exif::ifd0_orientation(head)?).ok()?;
     let sizes: Vec<(u32, u32)> = head
-        .windows(EMBEDDED_JPEG_START.len())
+        .windows(jpeg::START_OF_IMAGE_AND_NEXT_MARKER.len())
         .enumerate()
-        .filter(|(_, w)| *w == EMBEDDED_JPEG_START)
-        .filter_map(|(at, _)| crate::jpeg::colour_frame_size(&head[at..]))
+        .filter(|(_, w)| *w == jpeg::START_OF_IMAGE_AND_NEXT_MARKER)
+        .filter_map(|(at, _)| jpeg::colour_frame_size(&head[at..]))
         .collect();
     let repeats = |size: (u32, u32)| sizes.iter().filter(|s| **s == size).count();
     let (w, h) = sizes
