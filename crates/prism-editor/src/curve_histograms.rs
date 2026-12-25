@@ -64,12 +64,9 @@ impl CurveHistograms {
         }
     }
 
-    pub(crate) fn forget_pending(&mut self, id: InstanceId) {
-        self.cached.remove(&(id, true));
-    }
-
     pub(crate) fn forget(&mut self, id: InstanceId) {
         self.cached.retain(|(instance, _), _| *instance != id);
+        self.failed.remove(&id);
     }
 
     pub(crate) fn forget_failures(&mut self) {
@@ -106,10 +103,7 @@ fn land(s: &mut State) -> bool {
     let Some(r) = hists.job.take() else {
         return false;
     };
-    let key = match hists.job.is_pending() {
-        true => None,
-        false => hists.in_flight.take(),
-    };
+    let key = hists.in_flight.take();
     match r {
         Ok(out) if s.session.doc.rec().is_some() => {
             let hists = &mut s.session.jobs.curve_histograms;

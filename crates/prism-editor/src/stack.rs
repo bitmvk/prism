@@ -240,9 +240,8 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
         }
         return;
     }
-    s.session.picks.forget(id);
-    s.session.jobs.curve_histograms.forget(id);
     s.apply(Change::COMPLETED, |rec| drop(rec.take(id)));
+    s.session.forget_what_is_kept_of(id);
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {

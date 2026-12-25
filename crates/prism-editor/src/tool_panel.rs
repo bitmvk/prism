@@ -32,10 +32,7 @@ pub(crate) type RowsKey = (
 );
 type StripsWithTabs = [bool; ShelfKind::ALL.len()];
 
-pub(crate) type CachedPrefixSig = (
-    (crate::session::SessionId, DrawnVersion, InstanceId, ToolId),
-    u64,
-);
+pub(crate) type CachedPrefixSig = ((DrawnVersion, ToolId), u64);
 
 type PickedIn = HashMap<(InstanceId, String), usize>;
 
@@ -1422,19 +1419,15 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance) -> u64 {
 
 impl State {
     pub(crate) fn open_record_prefix_sig(&self, rec: &EditRecord, inst: &Instance) -> u64 {
-        let key = (
-            self.session.id(),
-            self.session.doc.drawn_version(),
-            inst.id(),
-            inst.tool().clone(),
-        );
-        if let Some((k, sig)) = self.prefix_sig_cache.borrow().get(&inst.id())
+        let key = (self.session.doc.drawn_version(), inst.tool().clone());
+        if let Some((k, sig)) = self.session.prefix_sigs.borrow().get(&inst.id())
             && *k == key
         {
             return *sig;
         }
         let sig = tool_prefix_sig(rec, inst);
-        self.prefix_sig_cache
+        self.session
+            .prefix_sigs
             .borrow_mut()
             .insert(inst.id(), (key, sig));
         sig

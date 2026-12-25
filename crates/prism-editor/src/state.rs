@@ -119,7 +119,6 @@ pub struct State {
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available:
         RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
-    pub(crate) prefix_sig_cache: RefCell<HashMap<InstanceId, CachedPrefixSig>>,
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) photo_loader: crate::photo_loader::PhotoLoader,
     pub(crate) icons: crate::Icons,
@@ -264,7 +263,6 @@ impl State {
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
-            prefix_sig_cache: RefCell::default(),
             preview_asks: crate::preview::Preview::default(),
             photo_loader: crate::photo_loader::PhotoLoader::default(),
             icons,

@@ -4335,3 +4335,29 @@ fn a_runtime_built_from_a_test_spec_shows_the_popup_menus_the_app_asks_for() {
         "the popup menu reached the app's popup hook"
     );
 }
+
+fn instances_held_by_the_caches_of_the_session(s: &State) -> HashSet<InstanceId> {
+    let contexts = s.session.tool_ctx.borrow();
+    let signatures = s.session.prefix_sigs.borrow();
+    contexts.keys().chain(signatures.keys()).copied().collect()
+}
+
+#[test]
+fn a_removed_tool_and_a_dropped_pending_one_leave_nothing_in_the_caches_of_the_session() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
+    let committed = rt.state.open_committed_tool().expect("it is in the stack");
+    settle(&mut rt, "the curve is in", idle);
+    assert!(instances_held_by_the_caches_of_the_session(&rt.state).contains(&committed));
+    rt.update(|s, _| crate::stack::remove_entry(s, committed));
+    settle(&mut rt, "the curve is gone", idle);
+    assert!(!instances_held_by_the_caches_of_the_session(&rt.state).contains(&committed));
+
+    rt.update(|s, _| open_tool(s, &ToolId::new("bitmvk.tone_curve")));
+    let pending = rt.state.session.doc.pending().expect("it is pending").id();
+    settle(&mut rt, "the pending curve", idle);
+    assert!(instances_held_by_the_caches_of_the_session(&rt.state).contains(&pending));
+    rt.update(|s, _| s.close_panels());
+    settle(&mut rt, "the pending curve is dropped", idle);
+    assert!(!instances_held_by_the_caches_of_the_session(&rt.state).contains(&pending));
+}

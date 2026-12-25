@@ -134,6 +134,9 @@ pub(crate) struct Session {
     pub(crate) tool_ctx: std::cell::RefCell<
         std::collections::HashMap<prism_core::edit::InstanceId, crate::tool_panel::CachedToolCtx>,
     >,
+    pub(crate) prefix_sigs: std::cell::RefCell<
+        std::collections::HashMap<prism_core::edit::InstanceId, crate::tool_panel::CachedPrefixSig>,
+    >,
     pub(crate) hues_the_tool_holds: crate::widgets::wheel_hold::HuesTheToolHolds,
     pub(crate) stage: crate::stage::OnStage,
     pub(crate) drags: Drags,
@@ -243,6 +246,7 @@ impl Session {
             guides: Default::default(),
             rendered: Default::default(),
             tool_ctx: Default::default(),
+            prefix_sigs: Default::default(),
             hues_the_tool_holds: Default::default(),
             stage: Default::default(),
             drags: Default::default(),
@@ -433,11 +437,16 @@ impl Session {
         closed: &document::OpenTool,
     ) -> Option<prism_core::Instance> {
         let dropped = closed.pending()?.instance().clone();
-        self.picks.forget(dropped.id());
-        self.jobs.curve_histograms.forget_pending(dropped.id());
-        self.tool_ctx.borrow_mut().remove(&dropped.id());
-        self.hues_the_tool_holds.forget(dropped.id());
+        self.forget_what_is_kept_of(dropped.id());
         Some(dropped)
+    }
+
+    pub(crate) fn forget_what_is_kept_of(&mut self, id: prism_core::edit::InstanceId) {
+        self.picks.forget(id);
+        self.jobs.curve_histograms.forget(id);
+        self.tool_ctx.get_mut().remove(&id);
+        self.prefix_sigs.get_mut().remove(&id);
+        self.hues_the_tool_holds.forget(id);
     }
 
     pub(crate) fn of_an_open(
