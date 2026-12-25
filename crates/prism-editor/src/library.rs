@@ -4,7 +4,7 @@ use crate::kept_file::{KeptFile, an_earlier_one_was_set_aside};
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
-pub(crate) use edit_files::EditFiles;
+pub(crate) use edit_files::{EditFiles, RecordFileName};
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::files::{Durability, StagedWrite, write_atomic};

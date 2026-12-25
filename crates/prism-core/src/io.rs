@@ -124,9 +124,12 @@ pub struct CatalogStore {
 }
 
 impl CatalogStore {
+    pub fn file_name_for(id: &SourceId) -> String {
+        format!("{:016x}.json", hash_bytes(id.0.as_bytes()))
+    }
+
     pub fn path_for(&self, id: &SourceId) -> PathBuf {
-        self.dir
-            .join(format!("{:016x}.json", hash_bytes(id.0.as_bytes())))
+        self.dir.join(Self::file_name_for(id))
     }
 }
 

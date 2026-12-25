@@ -1,6 +1,6 @@
 use super::remove_unless_gone;
 use crate::blob_files::BlobFileKind;
-use crate::kept_file::files_oldest_first;
+use crate::kept_file::{files_in, files_oldest_first};
 use crate::test_seam::{At, reached};
 use masks_in_use::MasksInUse;
 use prism_core::edit::{
@@ -15,6 +15,7 @@ use prism_core::{DynamicRange, Engine, InstanceId, OutputTarget, StackEntry, Wor
 use serde::de::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -94,8 +95,32 @@ impl MasksOfARecord {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RecordFileName(String);
+
+impl From<&SourceId> for RecordFileName {
+    fn from(id: &SourceId) -> Self {
+        Self(CatalogStore::file_name_for(id))
+    }
+}
+
+impl RecordFileName {
+    pub(crate) fn of_a_file_called(name: &str) -> Option<Self> {
+        let (stem, extension) = name.rsplit_once('.')?;
+        (extension == RECORD_EXTENSION && is_a_hash(stem)).then(|| Self(name.to_string()))
+    }
+
+    fn of_the_file(path: &Path) -> Option<Self> {
+        Self::of_a_file_called(path.file_name()?.to_str()?)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 pub(crate) struct EditFiles {
-    records: CatalogStore,
+    dir: PathBuf,
     masks_in_use: MasksInUse,
 }
 
@@ -103,15 +128,22 @@ impl EditFiles {
     pub(crate) fn in_dir(dir: PathBuf) -> Self {
         Self {
             masks_in_use: MasksInUse::locked_by(dir.join(LOCK_FILE)),
-            records: CatalogStore { dir },
+            dir,
         }
     }
 
-    pub(crate) fn read(&self, key: &SourceId) -> Result<Option<SavedEdit>, IoError> {
+    fn path_of(&self, name: impl Into<RecordFileName>) -> PathBuf {
+        self.dir.join(name.into().0)
+    }
+
+    pub(crate) fn read(
+        &self,
+        name: impl Into<RecordFileName>,
+    ) -> Result<Option<SavedEdit>, IoError> {
         let _none_is_deleted_meanwhile = self
             .masks_in_use
             .keep_every_mask_unless_it_takes_longer_than(A_LOAD_WAITS_FOR_ANOTHER_WINDOW_AT_MOST);
-        let record = self.records.path_for(key);
+        let record = self.path_of(name);
         let Some(mut json) = read_json(&record)? else {
             return Ok(None);
         };
@@ -137,21 +169,26 @@ impl EditFiles {
 
     pub(super) fn read_without_masks(
         &self,
-        key: &SourceId,
+        name: impl Into<RecordFileName>,
     ) -> Result<Option<SavedRecord>, IoError> {
-        let Some(json) = read_json(&self.records.path_for(key))? else {
+        let name = name.into();
+        let Some(json) = read_json(&self.path_of(name.clone()))? else {
             return Ok(None);
         };
         let kept = masks_of(&json)?;
         if kept.are_put_back_inside_before_a_migration() {
-            return Ok(self.read(key)?.map(|saved| saved.record));
+            return Ok(self.read(name)?.map(|saved| saved.record));
         }
         let record = as_if_its_masks_were_inside(json, &kept);
         Ok(Some(SavedRecord::from_value(record)))
     }
 
-    pub(crate) fn write(&self, key: &SourceId, rec: &EditRecord) -> std::io::Result<()> {
-        let record = self.records.path_for(key);
+    pub(crate) fn write(
+        &self,
+        name: impl Into<RecordFileName>,
+        rec: &EditRecord,
+    ) -> std::io::Result<()> {
+        let record = self.path_of(name);
         let masks = masks_to_keep_in_files(rec);
         let names: Vec<BlobRef> = masks.iter().map(|(name, _)| (*name).clone()).collect();
         let bytes = record_bytes(rec, &names)?;
@@ -176,7 +213,7 @@ impl EditFiles {
         bytes: &[u8],
         masks: &[(&BlobRef, &Blob)],
     ) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.records.dir)?;
+        std::fs::create_dir_all(&self.dir)?;
         let _none_is_deleted_before_the_record_names_it = self
             .masks_in_use
             .keep_every_mask(THE_WRITER_WAITS_FOR_ANOTHER_WINDOW_AT_MOST)?;
@@ -188,41 +225,30 @@ impl EditFiles {
             }
         }
         sync_dir(&masks_dir)?;
-        sync_dir(&self.records.dir)?;
+        sync_dir(&self.dir)?;
         write_atomic(record, bytes, Durability::SyncedToDisk)
     }
 
-    pub(super) fn remove(&self, key: &SourceId) -> std::io::Result<()> {
-        let record = self.records.path_for(key);
+    pub(super) fn remove(&self, name: impl Into<RecordFileName>) -> std::io::Result<()> {
+        let record = self.path_of(name);
         remove_unless_gone(&record)?;
         reached(At::AnEditFileChanged);
         self.delete_masks_no_longer_needed(&record, &[])
     }
 
-    pub(crate) fn records(&self) -> std::io::Result<Vec<PathBuf>> {
-        let mut files = files_oldest_first(&self.records.dir)?;
-        files.retain(|path| is_a_record_file(path));
-        Ok(files)
+    pub(crate) fn records_oldest_first(&self) -> std::io::Result<Vec<RecordFileName>> {
+        let files = files_oldest_first(&self.dir)?;
+        Ok(files
+            .iter()
+            .filter_map(|f| RecordFileName::of_the_file(f))
+            .collect())
     }
 
-    pub(crate) fn move_to(&self, record: &Path, key: &SourceId) -> std::io::Result<()> {
-        let to = self.records.path_for(key);
-        let _none_is_deleted_before_the_record_follows = self
-            .masks_in_use
-            .keep_every_mask(THE_WRITER_WAITS_FOR_ANOTHER_WINDOW_AT_MOST)?;
-        match std::fs::rename(masks_dir_of(record), masks_dir_of(&to)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        std::fs::rename(record, to)
-    }
-
-    pub(crate) fn remove_all_but(&self, kept: &[SourceId]) -> std::io::Result<()> {
-        let kept: Vec<PathBuf> = kept.iter().map(|id| self.records.path_for(id)).collect();
-        for record in self.records()? {
-            if !kept.contains(&record) {
-                remove_unless_gone(&record)?;
-                self.delete_masks_no_longer_needed(&record, &[])?;
+    pub(crate) fn remove_all_but(&self, kept: &HashSet<RecordFileName>) -> std::io::Result<()> {
+        for file in files_in(&self.dir)? {
+            if RecordFileName::of_the_file(&file).is_some_and(|name| !kept.contains(&name)) {
+                remove_unless_gone(&file)?;
+                self.delete_masks_no_longer_needed(&file, &[])?;
             }
         }
         Ok(())
@@ -255,7 +281,7 @@ impl EditFiles {
         if nothing_to_delete(&masks_dir, &needed_now)? {
             return Ok(());
         }
-        sync_dir(&self.records.dir)?;
+        sync_dir(&self.dir)?;
         for path in files_other_than(&needed_now, &masks_dir)?.unwrap_or_default() {
             remove_unless_gone(&path)?;
             reached(At::AnEditFileChanged);
@@ -265,14 +291,6 @@ impl EditFiles {
         }
         Ok(())
     }
-}
-
-fn is_a_record_file(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == RECORD_EXTENSION)
-        && path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .is_some_and(is_a_hash)
 }
 
 fn nothing_to_delete(masks_dir: &Path, needed: &[BlobRef]) -> std::io::Result<bool> {
