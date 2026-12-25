@@ -1,6 +1,6 @@
 use crate::sha256::sha256_of;
 use crate::sources::{Entry, released_after_the_bundled_tools};
-use prism_core::files::{Durability, move_into_place, write_atomic};
+use prism_core::files::{Durability, move_into_place, remove_dir_if_there, write_atomic};
 use prism_core::package::{PackageAge, PackageError};
 use prism_core::poison;
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
@@ -247,7 +247,7 @@ impl Store {
         let dir = self.tool_dir(namespace, &entry.id);
         std::fs::create_dir_all(&dir)?;
         let tmp = dir.join(format!(".{}.part", entry.rev));
-        let _ = std::fs::remove_dir_all(&tmp);
+        remove_dir_if_there(&tmp)?;
         for (name, bytes) in &files {
             write_atomic(&tmp.join(name), bytes, Durability::SyncedToDisk)?;
         }
@@ -259,17 +259,15 @@ impl Store {
             )?;
         }
         let target = dir.join(entry.rev.to_string());
-        let _ = std::fs::remove_dir_all(&target);
-        loaded_by_rev_dir().remove(&target);
-        move_into_place(&tmp, &target, Durability::SyncedToDisk)?;
+        put_in_place_of_the_same_rev(&tmp, &target)?;
         loaded_by_rev_dir().insert(target, tool);
         let before = read_rev(&dir.join(CURRENT_REV_FILE));
-        make_current(&dir, entry.rev, Durability::SyncedToDisk)?;
         for r in revs(&dir) {
             if r != entry.rev && Some(r) != before {
-                let _ = std::fs::remove_dir_all(dir.join(r.to_string()));
+                remove_dir_if_there(&dir.join(r.to_string()))?;
             }
         }
+        make_current(&dir, entry.rev, Durability::SyncedToDisk)?;
         Ok(())
     }
 
@@ -286,18 +284,12 @@ impl Store {
 
     pub fn remove(&self, namespace: &str, id: &str) -> Result<(), InstallError> {
         forget_loaded_under(&self.tool_dir(namespace, id));
-        match std::fs::remove_dir_all(self.tool_dir(namespace, id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        Ok(remove_dir_if_there(&self.tool_dir(namespace, id))?)
     }
 
     pub fn remove_namespace(&self, namespace: &str) -> Result<(), InstallError> {
         forget_loaded_under(&self.dir.join(namespace));
-        match std::fs::remove_dir_all(self.dir.join(namespace)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        Ok(remove_dir_if_there(&self.dir.join(namespace))?)
     }
 
     pub fn load(&self, on: &dyn Fn(&str) -> bool) -> Vec<(Package, Result<ValidatedTool, String>)> {
@@ -310,6 +302,20 @@ impl Store {
             })
             .collect()
     }
+}
+
+fn put_in_place_of_the_same_rev(new: &Path, target: &Path) -> std::io::Result<()> {
+    if !target.exists() {
+        return move_into_place(new, target, Durability::SyncedToDisk);
+    }
+    let replaced = target.with_extension("replaced");
+    remove_dir_if_there(&replaced)?;
+    std::fs::rename(target, &replaced)?;
+    if let Err(e) = move_into_place(new, target, Durability::SyncedToDisk) {
+        std::fs::rename(&replaced, target)?;
+        return Err(e);
+    }
+    remove_dir_if_there(&replaced)
 }
 
 fn forget_loaded_under(dir: &Path) {
@@ -461,6 +467,27 @@ mod tests {
         let (zip, e) = packed(&grain("Grain", 1), 1);
         let files = verify(&e, &zip).unwrap();
         assert!(files.contains_key("tool.toml"));
+    }
+
+    #[test]
+    fn a_rev_installed_again_replaces_its_files_or_leaves_them_as_they_were() {
+        let dir = temp("same-rev");
+        let (target, new) = (dir.join("1"), dir.join(".1.part"));
+        for folder in [&target, &new] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(target.join("old"), b"").unwrap();
+        std::fs::write(new.join("new"), b"").unwrap();
+        put_in_place_of_the_same_rev(&dir.join("missing"), &target).unwrap_err();
+        assert!(target.join("old").exists(), "nothing took its place");
+        put_in_place_of_the_same_rev(&new, &target).unwrap();
+        assert!(target.join("new").exists() && !target.join("old").exists());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "only the new files are kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
