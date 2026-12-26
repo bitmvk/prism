@@ -16,6 +16,15 @@ pub(crate) enum Unread {
 
 impl<T: DeserializeOwned> KeptFile<T> {
     pub(crate) fn read(path: &Path) -> Self {
+        Self::read_as(path, |bytes| serde_json::from_slice(bytes))
+    }
+}
+
+impl<T> KeptFile<T> {
+    pub(crate) fn read_as(
+        path: &Path,
+        from_json: impl FnOnce(&[u8]) -> serde_json::Result<T>,
+    ) -> Self {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == ErrorKind::NotFound => return Self::Missing,
@@ -24,7 +33,7 @@ impl<T: DeserializeOwned> KeptFile<T> {
                 return Self::Unread(Unread::StillInPlace);
             }
         };
-        serde_json::from_slice(&bytes).map_or_else(
+        from_json(&bytes).map_or_else(
             |e| {
                 eprintln!("prism: {} is damaged: {e}", path.display());
                 Self::Unread(set_aside(path))

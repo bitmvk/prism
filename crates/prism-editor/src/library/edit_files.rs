@@ -166,6 +166,16 @@ impl EditFiles {
         }))
     }
 
+    pub(super) fn holds_tools(&self, name: impl Into<RecordFileName>) -> bool {
+        match read_json(&self.path_of(name)) {
+            Ok(Some(json)) => json[STACK_FIELD]
+                .as_array()
+                .is_none_or(|tools| !tools.is_empty()),
+            Ok(None) => false,
+            Err(_a_damaged_edit_is_reported_where_it_is_opened) => true,
+        }
+    }
+
     pub(super) fn read_without_masks(
         &self,
         name: impl Into<RecordFileName>,
@@ -393,6 +403,7 @@ fn record_bytes(rec: &EditRecord, masks_in_files: &[BlobRef]) -> std::io::Result
 }
 
 const VERSION_FIELD: &str = "format_version";
+const STACK_FIELD: &str = "stack";
 const MASKS_IN_FILES_FIELD: &str = "masks_in_files";
 const MASKS_INSIDE_FIELD: &str = "blobs";
 

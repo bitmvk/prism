@@ -1,9 +1,11 @@
 use crate::document::ContentVersion;
 use crate::jobs::Jobs;
-use crate::kept_file::{KeptFile, an_earlier_one_was_set_aside};
+use crate::kept_file::{KeptFile, Unread, an_earlier_one_was_set_aside, entries_of};
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
+use copied_originals::EditOfACopy;
+pub(crate) use copied_originals::copy_originals;
 pub(crate) use edit_files::{EditFiles, RecordFileName};
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
@@ -18,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 mod cleanup;
+mod copied_originals;
 mod edit_files;
 mod set_aside;
 mod tags;
@@ -34,6 +37,7 @@ const PICKER_DECODED_THUMBS_DIR: &str = "picks";
 const THUMB_DISK_CAP_BYTES: u64 = 500 << 20;
 const THUMB_DISK_TRIMMED_TO_BYTES: u64 = 468 << 20;
 const ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED: usize = 1;
+const ONE_COPY_IS_READ_INTO_MEMORY_AT_A_TIME: usize = 1;
 const THUMB_WRITES_PER_DISK_CHECK: usize = 64;
 const MAX_PICKER_THUMBS_CACHED: usize = 4000;
 const PICKS_WRITTEN_PER_COUNT_CHECK: usize = 256;
@@ -388,19 +392,41 @@ struct LibraryFile {
     other_copies_may_be_of_a_lost_library: bool,
 }
 
+#[derive(Deserialize)]
+struct VersionOfALibraryFile {
+    version: u32,
+}
+
+enum StoredLibrary {
+    KnownHere(LibraryFile),
+    Newer { version: u32 },
+}
+
+impl StoredLibrary {
+    fn from_json(bytes: &[u8]) -> serde_json::Result<Self> {
+        match serde_json::from_slice::<LibraryFile>(bytes) {
+            Ok(file) if file.version <= LIBRARY_VERSION => Ok(Self::KnownHere(file)),
+            Ok(LibraryFile { version, .. }) => Ok(Self::Newer { version }),
+            Err(not_laid_out_as_known_here) => match serde_json::from_slice(bytes) {
+                Ok(VersionOfALibraryFile { version }) if version > LIBRARY_VERSION => {
+                    Ok(Self::Newer { version })
+                }
+                _ => Err(not_laid_out_as_known_here),
+            },
+        }
+    }
+}
+
 impl LibraryFile {
-    fn start_over_in(dir: &Path) -> Self {
-        let thumbs_of_a_lost_library = dir.join(THUMBS_DIR);
-        if let Err(e) = std::fs::remove_dir_all(&thumbs_of_a_lost_library)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("prism: can't delete the thumbnails of a lost library: {e}");
-        }
-        let copies = cleanup::entries(&dir.join(COPIED_ORIGINALS_DIR));
-        Self {
-            other_copies_may_be_of_a_lost_library: copies.is_none_or(|c| !c.is_empty()),
+    fn with_the_copied_originals_in(dir: &Path) -> std::io::Result<Self> {
+        let originals = dir.join(COPIED_ORIGINALS_DIR);
+        let first_id = first_id_without_a_thumb(&dir.join(THUMBS_DIR));
+        Ok(Self {
+            next_id: first_id,
+            photos: Arc::new(copied_originals::listed_again(&originals, first_id)?),
+            other_copies_may_be_of_a_lost_library: !entries_of(&originals)?.is_empty(),
             ..Self::empty()
-        }
+        })
     }
 
     fn empty() -> Self {
@@ -877,6 +903,14 @@ fn photo_and_bucket_of_the_thumb_file(name: &str) -> Option<(PhotoId, u32)> {
     Some((PhotoId(id.parse().ok()?), bucket))
 }
 
+fn first_id_without_a_thumb(thumbs: &Path) -> PhotoId {
+    let thumbs = cleanup::entries(thumbs).unwrap_or_default();
+    let ids_with_a_thumb = thumbs.iter().filter_map(|e| {
+        photo_and_bucket_of_the_thumb_file(&e.file_name().to_string_lossy()).map(|(id, _)| id)
+    });
+    ids_with_a_thumb.max().map_or(PhotoId(1), PhotoId::next)
+}
+
 const AN_IMPORT_ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 const A_THUMB_STAYS_RECENTLY_USED_FOR: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
@@ -1120,6 +1154,14 @@ fn thumb_files(dir: &Path, id: PhotoId) -> [PathBuf; THUMB_BUCKETS.len()] {
     THUMB_BUCKETS.map(|b| thumb_file(dir, id, b))
 }
 
+const CALLED_IN_WARNINGS: &str = "library";
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StartedOver {
+    pub(crate) old_list_kept_as: Option<String>,
+    pub(crate) copies_shown: usize,
+}
+
 pub(crate) struct Library {
     dir: Option<PathBuf>,
     next_id: PhotoId,
@@ -1141,8 +1183,10 @@ pub(crate) struct Library {
     other_copies_may_be_of_a_lost_library: bool,
     saves_queued: AtomicU64,
     last_save_on_disk: Arc<AtomicU64>,
+    edits_of_copies: Jobs<PhotoId, EditOfACopy>,
     failed_write: Option<FailedWrite>,
     warning: Option<String>,
+    started_over: Option<StartedOver>,
 }
 
 impl Library {
@@ -1152,21 +1196,17 @@ impl Library {
         };
         let dir = app_dir.join(LIBRARY_DIR);
         let path = dir.join(LIBRARY_FILE);
-        match KeptFile::<LibraryFile>::read(&path) {
-            KeptFile::Missing => {
-                let file = LibraryFile::start_over_in(&dir);
-                Self::new(wake, Some(dir), file, None)
-            }
-            KeptFile::Read(mut f) if f.version <= LIBRARY_VERSION => {
+        match KeptFile::read_as(&path, StoredLibrary::from_json) {
+            KeptFile::Missing => Self::start_over(wake, dir, None),
+            KeptFile::Read(StoredLibrary::KnownHere(mut f)) => {
                 f.other_copies_may_be_of_a_lost_library |= an_earlier_one_was_set_aside(&path);
                 let lib = Self::new(wake, Some(dir), f, None);
                 lib.sweep();
                 lib
             }
-            KeptFile::Read(f) => {
+            KeptFile::Read(StoredLibrary::Newer { version }) => {
                 eprintln!(
-                    "prism: library.json is version {}, newer than this app's {LIBRARY_VERSION}; not touching it",
-                    f.version
+                    "prism: library.json is version {version}, newer than this app's {LIBRARY_VERSION}; not touching it"
                 );
                 Self::new(
                     wake,
@@ -1178,15 +1218,45 @@ impl Library {
                     ),
                 )
             }
-            KeptFile::Unread(unread) => {
-                let warning = Some(unread.warning("library"));
-                if !unread.a_new_one_may_take_its_place() {
-                    return Self::new(wake, None, LibraryFile::empty(), warning);
-                }
-                let file = LibraryFile::start_over_in(&dir);
-                Self::new(wake, Some(dir), file, warning)
+            KeptFile::Unread(Unread::SetAsideAs(name)) => Self::start_over(wake, dir, Some(name)),
+            KeptFile::Unread(unread @ Unread::StillInPlace) => {
+                let warning = Some(unread.warning(CALLED_IN_WARNINGS));
+                Self::new(wake, None, LibraryFile::empty(), warning)
             }
         }
+    }
+
+    fn start_over(
+        wake: &crate::jobs::AppWake,
+        dir: PathBuf,
+        old_list_kept_as: Option<String>,
+    ) -> Self {
+        let set_aside = old_list_kept_as.clone().map(Unread::SetAsideAs);
+        let warning = set_aside.map(|unread| unread.warning(CALLED_IN_WARNINGS));
+        let file = match LibraryFile::with_the_copied_originals_in(&dir) {
+            Ok(file) => file,
+            Err(e) => {
+                let failure = format!(
+                    "The photos Prism keeps copies of couldn't be listed, so nothing new is kept: {e}"
+                );
+                let warnings: Vec<String> = warning.into_iter().chain([failure]).collect();
+                let warning = Some(warnings.join(". "));
+                return Self::new(wake, None, LibraryFile::empty(), warning);
+            }
+        };
+        let copies_shown = file.photos.len();
+        let mut lib = Self::new(wake, Some(dir), file, None);
+        match copies_shown {
+            0 => lib.warning = warning,
+            _ => {
+                lib.started_over = Some(StartedOver {
+                    old_list_kept_as,
+                    copies_shown,
+                })
+            }
+        }
+        lib.save();
+        lib
     }
 
     fn new(
@@ -1228,16 +1298,28 @@ impl Library {
             other_copies_may_be_of_a_lost_library: file.other_copies_may_be_of_a_lost_library,
             saves_queued: AtomicU64::new(0),
             last_save_on_disk: Arc::default(),
+            edits_of_copies: wake.pool(
+                "prism-edits-of-copies",
+                ONE_COPY_IS_READ_INTO_MEMORY_AT_A_TIME,
+            ),
             failed_write: None,
             warning,
+            started_over: None,
         };
         lib.reindex();
         lib.meta_to_read = lib.photos.iter().map(|p| p.id).collect();
+        if lib.other_copies_may_be_of_a_lost_library {
+            lib.look_up_the_edits_of_copies_never_opened();
+        }
         lib
     }
 
     pub(crate) fn take_warning(&mut self) -> Option<String> {
         self.warning.take()
+    }
+
+    pub(crate) fn started_over(&self) -> Option<&StartedOver> {
+        self.started_over.as_ref()
     }
 
     fn reindex(&mut self) {
@@ -1362,6 +1444,10 @@ impl Library {
 
     pub(crate) fn originals_dir(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join(COPIED_ORIGINALS_DIR))
+    }
+
+    fn edits_dir(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(EDITS_DIR))
     }
 
     pub(crate) fn copy_name(uri: &str) -> Option<&str> {
@@ -2061,54 +2147,6 @@ fn remove_file(path: &Path) {
     if let Err(e) = remove_file_if_there(path) {
         eprintln!("prism: can't delete {}: {e}", path.display());
     }
-}
-
-pub(crate) fn copy_originals(
-    dir: &Path,
-    files: &[rune::FileHandle],
-) -> Result<Vec<(String, String)>, String> {
-    static BATCH: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(dir).map_err(|e| format!("can't copy: {e}"))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let batch = BATCH.fetch_add(1, Ordering::SeqCst);
-    let mut out: Vec<(String, String)> = Vec::new();
-    for (i, f) in files.iter().enumerate() {
-        let name = f.name().to_string();
-        let clean: String = name
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .map(|c| if c.is_control() || c == ':' { '_' } else { c })
-            .collect();
-        let file = format!("{stamp:x}-{batch}-{i}-{}", clean.trim_start_matches('.'));
-        let path = dir.join(&file);
-        let r = (|| {
-            let mut reader = f.reader().map_err(|e| format!("can't read {name}: {e}"))?;
-            let mut out =
-                std::fs::File::create(&path).map_err(|e| format!("can't copy {name}: {e}"))?;
-            let n = std::io::copy(&mut reader, &mut out)
-                .map_err(|e| format!("can't copy {name}: {e}"))?;
-            if n == 0 {
-                return Err(format!("{name} is empty"));
-            }
-            out.sync_all()
-                .map_err(|e| format!("can't copy {name}: {e}"))
-        })();
-        if let Err(e) = r {
-            for (uri, _) in &out {
-                if let Some(n) = Library::copy_name(uri) {
-                    remove_file(&dir.join(n));
-                }
-            }
-            remove_file(&path);
-            return Err(e);
-        }
-        out.push((format!("{COPY_SCHEME}{file}"), name));
-    }
-    Ok(out)
 }
 
 const THUMB_JPEG_QUALITY: u8 = 85;
@@ -3625,8 +3663,9 @@ pub(crate) mod tests {
             lib.flush();
             lose_the_list(&file);
             let mut again = start();
-            assert_eq!(again.import(&[pair("b")], 0, OncePlaced::Nothing), [first]);
-            assert!(!again.has_thumb(first));
+            let new = again.import(&[pair("b")], 0, OncePlaced::Nothing)[0];
+            assert!(!again.has_thumb(new));
+            assert!(again.has_thumb(first), "starting over deletes nothing");
             again.flush();
             lose_the_list(&file);
         }

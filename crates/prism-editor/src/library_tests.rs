@@ -6158,6 +6158,8 @@ fn pausing_puts_on_disk_an_import_copy_that_finished_but_was_not_taken_yet() {
         )
     });
     let_the_batch_and_copy_jobs_run(&rt);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    assert!(rt.state.lib.library.wait_until_written(deadline));
     let copied = || {
         on_disk(&dir)
             .photos_placed_or_held()
@@ -6749,5 +6751,31 @@ fn a_photo_whose_mask_file_is_damaged_does_not_open_and_says_so_until_its_edits_
     assert_eq!(mask_files(&dir), Vec::<std::path::PathBuf>::new());
     open_from_library(&mut rt, "fake:a");
     assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_photo_list_shows_the_copied_originals_and_says_so_until_answered() {
+    let dir = temp_dir("list-lost-in-the-app");
+    let originals = dir.join("library").join("originals");
+    std::fs::create_dir_all(&originals).unwrap();
+    std::fs::write(originals.join("3b9aca00-0-0-mine.png"), png(160, 100, 40)).unwrap();
+    let mut rt = app_on(phone(), Some(&dir));
+    settle(&mut rt, "the copy is shown", idle);
+    let shown = rt.state.lib.library.photos_placed_or_held();
+    assert_eq!(shown[0].name, "mine.png");
+    let message = "Prism started a new one. The new list has the photo Prism keeps a copy of, with its edits. Import your other photos again: their edits are still saved.";
+    assert!(shows_text(&rt, message));
+    assert!(
+        !has(&rt, "started-over-cancel"),
+        "there is nothing to decline"
+    );
+    tap(&mut rt, "started-over-ok");
+    settle(&mut rt, "answered", idle);
+    assert!(!has(&rt, "started-over-dialog"));
+    drop(rt);
+    let mut again = app_on(phone(), Some(&dir));
+    settle(&mut again, "started again", idle);
+    assert!(!has(&again, "started-over-dialog"), "it is told once");
     let _ = std::fs::remove_dir_all(&dir);
 }

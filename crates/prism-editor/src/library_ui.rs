@@ -67,6 +67,13 @@ pub(crate) enum LibraryConfirm {
     Paste { edited: usize },
     Export { missing_tools: usize },
     DeleteTag(library::TagId),
+    TheLibraryStartedOver,
+}
+
+impl LibraryConfirm {
+    fn can_be_declined(self) -> bool {
+        self != Self::TheLibraryStartedOver
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -329,10 +336,12 @@ impl LibraryUi {
 
     pub(crate) fn new(app_dir: Option<&Path>, media: Arc<dyn Media>, wake: &AppWake) -> Self {
         let checked = (media.access(), media.resumes());
+        let library = Library::load(app_dir, wake);
+        let confirm = (library.started_over()).map(|_| LibraryConfirm::TheLibraryStartedOver);
         let mut ui = Self {
             screen: Screen::Library,
             toast_areas: Default::default(),
-            library: Library::load(app_dir, wake),
+            library,
             media,
             editing: None,
             pending_open: None,
@@ -350,7 +359,7 @@ impl LibraryUi {
             checked,
             selecting: false,
             selection: Selection::default(),
-            confirm: None,
+            confirm,
             copied: None,
             batch: None,
             batch_jobs: wake.pool("prism-batch", export_photos_at_once()),
@@ -660,6 +669,7 @@ impl LibraryUi {
 
     pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
+            || self.library.looks_up_the_edits_of_copies()
             || self.originals.in_flight()
             || self.copying.busy()
             || self.batch_jobs.busy()
@@ -1601,6 +1611,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     changed |= land_checks(s, clock, tx);
     changed |= batch::land_the_export_check(s);
     changed |= land_writes(s, clock);
+    changed |= batch::show_the_edits_of_copies_found(s);
     if let Some(wait) = s.lib.library.retry_records_not_on_disk(clock) {
         tx.wake_after(wait);
     }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::DialogTone;
 use crate::UiIcon;
+use crate::library::StartedOver;
 use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
 
@@ -315,6 +316,28 @@ struct Confirmation {
     on_ok: fn(&mut State),
 }
 
+fn why_the_library_started_over(started_over: &StartedOver) -> String {
+    let StartedOver {
+        old_list_kept_as,
+        copies_shown: n,
+    } = started_over;
+    let what_happened = match old_list_kept_as {
+        Some(name) => {
+            format!(
+                "Prism couldn't read it, so it started a new one and kept the old one as {name}."
+            )
+        }
+        None => "Prism started a new one.".into(),
+    };
+    let copies = match n {
+        1 => "the photo Prism keeps a copy of, with its edits".into(),
+        n => format!("the {n} photos Prism keeps copies of, with their edits"),
+    };
+    format!(
+        "{what_happened} The new list has {copies}. Import your other photos again: their edits are still saved."
+    )
+}
+
 fn confirmation(s: &State, confirm: LibraryConfirm) -> Confirmation {
     let n = s.lib.selection.len();
     match confirm {
@@ -370,6 +393,14 @@ fn confirmation(s: &State, confirm: LibraryConfirm) -> Confirmation {
                 on_ok: desk::tagging::delete_the_tag_asked_about,
             }
         }
+        LibraryConfirm::TheLibraryStartedOver => Confirmation {
+            name: "started-over",
+            heading: "Your photo list was lost".into(),
+            message: (s.lib.library.started_over()).map_or_else(String::new, why_the_library_started_over),
+            ok: "OK",
+            ok_tone: DialogTone::Primary,
+            on_ok: |s| s.lib.confirm = None,
+        },
     }
 }
 
@@ -396,9 +427,13 @@ pub(super) fn confirm_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> 
     )
     .on_press(cancel);
     let space_presses_the_focused_button = look.pointer();
-    let buttons = match space_presses_the_focused_button {
-        true => vec![dismiss.focusable(true), ok.focusable(true).autofocus()],
-        false => vec![dismiss, ok],
+    let (dismiss, ok) = match space_presses_the_focused_button {
+        true => (dismiss.focusable(true), ok.focusable(true).autofocus()),
+        false => (dismiss, ok),
+    };
+    let buttons = match confirm.can_be_declined() {
+        true => vec![dismiss, ok],
+        false => vec![ok],
     };
     let card = value_entry::dialog_card(
         look,

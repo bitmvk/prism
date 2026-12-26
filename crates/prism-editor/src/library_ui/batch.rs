@@ -374,6 +374,15 @@ fn reset_at_once(s: &mut State) {
     remake_thumbs(s, &reset);
 }
 
+pub(super) fn show_the_edits_of_copies_found(s: &mut State) -> bool {
+    let found = s.lib.library.take_the_edits_of_copies_found();
+    if found.is_empty() {
+        return false;
+    }
+    remake_thumbs(s, &found);
+    true
+}
+
 fn remake_thumbs(s: &mut State, ids: &[PhotoId]) {
     let lib = &mut s.lib;
     lib.library.outdate_thumbs(ids);
