@@ -5,9 +5,12 @@ use super::super::{
 use super::*;
 use crate::document::ContentVersion;
 use crate::jobs::AppWake;
+use crate::open::content_key;
 use prism_core::ToolId;
 use prism_core::edit::{EditRecord, Instance, SourceRef, StackEntry};
+use prism_core::params::ParamValue;
 use prism_core::testing::temp_dir;
+use prism_core::tool::{Blob, BlobData};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +36,15 @@ fn edited_record(bytes: &[u8]) -> EditRecord {
     });
     crate::app_tests::edit_behind_the_apps_back(&mut rec, |rec| {
         let tool = Instance::for_test(rec.alloc_id(), ToolId("not.installed".into()));
-        rec.set_stack(vec![StackEntry::Tool(tool)]);
+        let mask = rec.put_blob(Blob {
+            width: 2,
+            height: 1,
+            channels: 1,
+            data: BlobData::U8(vec![3, 9]),
+        });
+        let masked = Instance::for_test(rec.alloc_id(), ToolId("not.installed".into()))
+            .with_saved_params(|p| p.set("mask", ParamValue::Blob(Some(mask))));
+        rec.set_stack(vec![StackEntry::Tool(tool), StackEntry::Tool(masked)]);
     });
     rec
 }
@@ -231,7 +242,7 @@ fn copied_originals_that_can_not_be_listed_are_shown_at_the_next_start_that_can(
     allow(0o000).unwrap();
     let mut lib = load(&library.app_dir);
     assert!(lib.take_warning().unwrap().starts_with(
-        "The photos Prism keeps copies of couldn't be listed, so nothing new is kept: "
+        "Your library was missing, and the photos Prism keeps copies of couldn't be listed, so nothing new is kept: "
     ));
     lib.save();
     lib.flush();
@@ -262,6 +273,7 @@ fn copies_are_listed_newest_import_first_in_the_order_they_were_picked() {
         ("77359400-10-0-new.jpg", "c"),
         ("77359400-9-0-new.jpg", "d"),
         ("77359401-0-0-empty.jpg", ""),
+        (".77359401-0-0-cut-off.jpg.part", "f"),
     ] {
         std::fs::write(dir.join(file), bytes).unwrap();
     }
@@ -299,7 +311,7 @@ fn copies_are_listed_newest_import_first_in_the_order_they_were_picked() {
 }
 
 #[test]
-fn edits_and_thumbnails_of_photos_not_shown_again_stay_on_disk() {
+fn starting_over_deletes_no_edit_and_no_thumbnail_of_photos_not_shown_again() {
     let library = LostLibrary::with_two_copies_and_a_photo_of_the_gallery("others-kept");
     let lib_dir = library.app_dir.join(LIBRARY_DIR);
     let edit_of_a_gallery_photo = lib_dir.join(EDITS_DIR).join("00000000000000aa.json");
@@ -318,4 +330,54 @@ fn edits_and_thumbnails_of_photos_not_shown_again_stay_on_disk() {
     find_the_edits(&mut lib);
     lib.flush();
     assert!(edit_of_a_gallery_photo.exists() && its_thumb.exists());
+    load(&library.app_dir).flush();
+    assert!(edit_of_a_gallery_photo.exists());
+    assert!(
+        !its_thumb.exists(),
+        "a thumbnail of no photo is swept at a later start, since it can be made again"
+    );
+}
+
+#[test]
+fn an_edit_outlives_the_removal_of_one_of_two_copies_of_its_photo() {
+    let library = LostLibrary::with_two_copies_and_a_photo_of_the_gallery("imported-again");
+    std::fs::remove_file(library.list()).unwrap();
+    let mut lib = load(&library.app_dir);
+    let shown_again = lib.photos_placed_or_held()[0].id;
+    assert_eq!(find_the_edits(&mut lib), [shown_again]);
+    let picked = [rune::FileHandle::from_bytes("IMG-1.jpg", EDITED.to_vec())];
+    let copies = copy_originals(&lib.originals_dir().unwrap(), &picked).unwrap();
+    let imported_again = lib.import(&copies, 9, OncePlaced::Nothing);
+    assert_eq!(find_the_edits(&mut lib), imported_again);
+    lib.remove_many(&[shown_again]);
+    lib.flush();
+    let saved = lib.store_for(imported_again[0]);
+    let saved = saved.load(&library.edited.source().id).unwrap();
+    assert!(saved.is_some(), "the edit and its mask are still there");
+}
+
+#[cfg(unix)]
+#[test]
+fn one_copy_that_can_not_be_examined_hides_no_other() {
+    let dir = temp_dir("copies-with-a-dangling-link");
+    std::os::unix::fs::symlink(dir.join("gone"), dir.join("3b9aca00-0-0-link.jpg")).unwrap();
+    std::fs::write(dir.join("3b9aca00-0-1-here.jpg"), "a").unwrap();
+    let photos = listed_again(&dir, PhotoId(1)).unwrap();
+    assert_eq!(
+        photos.iter().map(|p| &*p.name).collect::<Vec<_>>(),
+        ["here.jpg"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_import_that_fails_leaves_no_copy_and_no_part_of_one() {
+    let dir = temp_dir("copy-fails");
+    let picked = [
+        rune::FileHandle::from_bytes("a.jpg", b"whole".to_vec()),
+        rune::FileHandle::from_bytes("b.jpg", Vec::new()),
+    ];
+    assert_eq!(copy_originals(&dir, &picked).unwrap_err(), "b.jpg is empty");
+    assert!(files_under(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

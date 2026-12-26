@@ -6764,7 +6764,7 @@ fn a_lost_photo_list_shows_the_copied_originals_and_says_so_until_answered() {
     settle(&mut rt, "the copy is shown", idle);
     let shown = rt.state.lib.library.photos_placed_or_held();
     assert_eq!(shown[0].name, "mine.png");
-    let message = "Prism started a new one. The new list has the photo Prism keeps a copy of, with its edits. Import your other photos again: their edits are still saved.";
+    let message = "Prism started a new one with the photo it keeps a copy of. Saved edits appear as they are found. If other photos are missing, import them again: their edits come back when you open them.";
     assert!(shows_text(&rt, message));
     assert!(
         !has(&rt, "started-over-cancel"),

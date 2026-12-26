@@ -27,6 +27,35 @@ pub fn content_hash_of_bytes(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
+const READ_AND_HASHED_TOGETHER_BYTES: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HashAndLength {
+    pub hash: u64,
+    pub length: u64,
+}
+
+pub fn content_hash_and_length_of(mut from: impl std::io::Read) -> std::io::Result<HashAndLength> {
+    let mut h = ContentHasher::with_seed(CONTENT_HASH_SEED);
+    let mut length = 0;
+    let mut buffer = vec![0; READ_AND_HASHED_TOGETHER_BYTES];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                h.write(&buffer[..n]);
+                length += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(HashAndLength {
+        hash: h.finish(),
+        length,
+    })
+}
+
 thread_local! {
     static CONTENT_HASHES_BEING_FED: Cell<u32> = const { Cell::new(0) };
 }
@@ -389,6 +418,22 @@ mod tests {
     fn bytes_hash_to_the_published_xxh64_that_saved_photo_ids_hold() {
         assert_eq!(content_hash_of_bytes(b""), 0xef46_db37_51d8_e999);
         assert_eq!(content_hash_of_bytes(b"abc"), 0x44bc_2cf5_ad77_0999);
+    }
+
+    #[test]
+    fn bytes_read_in_pieces_hash_as_they_do_at_once() {
+        let bytes: Vec<u8> = (0..READ_AND_HASHED_TOGETHER_BYTES + 7)
+            .map(|i| i as u8)
+            .collect();
+        for bytes in [&bytes[..], b"abc", b""] {
+            assert_eq!(
+                content_hash_and_length_of(bytes).unwrap(),
+                HashAndLength {
+                    hash: content_hash_of_bytes(bytes),
+                    length: bytes.len() as u64
+                }
+            );
+        }
     }
 
     #[test]

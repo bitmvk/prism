@@ -37,7 +37,7 @@ const PICKER_DECODED_THUMBS_DIR: &str = "picks";
 const THUMB_DISK_CAP_BYTES: u64 = 500 << 20;
 const THUMB_DISK_TRIMMED_TO_BYTES: u64 = 468 << 20;
 const ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED: usize = 1;
-const ONE_COPY_IS_READ_INTO_MEMORY_AT_A_TIME: usize = 1;
+const ONE_COPY_IS_READ_AT_A_TIME: usize = 1;
 const THUMB_WRITES_PER_DISK_CHECK: usize = 64;
 const MAX_PICKER_THUMBS_CACHED: usize = 4000;
 const PICKS_WRITTEN_PER_COUNT_CHECK: usize = 256;
@@ -420,7 +420,7 @@ impl StoredLibrary {
 impl LibraryFile {
     fn with_the_copied_originals_in(dir: &Path) -> std::io::Result<Self> {
         let originals = dir.join(COPIED_ORIGINALS_DIR);
-        let first_id = first_id_without_a_thumb(&dir.join(THUMBS_DIR));
+        let first_id = first_id_without_a_thumb(&dir.join(THUMBS_DIR))?;
         Ok(Self {
             next_id: first_id,
             photos: Arc::new(copied_originals::listed_again(&originals, first_id)?),
@@ -903,12 +903,12 @@ fn photo_and_bucket_of_the_thumb_file(name: &str) -> Option<(PhotoId, u32)> {
     Some((PhotoId(id.parse().ok()?), bucket))
 }
 
-fn first_id_without_a_thumb(thumbs: &Path) -> PhotoId {
-    let thumbs = cleanup::entries(thumbs).unwrap_or_default();
+fn first_id_without_a_thumb(thumbs: &Path) -> std::io::Result<PhotoId> {
+    let thumbs = entries_of(thumbs)?;
     let ids_with_a_thumb = thumbs.iter().filter_map(|e| {
         photo_and_bucket_of_the_thumb_file(&e.file_name().to_string_lossy()).map(|(id, _)| id)
     });
-    ids_with_a_thumb.max().map_or(PhotoId(1), PhotoId::next)
+    Ok(ids_with_a_thumb.max().map_or(PhotoId(1), PhotoId::next))
 }
 
 const AN_IMPORT_ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -1231,23 +1231,26 @@ impl Library {
         dir: PathBuf,
         old_list_kept_as: Option<String>,
     ) -> Self {
-        let set_aside = old_list_kept_as.clone().map(Unread::SetAsideAs);
-        let warning = set_aside.map(|unread| unread.warning(CALLED_IN_WARNINGS));
         let file = match LibraryFile::with_the_copied_originals_in(&dir) {
             Ok(file) => file,
             Err(e) => {
-                let failure = format!(
-                    "The photos Prism keeps copies of couldn't be listed, so nothing new is kept: {e}"
+                let old_list = match old_list_kept_as {
+                    Some(name) => format!("couldn't be read (it is kept as {name})"),
+                    None => "was missing".into(),
+                };
+                let warning = format!(
+                    "Your library {old_list}, and the photos Prism keeps copies of couldn't be listed, so nothing new is kept: {e}"
                 );
-                let warnings: Vec<String> = warning.into_iter().chain([failure]).collect();
-                let warning = Some(warnings.join(". "));
-                return Self::new(wake, None, LibraryFile::empty(), warning);
+                return Self::new(wake, None, LibraryFile::empty(), Some(warning));
             }
         };
         let copies_shown = file.photos.len();
         let mut lib = Self::new(wake, Some(dir), file, None);
         match copies_shown {
-            0 => lib.warning = warning,
+            0 => {
+                let set_aside = old_list_kept_as.map(Unread::SetAsideAs);
+                lib.warning = set_aside.map(|unread| unread.warning(CALLED_IN_WARNINGS));
+            }
             _ => {
                 lib.started_over = Some(StartedOver {
                     old_list_kept_as,
@@ -1298,19 +1301,14 @@ impl Library {
             other_copies_may_be_of_a_lost_library: file.other_copies_may_be_of_a_lost_library,
             saves_queued: AtomicU64::new(0),
             last_save_on_disk: Arc::default(),
-            edits_of_copies: wake.pool(
-                "prism-edits-of-copies",
-                ONE_COPY_IS_READ_INTO_MEMORY_AT_A_TIME,
-            ),
+            edits_of_copies: wake.pool("prism-edits-of-copies", ONE_COPY_IS_READ_AT_A_TIME),
             failed_write: None,
             warning,
             started_over: None,
         };
         lib.reindex();
         lib.meta_to_read = lib.photos.iter().map(|p| p.id).collect();
-        if lib.other_copies_may_be_of_a_lost_library {
-            lib.look_up_the_edits_of_copies_never_opened();
-        }
+        lib.look_up_the_edits_of_copies_never_opened();
         lib
     }
 
@@ -1570,6 +1568,7 @@ impl Library {
             self.held.hold(ids.clone(), then);
             return ids;
         }
+        self.look_up_the_edits_of_copies_just_added(&added);
         self.photos_mut().splice(0..0, added);
         self.held.hold(ids.clone(), then);
         for &id in ids.iter().rev() {

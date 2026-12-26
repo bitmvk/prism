@@ -1,7 +1,9 @@
 use super::{COPY_SCHEME, EditFiles, Library, Photo, PhotoId, remove_file};
 use crate::kept_file::files_in;
-use crate::open::content_key;
+use crate::open::key_of;
 use prism_core::edit::SourceId;
+use prism_core::files::{Durability, move_into_place, write_whole_file_or_none};
+use prism_core::util::{HashAndLength, content_hash_and_length_of};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -9,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const NANOS_PER_SEC: u128 = 1_000_000_000;
+const HIDDEN: char = '.';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CopyFileName {
@@ -39,13 +42,13 @@ impl CopyFileName {
         })
     }
 
-    fn of_the_file(file: &str, modified: SystemTime) -> Self {
-        Self::parse(file).unwrap_or_else(|| Self {
+    fn of_a_file_named_otherwise(file: &str, modified: SystemTime) -> Self {
+        Self {
             copied_at_nanos: nanos_since_the_epoch(modified),
             batch: 0,
             place_in_the_batch: 0,
             photo: file.to_string(),
-        })
+        }
     }
 
     fn copied_at_secs(&self) -> i64 {
@@ -79,29 +82,16 @@ pub(crate) fn copy_originals(
             copied_at_nanos,
             batch,
             place_in_the_batch,
-            photo: clean.trim_start_matches('.').to_string(),
+            photo: clean.trim_start_matches(HIDDEN).to_string(),
         }
         .to_string();
         let path = dir.join(&file);
-        let r = (|| {
-            let mut reader = f.reader().map_err(|e| format!("can't read {name}: {e}"))?;
-            let mut out =
-                std::fs::File::create(&path).map_err(|e| format!("can't copy {name}: {e}"))?;
-            let n = std::io::copy(&mut reader, &mut out)
-                .map_err(|e| format!("can't copy {name}: {e}"))?;
-            if n == 0 {
-                return Err(format!("{name} is empty"));
-            }
-            out.sync_all()
-                .map_err(|e| format!("can't copy {name}: {e}"))
-        })();
-        if let Err(e) = r {
+        if let Err(e) = copy_whole_or_not_at_all(f, &name, &path) {
             for (uri, _) in &out {
                 if let Some(n) = Library::copy_name(uri) {
                     remove_file(&dir.join(n));
                 }
             }
-            remove_file(&path);
             return Err(e);
         }
         out.push((format!("{COPY_SCHEME}{file}"), name));
@@ -109,18 +99,54 @@ pub(crate) fn copy_originals(
     Ok(out)
 }
 
+fn copy_whole_or_not_at_all(from: &rune::FileHandle, name: &str, to: &Path) -> Result<(), String> {
+    let mut reader = from
+        .reader()
+        .map_err(|e| format!("can't read {name}: {e}"))?;
+    let file = to.file_name().unwrap_or_default().to_string_lossy();
+    let unfinished = to.with_file_name(format!("{HIDDEN}{file}.part"));
+    let mut length = 0;
+    write_whole_file_or_none(&unfinished, Durability::SyncedToDisk, |out| {
+        length = std::io::copy(&mut reader, out)?;
+        Ok::<_, std::io::Error>(())
+    })
+    .map_err(|e| format!("can't copy {name}: {e}"))?;
+    if length == 0 {
+        remove_file(&unfinished);
+        return Err(format!("{name} is empty"));
+    }
+    move_into_place(&unfinished, to, Durability::SyncedToDisk).map_err(|e| {
+        remove_file(&unfinished);
+        format!("can't copy {name}: {e}")
+    })
+}
+
+fn the_copy_in(path: &Path) -> std::io::Result<Option<(CopyFileName, String)>> {
+    let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(None);
+    };
+    let uri = format!("{COPY_SCHEME}{file}");
+    if file.starts_with(HIDDEN) || Library::copy_name(&uri).is_none() {
+        return Ok(None);
+    }
+    let meta = path.metadata()?;
+    if meta.len() == 0 {
+        return Ok(None);
+    }
+    let name = match CopyFileName::parse(file) {
+        Some(name) => name,
+        None => CopyFileName::of_a_file_named_otherwise(file, meta.modified()?),
+    };
+    Ok(Some((name, uri)))
+}
+
 pub(super) fn listed_again(dir: &Path, first_id: PhotoId) -> std::io::Result<Vec<Photo>> {
     let mut copies: Vec<(CopyFileName, String)> = Vec::new();
     for path in files_in(dir)? {
-        let meta = path.metadata()?;
-        let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let uri = format!("{COPY_SCHEME}{file}");
-        if meta.len() == 0 || Library::copy_name(&uri).is_none() {
-            continue;
+        match the_copy_in(&path) {
+            Ok(copy) => copies.extend(copy),
+            Err(e) => eprintln!("prism: can't show the copy {}: {e}", path.display()),
         }
-        copies.push((CopyFileName::of_the_file(file, meta.modified()?), uri));
     }
     copies.sort_by_cached_key(|(copy, uri)| {
         let newest_batch_first = Reverse((copy.copied_at_nanos, copy.batch));
@@ -150,23 +176,41 @@ pub(super) struct EditOfACopy {
 
 impl Library {
     pub(super) fn look_up_the_edits_of_copies_never_opened(&self) {
-        let Some((originals, edits)) = self.originals_dir().zip(self.edits_dir()) else {
+        let never_opened = self.photos.iter().filter(|p| p.key.is_none());
+        self.look_up_the_edits_of_copies(never_opened, |_| false);
+    }
+
+    pub(super) fn look_up_the_edits_of_copies_just_added(&self, added: &[Photo]) {
+        self.look_up_the_edits_of_copies(added, |_| true);
+    }
+
+    fn look_up_the_edits_of_copies<'a>(
+        &self,
+        photos: impl IntoIterator<Item = &'a Photo>,
+        goes_before: fn(&PhotoId) -> bool,
+    ) {
+        let library_dir = self.originals_dir().zip(self.edits_dir());
+        let Some((originals, edits)) =
+            library_dir.filter(|_| self.other_copies_may_be_of_a_lost_library)
+        else {
             return;
         };
-        for photo in self.photos.iter().filter(|p| p.key.is_none()) {
+        for photo in photos {
             let Some(copy) = Self::copy_name(&photo.uri).map(|name| originals.join(name)) else {
                 continue;
             };
             let edits = EditFiles::in_dir(edits.clone());
-            self.edits_of_copies.push_back(
+            self.edits_of_copies.push_ahead_of(
                 photo.id,
                 Box::new(move || {
-                    let bytes = std::fs::read(&copy)
+                    let HashAndLength { hash, length } = std::fs::File::open(&copy)
+                        .and_then(content_hash_and_length_of)
                         .map_err(|e| format!("can't read {}: {e}", copy.display()))?;
-                    let key = content_key(&bytes);
+                    let key = key_of(hash, length);
                     let edited = edits.holds_tools(&key);
                     Ok(EditOfACopy { key, edited })
                 }),
+                goes_before,
             );
         }
     }

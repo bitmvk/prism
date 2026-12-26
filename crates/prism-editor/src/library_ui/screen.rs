@@ -323,18 +323,16 @@ fn why_the_library_started_over(started_over: &StartedOver) -> String {
     } = started_over;
     let what_happened = match old_list_kept_as {
         Some(name) => {
-            format!(
-                "Prism couldn't read it, so it started a new one and kept the old one as {name}."
-            )
+            format!("Prism couldn't read it, so it kept it as {name} and started a new one")
         }
-        None => "Prism started a new one.".into(),
+        None => "Prism started a new one".into(),
     };
     let copies = match n {
-        1 => "the photo Prism keeps a copy of, with its edits".into(),
-        n => format!("the {n} photos Prism keeps copies of, with their edits"),
+        1 => "the photo it keeps a copy of".into(),
+        n => format!("the {n} photos it keeps copies of"),
     };
     format!(
-        "{what_happened} The new list has {copies}. Import your other photos again: their edits are still saved."
+        "{what_happened} with {copies}. Saved edits appear as they are found. If other photos are missing, import them again: their edits come back when you open them."
     )
 }
 
