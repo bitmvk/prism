@@ -130,6 +130,15 @@ fn main() {
         .arg(format!("-DANDROID_PLATFORM=android-{}", pins.min_api))
         .arg("-DANDROID_STL=c++_static");
     }
+    for (cmake_flags, flags_of_this_target) in
+        [("CMAKE_C_FLAGS", "CFLAGS"), ("CMAKE_CXX_FLAGS", "CXXFLAGS")]
+    {
+        let var = format!("{flags_of_this_target}_{}", target.replace('-', "_"));
+        println!("cargo:rerun-if-env-changed={var}");
+        if let Ok(flags) = env::var(&var) {
+            cfg.arg(format!("-D{cmake_flags}={flags}"));
+        }
+    }
     configure_when_its_arguments_changed(&mut cfg, &cmake, &build);
 
     let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "4".into());

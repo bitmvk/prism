@@ -76,7 +76,20 @@ else
   SHARED_LIBRARY_SIZE_LINK_ARGS="-C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=safe"
   ZIP_COMPRESS_LEVEL=9
 fi
-export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS $SHARED_LIBRARY_SIZE_LINK_ARGS"
+
+PUBLIC_NAMES_WITH_THE_NARROWEST_FOLDER_LAST=(
+  "$HOME=/builder"
+  "$(rustc --print sysroot)=/rust"
+  "${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  "$SDK=/android-sdk"
+  "$NDK=/android-ndk"
+  "$ROOT=/prism"
+)
+RUST_PATH_REMAPS="${PUBLIC_NAMES_WITH_THE_NARROWEST_FOLDER_LAST[*]/#/--remap-path-prefix=}"
+C_PATH_REMAPS="${PUBLIC_NAMES_WITH_THE_NARROWEST_FOLDER_LAST[*]/#/-ffile-prefix-map=}"
+export "CFLAGS_${TARGET_ENV}=$C_PATH_REMAPS"
+export "CXXFLAGS_${TARGET_ENV}=$C_PATH_REMAPS"
+export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS $SHARED_LIBRARY_SIZE_LINK_ARGS $RUST_PATH_REMAPS"
 
 echo "Building prism-android $VERSION ($TARGET, $PROFILE)..."
 cargo rustc --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --profile "$PROFILE" --crate-type cdylib
@@ -151,8 +164,12 @@ if [ ! -f "$KEYSTORE" ]; then
   echo "Created signing key $KEYSTORE (back it up: updates need the same key)."
 fi
 mkdir -p "$ROOT/dist"
-APK="$ROOT/dist/prism-$VERSION-$ABI.apk"
+SIGNED="$OUT/signed.apk"
 "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:prism-local --key-pass pass:prism-local \
-  --ks-key-alias prism --out "$APK" "$OUT/aligned.apk"
-"$BUILD_TOOLS/apksigner" verify "$APK"
+  --ks-key-alias prism --out "$SIGNED" "$OUT/aligned.apk"
+"$BUILD_TOOLS/apksigner" verify "$SIGNED"
+python3 -I "$ROOT/scripts/apk-without-its-builder.py" "$SIGNED"
+APK="$ROOT/dist/prism-$VERSION-$ABI.apk"
+mv "$SIGNED" "$APK"
+mv "$SIGNED.idsig" "$APK.idsig"
 echo "Built $APK ($(du -h "$APK" | cut -f1))"
